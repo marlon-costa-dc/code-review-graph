@@ -196,19 +196,25 @@ def verify_shared_file(
     if initialize:
         conn.execute("BEGIN IMMEDIATE")
     try:
-        tables = {
-            row[0] for row in conn.execute("SELECT name FROM sqlite_schema WHERE type='table'")
-        }
-        if "_crg_shared" in tables:
+        marker = conn.execute(
+            "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='_crg_shared'"
+        ).fetchone()
+        if marker is not None:
             versions = [row[0] for row in conn.execute("SELECT version FROM _crg_shared")]
             if versions not in ([1], [2], [_SHARED_VERSION]):
                 raise GraphStoreError(f"Unsupported CRG shared schema in {path}")
             version = versions[0]
             if version < _SHARED_VERSION and initialize:
+                tables = {
+                    row[0]
+                    for row in conn.execute("SELECT name FROM sqlite_schema WHERE type='table'")
+                }
                 shared_generations.initialize(conn)
                 _migrate_namespaces(conn, tables, version)
                 conn.execute("UPDATE _crg_shared SET version=?", (_SHARED_VERSION,))
-        elif tables or not initialize:
+        elif not initialize or conn.execute(
+            "SELECT 1 FROM sqlite_schema WHERE type='table' LIMIT 1"
+        ).fetchone() is not None:
             raise GraphStoreError(f"{path} is not a CRG shared database")
         else:
             version = _SHARED_VERSION
