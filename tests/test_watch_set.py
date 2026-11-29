@@ -18,6 +18,7 @@ from pathlib import Path
 
 import pytest
 
+import code_review_graph.incremental as incremental
 import code_review_graph.watch_set as watch_set_module
 from code_review_graph.daemon import read_watch_health, watch_health_path
 from code_review_graph.graph import GraphStore
@@ -85,6 +86,44 @@ def _has_function(data_dir: Path, name: str) -> bool:
 
 
 class TestWatchSet:
+    def test_shutdown_cancels_shared_watch_planning(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("CRG_SHARED_DB", str(tmp_path / "shared.db"))
+        repo = tmp_path / "repo"
+        (repo / "child").mkdir(parents=True)
+        manifest = tmp_path / "watch.json"
+        _write_manifest(manifest, [(repo, tmp_path / "unused")])
+        stop = threading.Event()
+        scanned = []
+        child_directories = incremental._child_directories
+        plan_watch_paths = incremental._plan_watch_paths_with_status
+
+        def stop_on_first_scan(path):
+            scanned.append(path)
+            stop.set()
+            assert watcher_stop.wait(timeout=5)
+            return child_directories(path)
+
+        watcher_stop = threading.Event()
+
+        def capture_stop(*args, stop_event, **kwargs):
+            nonlocal watcher_stop
+            watcher_stop = stop_event
+            return watch(*args, stop_event=stop_event, **kwargs)
+
+        watch = watch_set_module.watch
+        monkeypatch.setattr(watch_set_module, "watch", capture_stop)
+
+        def plan_and_stop(*args, **kwargs):
+            with monkeypatch.context() as planning:
+                planning.setattr(incremental, "_child_directories", stop_on_first_scan)
+                return plan_watch_paths(*args, **kwargs)
+
+        monkeypatch.setattr(incremental, "_plan_watch_paths_with_status", plan_and_stop)
+        watch_set(manifest, stop_event=stop)
+
+        assert scanned == [repo.resolve()]
+        assert read_watch_health(repo) is None
+
     @pytest.mark.skipif(sys.platform == "win32", reason="POSIX SIGTERM unwinds the CLI")
     def test_shutdown_while_waiting_for_shared_writer(self, tmp_path, monkeypatch):
         database = tmp_path / "shared.db"

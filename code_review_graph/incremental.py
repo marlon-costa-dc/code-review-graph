@@ -4025,6 +4025,7 @@ def _ignored_tree_weight(directory: Path, cap: int) -> int:
     total = 1
     queue = [directory]
     while queue and total < cap:
+        _check_watch_cancelled()
         current = queue.pop()
         for name, is_dir in _child_directories(current):
             if not is_dir:
@@ -4053,6 +4054,7 @@ def _plan_watch_subtree(
     each surviving child is planned in turn, so the ignored subtree is never
     handed to the OS at all.
     """
+    _check_watch_cancelled()
     ignored_weight = 0
     kept: list[Path] = []
     for child in _watch_child_dirs(directory, cache):
@@ -4268,6 +4270,7 @@ class _WatchSupervisor:
         )
         self._degraded = fallback
         for path, recursive in plan:
+            _check_watch_cancelled()
             self._schedule(path, recursive=recursive)
         self._remember_ignored_boundaries()
         logger.info(
@@ -5548,10 +5551,15 @@ def _watch(
         repo_root, store, on_files_updated, supervisor.request_replan,
         follow_symlinks=follow_symlinks,
     )
-    supervisor.schedule_initial(handler)
-    outside_roots = getattr(handler, "outside_roots", None)
-    if isinstance(outside_roots, (set, frozenset)) and outside_roots:
-        supervisor.sync_extra_roots(set(outside_roots))
+    try:
+        supervisor.schedule_initial(handler)
+        outside_roots = getattr(handler, "outside_roots", None)
+        if isinstance(outside_roots, (set, frozenset)) and outside_roots:
+            supervisor.sync_extra_roots(set(outside_roots))
+        _check_watch_cancelled()
+    except KeyboardInterrupt:
+        supervisor.clear_health()
+        raise
     handler.start()
     observer_started = False
     try:
