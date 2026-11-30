@@ -105,7 +105,13 @@ def refresh_shared_watch(
     base = store.get_metadata("git_head_sha")
     cold = not base and not store.get_metadata("last_build_type")
     with store.refresh(bulk=cold):
-        if (completed := store.get_metadata(REFRESH_REQUEST_KEY)) and (
+        missing = []
+        if not cold:
+            indexed = store.get_file_hashes()
+            missing = [
+                path for path in request.files if normalize_file_path(root / path) not in indexed
+            ]
+        if not missing and (completed := store.get_metadata(REFRESH_REQUEST_KEY)) and (
             json.loads(completed)["request"] == request.request
             and store.get_metadata(SEED_PROFILE_KEY) == request.seed_profile
         ):
@@ -132,7 +138,10 @@ def refresh_shared_watch(
                 root, store, follow_symlinks=follow,
             )
         else:
-            result = incremental_update(root, store, base=base or "HEAD", follow_symlinks=follow)
+            result = incremental_update(
+                root, store, base=base or "HEAD", follow_symlinks=follow,
+                inventory_additions=missing,
+            )
         _raise_watch_update_errors(result, "shared refresh")
         _check_watch_cancelled()
         if callback is not None:
