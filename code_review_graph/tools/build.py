@@ -35,6 +35,7 @@ from ..incremental import (
     _prepare_db_path,
     _raise_watch_postprocess_warnings,
     _raise_watch_update_errors,
+    _WatchPublicationSupersededError,
     collect_all_files,
     detect_vcs,
     follow_symlinks_enabled,
@@ -161,11 +162,16 @@ def refresh_shared_watch(
                     _raise_watch_postprocess_warnings(callback(store, embeddings_only=True))
             store.set_metadata("postprocess_level", "full")
             store.set_metadata(BUILD_STATE_KEY, BUILD_COMPLETE)
-            if request == _refresh_request(root, None, follow, profile):
-                result.update(status="ok", build_type="incremental", base_resolved=base)
-                _publish_refresh(store, request, result)
-            elif seeded is not None:
-                raise GraphStoreError(f"Checkout changed during seed refresh: {root}")
+            if request != _refresh_request(root, None, follow, profile):
+                raise _WatchPublicationSupersededError(
+                    f"Checkout changed during shared watch refresh: {root}"
+                )
+            result.update(status="ok", build_type="incremental", base_resolved=base)
+            _publish_refresh(store, request, result)
+        elif request.anchor != _git_branch_info(root):
+            raise _WatchPublicationSupersededError(
+                f"Git reference changed during shared watch refresh: {root}"
+            )
         _check_watch_cancelled()
 
 

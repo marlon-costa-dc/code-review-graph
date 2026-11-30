@@ -471,6 +471,7 @@ main()
         _write_manifest(manifest, [(repo, tmp_path / "unused")])
         stop = threading.Event()
         advanced = threading.Event()
+        advanced_again = threading.Event()
         failures: list[BaseException] = []
 
         def postprocess(store, **kwargs):
@@ -478,6 +479,11 @@ main()
                 git("add", "app.py")
                 git("commit", "-m", "advance during publication")
                 advanced.set()
+            elif advanced.is_set() and not kwargs and not advanced_again.is_set():
+                source.write_text("def changed_again(): return 3\n", encoding="utf-8")
+                git("add", "app.py")
+                git("commit", "-m", "advance during warm reconciliation")
+                advanced_again.set()
             return run_post_processing(store, **kwargs)
 
         def run():
@@ -487,12 +493,12 @@ main()
                 failures.append(error)
 
         def has_current_graph():
-            if not advanced.is_set():
+            if not advanced_again.is_set():
                 return False
             with GraphStore(database, checkout=repo, read_only=True) as store:
                 return (
                     store.get_metadata("git_head_sha") == git("rev-parse", "HEAD")
-                    and "changed" in {node.name for node in store.get_all_nodes()}
+                    and "changed_again" in {node.name for node in store.get_all_nodes()}
                 )
 
         thread = threading.Thread(target=run, daemon=True)

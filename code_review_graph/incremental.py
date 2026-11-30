@@ -3940,7 +3940,7 @@ class _WatchDebouncer(threading.Thread):
                 unsettled = self._settle is not None
 
 
-class _WatchPublicationSuperseded(Exception):
+class _WatchPublicationSupersededError(Exception):
     """The checkout moved before its uncommitted watch generation was published."""
 
 
@@ -5254,12 +5254,12 @@ def _create_watch_handler(
                                     store.set_metadata(BUILD_STATE_KEY, BUILD_COMPLETE)
                             if anchor is not None:
                                 if _git_branch_info(repo_root) != anchor:
-                                    raise _WatchPublicationSuperseded(
+                                    raise _WatchPublicationSupersededError(
                                         "Git reference changed during watch publication",
                                     )
                                 store.publish_generation(*anchor)
                             _check_watch_cancelled()
-                except _WatchPublicationSuperseded:
+                except _WatchPublicationSupersededError:
                     # The refresh rolled back. Reconcile these events against
                     # the new HEAD through the normal watcher path.
                     ignore_patterns[:] = _load_ignore_patterns(repo_root)
@@ -5607,10 +5607,15 @@ def _watch(
                         if shared_database() is not None:
                             from .tools.build import refresh_shared_watch
 
-                            refresh_shared_watch(
-                                repo_root, store, follow_symlinks, on_files_updated,
-                                initialize_embeddings=initialize_embeddings,
-                            )
+                            while True:
+                                try:
+                                    refresh_shared_watch(
+                                        repo_root, store, follow_symlinks, on_files_updated,
+                                        initialize_embeddings=initialize_embeddings,
+                                    )
+                                    break
+                                except _WatchPublicationSupersededError:
+                                    _check_watch_cancelled()
                         else:
                             base = store.get_metadata("git_head_sha")
                             initial = incremental_update(
