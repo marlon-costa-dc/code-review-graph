@@ -1,0 +1,5103 @@
+Refreshing run status every 30 seconds. Press Ctrl+C to quit.
+
+* dc-use CI · 45067522688
+Triggered via push about 4 minutes ago
+
+JOBS
+* Visualization browser tests (ID 137346900007)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Install Chromium
+  * Run browser tests
+  * Post Set up Python
+  * Post Run actions/checkout@v7
+* test (3.13) (ID 137346900154)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.13
+  ✓ Install dependencies
+  * Run tests with coverage
+  * Check writer locks with real parser processes
+  * Post Set up Python 3.13
+  * Post Run actions/checkout@v7
+* Google embeddings (all) (ID 137346900180)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  * Install optional dependency set
+  * Construct Google embedding provider
+  * Post Set up Python
+  * Post Run actions/checkout@v7
+✓ security in 24s (ID 137346900181)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install bandit
+  ✓ Run bandit security scan
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* Minimum declared dependencies (3.11) (ID 137346900200)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.11
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  * Run tests at dependency floors
+  * Post Set up Python 3.11
+  * Post Run actions/checkout@v7
+✓ schema-sync in 5s (ID 137346900212)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Check Python/VSCode schema versions match
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* E2E MCP client (windows-latest) (ID 137346900226)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  * Run end-to-end MCP client tests
+  * Post Set up Python
+  * Post Run actions/checkout@v7
+✓ type-check in 42s (ID 137346900232)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run mypy
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* Minimum declared dependencies (3.12) (ID 137346900248)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.12
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  * Run tests at dependency floors
+  * Post Set up Python 3.12
+  * Post Run actions/checkout@v7
+* Minimum declared dependencies (3.13) (ID 137346900274)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.13
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  * Run tests at dependency floors
+  * Post Set up Python 3.13
+  * Post Run actions/checkout@v7
+✓ E2E MCP client (ubuntu-latest) in 1m51s (ID 137346900304)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run end-to-end MCP client tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ lint in 36s (ID 137346900308)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Lint with ruff
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Google embeddings (google-embeddings) in 33s (ID 137346900314)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install optional dependency set
+  ✓ Construct Google embedding provider
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* Windows daemon and file handles (ID 137346900335)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  * Run native daemon and resource-handle tests
+  * Post Set up Python
+  * Post Run actions/checkout@v7
+* test (3.12) (ID 137346900344)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.12
+  ✓ Install dependencies
+  * Run tests with coverage
+  * Check writer locks with real parser processes
+  * Post Set up Python 3.12
+  * Post Run actions/checkout@v7
+✓ E2E MCP client (macos-latest) in 2m45s (ID 137346900354)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run end-to-end MCP client tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* test (3.10) (ID 137346900405)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.10
+  ✓ Install dependencies
+  * Run tests with coverage
+  * Check writer locks with real parser processes
+  * Post Set up Python 3.10
+  * Post Run actions/checkout@v7
+* test (3.11) (ID 137346900406)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.11
+  ✓ Install dependencies
+  * Run tests with coverage
+  * Check writer locks with real parser processes
+  * Post Set up Python 3.11
+  * Post Run actions/checkout@v7
+* Minimum declared dependencies (3.10) (ID 137346900415)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.10
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  * Run tests at dependency floors
+  * Post Set up Python 3.10
+  * Post Run actions/checkout@v7
+- Upgrade path from released versions in 0s (ID 137346901231)
+
+ANNOTATIONS
+- Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.
+E2E MCP client (macos-latest): .github#1
+
+Refreshing run status every 30 seconds. Press Ctrl+C to quit.
+
+* dc-use CI · 45067522688
+Triggered via push about 4 minutes ago
+
+JOBS
+* Visualization browser tests (ID 137346900007)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Install Chromium
+  * Run browser tests
+  * Post Set up Python
+  * Post Run actions/checkout@v7
+* test (3.13) (ID 137346900154)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.13
+  ✓ Install dependencies
+  * Run tests with coverage
+  * Check writer locks with real parser processes
+  * Post Set up Python 3.13
+  * Post Run actions/checkout@v7
+✓ Google embeddings (all) in 4m29s (ID 137346900180)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install optional dependency set
+  ✓ Construct Google embedding provider
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ security in 24s (ID 137346900181)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install bandit
+  ✓ Run bandit security scan
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* Minimum declared dependencies (3.11) (ID 137346900200)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.11
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  * Run tests at dependency floors
+  * Post Set up Python 3.11
+  * Post Run actions/checkout@v7
+✓ schema-sync in 5s (ID 137346900212)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Check Python/VSCode schema versions match
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* E2E MCP client (windows-latest) (ID 137346900226)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  * Run end-to-end MCP client tests
+  * Post Set up Python
+  * Post Run actions/checkout@v7
+✓ type-check in 42s (ID 137346900232)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run mypy
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* Minimum declared dependencies (3.12) (ID 137346900248)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.12
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  * Run tests at dependency floors
+  * Post Set up Python 3.12
+  * Post Run actions/checkout@v7
+* Minimum declared dependencies (3.13) (ID 137346900274)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.13
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  * Run tests at dependency floors
+  * Post Set up Python 3.13
+  * Post Run actions/checkout@v7
+✓ E2E MCP client (ubuntu-latest) in 1m51s (ID 137346900304)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run end-to-end MCP client tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ lint in 36s (ID 137346900308)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Lint with ruff
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Google embeddings (google-embeddings) in 33s (ID 137346900314)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install optional dependency set
+  ✓ Construct Google embedding provider
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* Windows daemon and file handles (ID 137346900335)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  * Run native daemon and resource-handle tests
+  * Post Set up Python
+  * Post Run actions/checkout@v7
+* test (3.12) (ID 137346900344)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.12
+  ✓ Install dependencies
+  * Run tests with coverage
+  * Check writer locks with real parser processes
+  * Post Set up Python 3.12
+  * Post Run actions/checkout@v7
+✓ E2E MCP client (macos-latest) in 2m45s (ID 137346900354)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run end-to-end MCP client tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* test (3.10) (ID 137346900405)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.10
+  ✓ Install dependencies
+  * Run tests with coverage
+  * Check writer locks with real parser processes
+  * Post Set up Python 3.10
+  * Post Run actions/checkout@v7
+* test (3.11) (ID 137346900406)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.11
+  ✓ Install dependencies
+  * Run tests with coverage
+  * Check writer locks with real parser processes
+  * Post Set up Python 3.11
+  * Post Run actions/checkout@v7
+* Minimum declared dependencies (3.10) (ID 137346900415)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.10
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  * Run tests at dependency floors
+  * Post Set up Python 3.10
+  * Post Run actions/checkout@v7
+- Upgrade path from released versions in 0s (ID 137346901231)
+
+ANNOTATIONS
+- Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.
+E2E MCP client (macos-latest): .github#1
+
+Refreshing run status every 30 seconds. Press Ctrl+C to quit.
+
+* dc-use CI · 45067522688
+Triggered via push about 5 minutes ago
+
+JOBS
+* Visualization browser tests (ID 137346900007)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Install Chromium
+  * Run browser tests
+  * Post Set up Python
+  * Post Run actions/checkout@v7
+* test (3.13) (ID 137346900154)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.13
+  ✓ Install dependencies
+  * Run tests with coverage
+  * Check writer locks with real parser processes
+  * Post Set up Python 3.13
+  * Post Run actions/checkout@v7
+✓ Google embeddings (all) in 4m29s (ID 137346900180)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install optional dependency set
+  ✓ Construct Google embedding provider
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ security in 24s (ID 137346900181)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install bandit
+  ✓ Run bandit security scan
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* Minimum declared dependencies (3.11) (ID 137346900200)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.11
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  * Run tests at dependency floors
+  * Post Set up Python 3.11
+  * Post Run actions/checkout@v7
+✓ schema-sync in 5s (ID 137346900212)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Check Python/VSCode schema versions match
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* E2E MCP client (windows-latest) (ID 137346900226)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  * Run end-to-end MCP client tests
+  * Post Set up Python
+  * Post Run actions/checkout@v7
+✓ type-check in 42s (ID 137346900232)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run mypy
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* Minimum declared dependencies (3.12) (ID 137346900248)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.12
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  * Run tests at dependency floors
+  * Post Set up Python 3.12
+  * Post Run actions/checkout@v7
+* Minimum declared dependencies (3.13) (ID 137346900274)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.13
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  * Run tests at dependency floors
+  * Post Set up Python 3.13
+  * Post Run actions/checkout@v7
+✓ E2E MCP client (ubuntu-latest) in 1m51s (ID 137346900304)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run end-to-end MCP client tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ lint in 36s (ID 137346900308)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Lint with ruff
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Google embeddings (google-embeddings) in 33s (ID 137346900314)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install optional dependency set
+  ✓ Construct Google embedding provider
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Windows daemon and file handles in 5m6s (ID 137346900335)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run native daemon and resource-handle tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* test (3.12) (ID 137346900344)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.12
+  ✓ Install dependencies
+  * Run tests with coverage
+  * Check writer locks with real parser processes
+  * Post Set up Python 3.12
+  * Post Run actions/checkout@v7
+✓ E2E MCP client (macos-latest) in 2m45s (ID 137346900354)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run end-to-end MCP client tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* test (3.10) (ID 137346900405)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.10
+  ✓ Install dependencies
+  * Run tests with coverage
+  * Check writer locks with real parser processes
+  * Post Set up Python 3.10
+  * Post Run actions/checkout@v7
+* test (3.11) (ID 137346900406)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.11
+  ✓ Install dependencies
+  * Run tests with coverage
+  * Check writer locks with real parser processes
+  * Post Set up Python 3.11
+  * Post Run actions/checkout@v7
+* Minimum declared dependencies (3.10) (ID 137346900415)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.10
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  * Run tests at dependency floors
+  * Post Set up Python 3.10
+  * Post Run actions/checkout@v7
+- Upgrade path from released versions in 0s (ID 137346901231)
+
+ANNOTATIONS
+- Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.
+E2E MCP client (macos-latest): .github#1
+
+Refreshing run status every 30 seconds. Press Ctrl+C to quit.
+
+* dc-use CI · 45067522688
+Triggered via push about 6 minutes ago
+
+JOBS
+* Visualization browser tests (ID 137346900007)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Install Chromium
+  * Run browser tests
+  * Post Set up Python
+  * Post Run actions/checkout@v7
+* test (3.13) (ID 137346900154)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.13
+  ✓ Install dependencies
+  * Run tests with coverage
+  * Check writer locks with real parser processes
+  * Post Set up Python 3.13
+  * Post Run actions/checkout@v7
+✓ Google embeddings (all) in 4m29s (ID 137346900180)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install optional dependency set
+  ✓ Construct Google embedding provider
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ security in 24s (ID 137346900181)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install bandit
+  ✓ Run bandit security scan
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* Minimum declared dependencies (3.11) (ID 137346900200)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.11
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  * Run tests at dependency floors
+  * Post Set up Python 3.11
+  * Post Run actions/checkout@v7
+✓ schema-sync in 5s (ID 137346900212)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Check Python/VSCode schema versions match
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* E2E MCP client (windows-latest) (ID 137346900226)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  * Run end-to-end MCP client tests
+  * Post Set up Python
+  * Post Run actions/checkout@v7
+✓ type-check in 42s (ID 137346900232)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run mypy
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* Minimum declared dependencies (3.12) (ID 137346900248)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.12
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  * Run tests at dependency floors
+  * Post Set up Python 3.12
+  * Post Run actions/checkout@v7
+* Minimum declared dependencies (3.13) (ID 137346900274)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.13
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  * Run tests at dependency floors
+  * Post Set up Python 3.13
+  * Post Run actions/checkout@v7
+✓ E2E MCP client (ubuntu-latest) in 1m51s (ID 137346900304)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run end-to-end MCP client tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ lint in 36s (ID 137346900308)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Lint with ruff
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Google embeddings (google-embeddings) in 33s (ID 137346900314)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install optional dependency set
+  ✓ Construct Google embedding provider
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Windows daemon and file handles in 5m6s (ID 137346900335)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run native daemon and resource-handle tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* test (3.12) (ID 137346900344)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.12
+  ✓ Install dependencies
+  * Run tests with coverage
+  * Check writer locks with real parser processes
+  * Post Set up Python 3.12
+  * Post Run actions/checkout@v7
+✓ E2E MCP client (macos-latest) in 2m45s (ID 137346900354)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run end-to-end MCP client tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* test (3.10) (ID 137346900405)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.10
+  ✓ Install dependencies
+  * Run tests with coverage
+  * Check writer locks with real parser processes
+  * Post Set up Python 3.10
+  * Post Run actions/checkout@v7
+* test (3.11) (ID 137346900406)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.11
+  ✓ Install dependencies
+  * Run tests with coverage
+  * Check writer locks with real parser processes
+  * Post Set up Python 3.11
+  * Post Run actions/checkout@v7
+* Minimum declared dependencies (3.10) (ID 137346900415)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.10
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  * Run tests at dependency floors
+  * Post Set up Python 3.10
+  * Post Run actions/checkout@v7
+- Upgrade path from released versions in 0s (ID 137346901231)
+
+ANNOTATIONS
+- Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.
+E2E MCP client (macos-latest): .github#1
+
+Refreshing run status every 30 seconds. Press Ctrl+C to quit.
+
+* dc-use CI · 45067522688
+Triggered via push about 6 minutes ago
+
+JOBS
+✓ Visualization browser tests in 6m26s (ID 137346900007)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Install Chromium
+  ✓ Run browser tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* test (3.13) (ID 137346900154)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.13
+  ✓ Install dependencies
+  * Run tests with coverage
+  * Check writer locks with real parser processes
+  * Post Set up Python 3.13
+  * Post Run actions/checkout@v7
+✓ Google embeddings (all) in 4m29s (ID 137346900180)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install optional dependency set
+  ✓ Construct Google embedding provider
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ security in 24s (ID 137346900181)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install bandit
+  ✓ Run bandit security scan
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* Minimum declared dependencies (3.11) (ID 137346900200)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.11
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  * Run tests at dependency floors
+  * Post Set up Python 3.11
+  * Post Run actions/checkout@v7
+✓ schema-sync in 5s (ID 137346900212)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Check Python/VSCode schema versions match
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* E2E MCP client (windows-latest) (ID 137346900226)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  * Run end-to-end MCP client tests
+  * Post Set up Python
+  * Post Run actions/checkout@v7
+✓ type-check in 42s (ID 137346900232)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run mypy
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* Minimum declared dependencies (3.12) (ID 137346900248)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.12
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  * Run tests at dependency floors
+  * Post Set up Python 3.12
+  * Post Run actions/checkout@v7
+* Minimum declared dependencies (3.13) (ID 137346900274)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.13
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  * Run tests at dependency floors
+  * Post Set up Python 3.13
+  * Post Run actions/checkout@v7
+✓ E2E MCP client (ubuntu-latest) in 1m51s (ID 137346900304)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run end-to-end MCP client tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ lint in 36s (ID 137346900308)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Lint with ruff
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Google embeddings (google-embeddings) in 33s (ID 137346900314)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install optional dependency set
+  ✓ Construct Google embedding provider
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Windows daemon and file handles in 5m6s (ID 137346900335)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run native daemon and resource-handle tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* test (3.12) (ID 137346900344)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.12
+  ✓ Install dependencies
+  * Run tests with coverage
+  * Check writer locks with real parser processes
+  * Post Set up Python 3.12
+  * Post Run actions/checkout@v7
+✓ E2E MCP client (macos-latest) in 2m45s (ID 137346900354)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run end-to-end MCP client tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* test (3.10) (ID 137346900405)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.10
+  ✓ Install dependencies
+  * Run tests with coverage
+  * Check writer locks with real parser processes
+  * Post Set up Python 3.10
+  * Post Run actions/checkout@v7
+* test (3.11) (ID 137346900406)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.11
+  ✓ Install dependencies
+  * Run tests with coverage
+  * Check writer locks with real parser processes
+  * Post Set up Python 3.11
+  * Post Run actions/checkout@v7
+* Minimum declared dependencies (3.10) (ID 137346900415)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.10
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  * Run tests at dependency floors
+  * Post Set up Python 3.10
+  * Post Run actions/checkout@v7
+- Upgrade path from released versions in 0s (ID 137346901231)
+
+ANNOTATIONS
+- Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.
+E2E MCP client (macos-latest): .github#1
+
+Refreshing run status every 30 seconds. Press Ctrl+C to quit.
+
+* dc-use CI · 45067522688
+Triggered via push about 7 minutes ago
+
+JOBS
+✓ Visualization browser tests in 6m26s (ID 137346900007)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Install Chromium
+  ✓ Run browser tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* test (3.13) (ID 137346900154)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.13
+  ✓ Install dependencies
+  * Run tests with coverage
+  * Check writer locks with real parser processes
+  * Post Set up Python 3.13
+  * Post Run actions/checkout@v7
+✓ Google embeddings (all) in 4m29s (ID 137346900180)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install optional dependency set
+  ✓ Construct Google embedding provider
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ security in 24s (ID 137346900181)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install bandit
+  ✓ Run bandit security scan
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* Minimum declared dependencies (3.11) (ID 137346900200)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.11
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  * Run tests at dependency floors
+  * Post Set up Python 3.11
+  * Post Run actions/checkout@v7
+✓ schema-sync in 5s (ID 137346900212)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Check Python/VSCode schema versions match
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ E2E MCP client (windows-latest) in 6m48s (ID 137346900226)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run end-to-end MCP client tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ type-check in 42s (ID 137346900232)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run mypy
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* Minimum declared dependencies (3.12) (ID 137346900248)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.12
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  * Run tests at dependency floors
+  * Post Set up Python 3.12
+  * Post Run actions/checkout@v7
+* Minimum declared dependencies (3.13) (ID 137346900274)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.13
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  * Run tests at dependency floors
+  * Post Set up Python 3.13
+  * Post Run actions/checkout@v7
+✓ E2E MCP client (ubuntu-latest) in 1m51s (ID 137346900304)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run end-to-end MCP client tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ lint in 36s (ID 137346900308)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Lint with ruff
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Google embeddings (google-embeddings) in 33s (ID 137346900314)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install optional dependency set
+  ✓ Construct Google embedding provider
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Windows daemon and file handles in 5m6s (ID 137346900335)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run native daemon and resource-handle tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* test (3.12) (ID 137346900344)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.12
+  ✓ Install dependencies
+  * Run tests with coverage
+  * Check writer locks with real parser processes
+  * Post Set up Python 3.12
+  * Post Run actions/checkout@v7
+✓ E2E MCP client (macos-latest) in 2m45s (ID 137346900354)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run end-to-end MCP client tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* test (3.10) (ID 137346900405)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.10
+  ✓ Install dependencies
+  * Run tests with coverage
+  * Check writer locks with real parser processes
+  * Post Set up Python 3.10
+  * Post Run actions/checkout@v7
+* test (3.11) (ID 137346900406)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.11
+  ✓ Install dependencies
+  * Run tests with coverage
+  * Check writer locks with real parser processes
+  * Post Set up Python 3.11
+  * Post Run actions/checkout@v7
+* Minimum declared dependencies (3.10) (ID 137346900415)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.10
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  * Run tests at dependency floors
+  * Post Set up Python 3.10
+  * Post Run actions/checkout@v7
+- Upgrade path from released versions in 0s (ID 137346901231)
+
+ANNOTATIONS
+- Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.
+E2E MCP client (macos-latest): .github#1
+
+Refreshing run status every 30 seconds. Press Ctrl+C to quit.
+
+* dc-use CI · 45067522688
+Triggered via push about 7 minutes ago
+
+JOBS
+✓ Visualization browser tests in 6m26s (ID 137346900007)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Install Chromium
+  ✓ Run browser tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* test (3.13) (ID 137346900154)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.13
+  ✓ Install dependencies
+  * Run tests with coverage
+  * Check writer locks with real parser processes
+  * Post Set up Python 3.13
+  * Post Run actions/checkout@v7
+✓ Google embeddings (all) in 4m29s (ID 137346900180)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install optional dependency set
+  ✓ Construct Google embedding provider
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ security in 24s (ID 137346900181)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install bandit
+  ✓ Run bandit security scan
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* Minimum declared dependencies (3.11) (ID 137346900200)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.11
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  * Run tests at dependency floors
+  * Post Set up Python 3.11
+  * Post Run actions/checkout@v7
+✓ schema-sync in 5s (ID 137346900212)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Check Python/VSCode schema versions match
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ E2E MCP client (windows-latest) in 6m48s (ID 137346900226)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run end-to-end MCP client tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ type-check in 42s (ID 137346900232)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run mypy
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* Minimum declared dependencies (3.12) (ID 137346900248)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.12
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  * Run tests at dependency floors
+  * Post Set up Python 3.12
+  * Post Run actions/checkout@v7
+* Minimum declared dependencies (3.13) (ID 137346900274)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.13
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  * Run tests at dependency floors
+  * Post Set up Python 3.13
+  * Post Run actions/checkout@v7
+✓ E2E MCP client (ubuntu-latest) in 1m51s (ID 137346900304)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run end-to-end MCP client tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ lint in 36s (ID 137346900308)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Lint with ruff
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Google embeddings (google-embeddings) in 33s (ID 137346900314)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install optional dependency set
+  ✓ Construct Google embedding provider
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Windows daemon and file handles in 5m6s (ID 137346900335)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run native daemon and resource-handle tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* test (3.12) (ID 137346900344)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.12
+  ✓ Install dependencies
+  * Run tests with coverage
+  * Check writer locks with real parser processes
+  * Post Set up Python 3.12
+  * Post Run actions/checkout@v7
+✓ E2E MCP client (macos-latest) in 2m45s (ID 137346900354)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run end-to-end MCP client tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* test (3.10) (ID 137346900405)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.10
+  ✓ Install dependencies
+  * Run tests with coverage
+  * Check writer locks with real parser processes
+  * Post Set up Python 3.10
+  * Post Run actions/checkout@v7
+* test (3.11) (ID 137346900406)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.11
+  ✓ Install dependencies
+  * Run tests with coverage
+  * Check writer locks with real parser processes
+  * Post Set up Python 3.11
+  * Post Run actions/checkout@v7
+✓ Minimum declared dependencies (3.10) in 7m23s (ID 137346900415)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.10
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  ✓ Run tests at dependency floors
+  ✓ Post Set up Python 3.10
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+- Upgrade path from released versions in 0s (ID 137346901231)
+
+ANNOTATIONS
+- Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.
+E2E MCP client (macos-latest): .github#1
+
+Refreshing run status every 30 seconds. Press Ctrl+C to quit.
+
+* dc-use CI · 45067522688
+Triggered via push about 8 minutes ago
+
+JOBS
+✓ Visualization browser tests in 6m26s (ID 137346900007)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Install Chromium
+  ✓ Run browser tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* test (3.13) (ID 137346900154)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.13
+  ✓ Install dependencies
+  * Run tests with coverage
+  * Check writer locks with real parser processes
+  * Post Set up Python 3.13
+  * Post Run actions/checkout@v7
+✓ Google embeddings (all) in 4m29s (ID 137346900180)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install optional dependency set
+  ✓ Construct Google embedding provider
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ security in 24s (ID 137346900181)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install bandit
+  ✓ Run bandit security scan
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Minimum declared dependencies (3.11) in 8m8s (ID 137346900200)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.11
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  ✓ Run tests at dependency floors
+  ✓ Post Set up Python 3.11
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ schema-sync in 5s (ID 137346900212)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Check Python/VSCode schema versions match
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ E2E MCP client (windows-latest) in 6m48s (ID 137346900226)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run end-to-end MCP client tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ type-check in 42s (ID 137346900232)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run mypy
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* Minimum declared dependencies (3.12) (ID 137346900248)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.12
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  ✓ Run tests at dependency floors
+  ✓ Post Set up Python 3.12
+  * Post Run actions/checkout@v7
+* Minimum declared dependencies (3.13) (ID 137346900274)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.13
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  * Run tests at dependency floors
+  * Post Set up Python 3.13
+  * Post Run actions/checkout@v7
+✓ E2E MCP client (ubuntu-latest) in 1m51s (ID 137346900304)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run end-to-end MCP client tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ lint in 36s (ID 137346900308)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Lint with ruff
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Google embeddings (google-embeddings) in 33s (ID 137346900314)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install optional dependency set
+  ✓ Construct Google embedding provider
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Windows daemon and file handles in 5m6s (ID 137346900335)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run native daemon and resource-handle tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* test (3.12) (ID 137346900344)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.12
+  ✓ Install dependencies
+  * Run tests with coverage
+  * Check writer locks with real parser processes
+  * Post Set up Python 3.12
+  * Post Run actions/checkout@v7
+✓ E2E MCP client (macos-latest) in 2m45s (ID 137346900354)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run end-to-end MCP client tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* test (3.10) (ID 137346900405)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.10
+  ✓ Install dependencies
+  * Run tests with coverage
+  * Check writer locks with real parser processes
+  * Post Set up Python 3.10
+  * Post Run actions/checkout@v7
+* test (3.11) (ID 137346900406)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.11
+  ✓ Install dependencies
+  * Run tests with coverage
+  * Check writer locks with real parser processes
+  * Post Set up Python 3.11
+  * Post Run actions/checkout@v7
+✓ Minimum declared dependencies (3.10) in 7m23s (ID 137346900415)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.10
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  ✓ Run tests at dependency floors
+  ✓ Post Set up Python 3.10
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+- Upgrade path from released versions in 0s (ID 137346901231)
+
+ANNOTATIONS
+- Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.
+E2E MCP client (macos-latest): .github#1
+
+Refreshing run status every 30 seconds. Press Ctrl+C to quit.
+
+* dc-use CI · 45067522688
+Triggered via push about 8 minutes ago
+
+JOBS
+✓ Visualization browser tests in 6m26s (ID 137346900007)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Install Chromium
+  ✓ Run browser tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* test (3.13) (ID 137346900154)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.13
+  ✓ Install dependencies
+  * Run tests with coverage
+  * Check writer locks with real parser processes
+  * Post Set up Python 3.13
+  * Post Run actions/checkout@v7
+✓ Google embeddings (all) in 4m29s (ID 137346900180)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install optional dependency set
+  ✓ Construct Google embedding provider
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ security in 24s (ID 137346900181)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install bandit
+  ✓ Run bandit security scan
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Minimum declared dependencies (3.11) in 8m8s (ID 137346900200)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.11
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  ✓ Run tests at dependency floors
+  ✓ Post Set up Python 3.11
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ schema-sync in 5s (ID 137346900212)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Check Python/VSCode schema versions match
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ E2E MCP client (windows-latest) in 6m48s (ID 137346900226)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run end-to-end MCP client tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ type-check in 42s (ID 137346900232)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run mypy
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Minimum declared dependencies (3.12) in 8m14s (ID 137346900248)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.12
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  ✓ Run tests at dependency floors
+  ✓ Post Set up Python 3.12
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* Minimum declared dependencies (3.13) (ID 137346900274)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.13
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  ✓ Run tests at dependency floors
+  * Post Set up Python 3.13
+  * Post Run actions/checkout@v7
+✓ E2E MCP client (ubuntu-latest) in 1m51s (ID 137346900304)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run end-to-end MCP client tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ lint in 36s (ID 137346900308)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Lint with ruff
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Google embeddings (google-embeddings) in 33s (ID 137346900314)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install optional dependency set
+  ✓ Construct Google embedding provider
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Windows daemon and file handles in 5m6s (ID 137346900335)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run native daemon and resource-handle tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* test (3.12) (ID 137346900344)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.12
+  ✓ Install dependencies
+  * Run tests with coverage
+  * Check writer locks with real parser processes
+  * Post Set up Python 3.12
+  * Post Run actions/checkout@v7
+✓ E2E MCP client (macos-latest) in 2m45s (ID 137346900354)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run end-to-end MCP client tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* test (3.10) (ID 137346900405)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.10
+  ✓ Install dependencies
+  * Run tests with coverage
+  * Check writer locks with real parser processes
+  * Post Set up Python 3.10
+  * Post Run actions/checkout@v7
+* test (3.11) (ID 137346900406)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.11
+  ✓ Install dependencies
+  * Run tests with coverage
+  * Check writer locks with real parser processes
+  * Post Set up Python 3.11
+  * Post Run actions/checkout@v7
+✓ Minimum declared dependencies (3.10) in 7m23s (ID 137346900415)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.10
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  ✓ Run tests at dependency floors
+  ✓ Post Set up Python 3.10
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+- Upgrade path from released versions in 0s (ID 137346901231)
+
+ANNOTATIONS
+- Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.
+E2E MCP client (macos-latest): .github#1
+
+Refreshing run status every 30 seconds. Press Ctrl+C to quit.
+
+* dc-use CI · 45067522688
+Triggered via push about 9 minutes ago
+
+JOBS
+✓ Visualization browser tests in 6m26s (ID 137346900007)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Install Chromium
+  ✓ Run browser tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* test (3.13) (ID 137346900154)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.13
+  ✓ Install dependencies
+  * Run tests with coverage
+  * Check writer locks with real parser processes
+  * Post Set up Python 3.13
+  * Post Run actions/checkout@v7
+✓ Google embeddings (all) in 4m29s (ID 137346900180)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install optional dependency set
+  ✓ Construct Google embedding provider
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ security in 24s (ID 137346900181)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install bandit
+  ✓ Run bandit security scan
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Minimum declared dependencies (3.11) in 8m8s (ID 137346900200)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.11
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  ✓ Run tests at dependency floors
+  ✓ Post Set up Python 3.11
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ schema-sync in 5s (ID 137346900212)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Check Python/VSCode schema versions match
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ E2E MCP client (windows-latest) in 6m48s (ID 137346900226)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run end-to-end MCP client tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ type-check in 42s (ID 137346900232)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run mypy
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Minimum declared dependencies (3.12) in 8m14s (ID 137346900248)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.12
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  ✓ Run tests at dependency floors
+  ✓ Post Set up Python 3.12
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Minimum declared dependencies (3.13) in 8m47s (ID 137346900274)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.13
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  ✓ Run tests at dependency floors
+  ✓ Post Set up Python 3.13
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ E2E MCP client (ubuntu-latest) in 1m51s (ID 137346900304)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run end-to-end MCP client tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ lint in 36s (ID 137346900308)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Lint with ruff
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Google embeddings (google-embeddings) in 33s (ID 137346900314)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install optional dependency set
+  ✓ Construct Google embedding provider
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Windows daemon and file handles in 5m6s (ID 137346900335)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run native daemon and resource-handle tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* test (3.12) (ID 137346900344)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.12
+  ✓ Install dependencies
+  * Run tests with coverage
+  * Check writer locks with real parser processes
+  * Post Set up Python 3.12
+  * Post Run actions/checkout@v7
+✓ E2E MCP client (macos-latest) in 2m45s (ID 137346900354)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run end-to-end MCP client tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* test (3.10) (ID 137346900405)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.10
+  ✓ Install dependencies
+  * Run tests with coverage
+  * Check writer locks with real parser processes
+  * Post Set up Python 3.10
+  * Post Run actions/checkout@v7
+* test (3.11) (ID 137346900406)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.11
+  ✓ Install dependencies
+  * Run tests with coverage
+  * Check writer locks with real parser processes
+  * Post Set up Python 3.11
+  * Post Run actions/checkout@v7
+✓ Minimum declared dependencies (3.10) in 7m23s (ID 137346900415)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.10
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  ✓ Run tests at dependency floors
+  ✓ Post Set up Python 3.10
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+- Upgrade path from released versions in 0s (ID 137346901231)
+
+ANNOTATIONS
+- Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.
+E2E MCP client (macos-latest): .github#1
+
+Refreshing run status every 30 seconds. Press Ctrl+C to quit.
+
+* dc-use CI · 45067522688
+Triggered via push about 9 minutes ago
+
+JOBS
+✓ Visualization browser tests in 6m26s (ID 137346900007)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Install Chromium
+  ✓ Run browser tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* test (3.13) (ID 137346900154)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.13
+  ✓ Install dependencies
+  * Run tests with coverage
+  * Check writer locks with real parser processes
+  * Post Set up Python 3.13
+  * Post Run actions/checkout@v7
+✓ Google embeddings (all) in 4m29s (ID 137346900180)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install optional dependency set
+  ✓ Construct Google embedding provider
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ security in 24s (ID 137346900181)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install bandit
+  ✓ Run bandit security scan
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Minimum declared dependencies (3.11) in 8m8s (ID 137346900200)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.11
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  ✓ Run tests at dependency floors
+  ✓ Post Set up Python 3.11
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ schema-sync in 5s (ID 137346900212)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Check Python/VSCode schema versions match
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ E2E MCP client (windows-latest) in 6m48s (ID 137346900226)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run end-to-end MCP client tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ type-check in 42s (ID 137346900232)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run mypy
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Minimum declared dependencies (3.12) in 8m14s (ID 137346900248)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.12
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  ✓ Run tests at dependency floors
+  ✓ Post Set up Python 3.12
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Minimum declared dependencies (3.13) in 8m47s (ID 137346900274)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.13
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  ✓ Run tests at dependency floors
+  ✓ Post Set up Python 3.13
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ E2E MCP client (ubuntu-latest) in 1m51s (ID 137346900304)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run end-to-end MCP client tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ lint in 36s (ID 137346900308)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Lint with ruff
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Google embeddings (google-embeddings) in 33s (ID 137346900314)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install optional dependency set
+  ✓ Construct Google embedding provider
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Windows daemon and file handles in 5m6s (ID 137346900335)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run native daemon and resource-handle tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* test (3.12) (ID 137346900344)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.12
+  ✓ Install dependencies
+  * Run tests with coverage
+  * Check writer locks with real parser processes
+  * Post Set up Python 3.12
+  * Post Run actions/checkout@v7
+✓ E2E MCP client (macos-latest) in 2m45s (ID 137346900354)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run end-to-end MCP client tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* test (3.10) (ID 137346900405)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.10
+  ✓ Install dependencies
+  * Run tests with coverage
+  * Check writer locks with real parser processes
+  * Post Set up Python 3.10
+  * Post Run actions/checkout@v7
+* test (3.11) (ID 137346900406)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.11
+  ✓ Install dependencies
+  * Run tests with coverage
+  * Check writer locks with real parser processes
+  * Post Set up Python 3.11
+  * Post Run actions/checkout@v7
+✓ Minimum declared dependencies (3.10) in 7m23s (ID 137346900415)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.10
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  ✓ Run tests at dependency floors
+  ✓ Post Set up Python 3.10
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+- Upgrade path from released versions in 0s (ID 137346901231)
+
+ANNOTATIONS
+- Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.
+E2E MCP client (macos-latest): .github#1
+
+Refreshing run status every 30 seconds. Press Ctrl+C to quit.
+
+* dc-use CI · 45067522688
+Triggered via push about 10 minutes ago
+
+JOBS
+✓ Visualization browser tests in 6m26s (ID 137346900007)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Install Chromium
+  ✓ Run browser tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* test (3.13) (ID 137346900154)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.13
+  ✓ Install dependencies
+  * Run tests with coverage
+  * Check writer locks with real parser processes
+  * Post Set up Python 3.13
+  * Post Run actions/checkout@v7
+✓ Google embeddings (all) in 4m29s (ID 137346900180)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install optional dependency set
+  ✓ Construct Google embedding provider
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ security in 24s (ID 137346900181)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install bandit
+  ✓ Run bandit security scan
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Minimum declared dependencies (3.11) in 8m8s (ID 137346900200)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.11
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  ✓ Run tests at dependency floors
+  ✓ Post Set up Python 3.11
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ schema-sync in 5s (ID 137346900212)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Check Python/VSCode schema versions match
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ E2E MCP client (windows-latest) in 6m48s (ID 137346900226)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run end-to-end MCP client tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ type-check in 42s (ID 137346900232)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run mypy
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Minimum declared dependencies (3.12) in 8m14s (ID 137346900248)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.12
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  ✓ Run tests at dependency floors
+  ✓ Post Set up Python 3.12
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Minimum declared dependencies (3.13) in 8m47s (ID 137346900274)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.13
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  ✓ Run tests at dependency floors
+  ✓ Post Set up Python 3.13
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ E2E MCP client (ubuntu-latest) in 1m51s (ID 137346900304)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run end-to-end MCP client tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ lint in 36s (ID 137346900308)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Lint with ruff
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Google embeddings (google-embeddings) in 33s (ID 137346900314)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install optional dependency set
+  ✓ Construct Google embedding provider
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Windows daemon and file handles in 5m6s (ID 137346900335)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run native daemon and resource-handle tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* test (3.12) (ID 137346900344)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.12
+  ✓ Install dependencies
+  * Run tests with coverage
+  * Check writer locks with real parser processes
+  * Post Set up Python 3.12
+  * Post Run actions/checkout@v7
+✓ E2E MCP client (macos-latest) in 2m45s (ID 137346900354)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run end-to-end MCP client tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* test (3.10) (ID 137346900405)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.10
+  ✓ Install dependencies
+  * Run tests with coverage
+  * Check writer locks with real parser processes
+  * Post Set up Python 3.10
+  * Post Run actions/checkout@v7
+* test (3.11) (ID 137346900406)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.11
+  ✓ Install dependencies
+  * Run tests with coverage
+  * Check writer locks with real parser processes
+  * Post Set up Python 3.11
+  * Post Run actions/checkout@v7
+✓ Minimum declared dependencies (3.10) in 7m23s (ID 137346900415)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.10
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  ✓ Run tests at dependency floors
+  ✓ Post Set up Python 3.10
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+- Upgrade path from released versions in 0s (ID 137346901231)
+
+ANNOTATIONS
+- Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.
+E2E MCP client (macos-latest): .github#1
+
+Refreshing run status every 30 seconds. Press Ctrl+C to quit.
+
+* dc-use CI · 45067522688
+Triggered via push about 11 minutes ago
+
+JOBS
+✓ Visualization browser tests in 6m26s (ID 137346900007)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Install Chromium
+  ✓ Run browser tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ test (3.13) in 10m36s (ID 137346900154)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.13
+  ✓ Install dependencies
+  ✓ Run tests with coverage
+  ✓ Check writer locks with real parser processes
+  ✓ Post Set up Python 3.13
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Google embeddings (all) in 4m29s (ID 137346900180)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install optional dependency set
+  ✓ Construct Google embedding provider
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ security in 24s (ID 137346900181)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install bandit
+  ✓ Run bandit security scan
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Minimum declared dependencies (3.11) in 8m8s (ID 137346900200)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.11
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  ✓ Run tests at dependency floors
+  ✓ Post Set up Python 3.11
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ schema-sync in 5s (ID 137346900212)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Check Python/VSCode schema versions match
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ E2E MCP client (windows-latest) in 6m48s (ID 137346900226)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run end-to-end MCP client tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ type-check in 42s (ID 137346900232)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run mypy
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Minimum declared dependencies (3.12) in 8m14s (ID 137346900248)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.12
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  ✓ Run tests at dependency floors
+  ✓ Post Set up Python 3.12
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Minimum declared dependencies (3.13) in 8m47s (ID 137346900274)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.13
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  ✓ Run tests at dependency floors
+  ✓ Post Set up Python 3.13
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ E2E MCP client (ubuntu-latest) in 1m51s (ID 137346900304)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run end-to-end MCP client tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ lint in 36s (ID 137346900308)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Lint with ruff
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Google embeddings (google-embeddings) in 33s (ID 137346900314)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install optional dependency set
+  ✓ Construct Google embedding provider
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Windows daemon and file handles in 5m6s (ID 137346900335)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run native daemon and resource-handle tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* test (3.12) (ID 137346900344)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.12
+  ✓ Install dependencies
+  * Run tests with coverage
+  * Check writer locks with real parser processes
+  * Post Set up Python 3.12
+  * Post Run actions/checkout@v7
+✓ E2E MCP client (macos-latest) in 2m45s (ID 137346900354)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run end-to-end MCP client tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* test (3.10) (ID 137346900405)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.10
+  ✓ Install dependencies
+  * Run tests with coverage
+  * Check writer locks with real parser processes
+  * Post Set up Python 3.10
+  * Post Run actions/checkout@v7
+* test (3.11) (ID 137346900406)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.11
+  ✓ Install dependencies
+  * Run tests with coverage
+  * Check writer locks with real parser processes
+  * Post Set up Python 3.11
+  * Post Run actions/checkout@v7
+✓ Minimum declared dependencies (3.10) in 7m23s (ID 137346900415)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.10
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  ✓ Run tests at dependency floors
+  ✓ Post Set up Python 3.10
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+- Upgrade path from released versions in 0s (ID 137346901231)
+
+ANNOTATIONS
+- Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.
+E2E MCP client (macos-latest): .github#1
+
+Refreshing run status every 30 seconds. Press Ctrl+C to quit.
+
+* dc-use CI · 45067522688
+Triggered via push about 11 minutes ago
+
+JOBS
+✓ Visualization browser tests in 6m26s (ID 137346900007)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Install Chromium
+  ✓ Run browser tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ test (3.13) in 10m36s (ID 137346900154)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.13
+  ✓ Install dependencies
+  ✓ Run tests with coverage
+  ✓ Check writer locks with real parser processes
+  ✓ Post Set up Python 3.13
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Google embeddings (all) in 4m29s (ID 137346900180)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install optional dependency set
+  ✓ Construct Google embedding provider
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ security in 24s (ID 137346900181)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install bandit
+  ✓ Run bandit security scan
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Minimum declared dependencies (3.11) in 8m8s (ID 137346900200)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.11
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  ✓ Run tests at dependency floors
+  ✓ Post Set up Python 3.11
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ schema-sync in 5s (ID 137346900212)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Check Python/VSCode schema versions match
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ E2E MCP client (windows-latest) in 6m48s (ID 137346900226)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run end-to-end MCP client tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ type-check in 42s (ID 137346900232)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run mypy
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Minimum declared dependencies (3.12) in 8m14s (ID 137346900248)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.12
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  ✓ Run tests at dependency floors
+  ✓ Post Set up Python 3.12
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Minimum declared dependencies (3.13) in 8m47s (ID 137346900274)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.13
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  ✓ Run tests at dependency floors
+  ✓ Post Set up Python 3.13
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ E2E MCP client (ubuntu-latest) in 1m51s (ID 137346900304)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run end-to-end MCP client tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ lint in 36s (ID 137346900308)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Lint with ruff
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Google embeddings (google-embeddings) in 33s (ID 137346900314)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install optional dependency set
+  ✓ Construct Google embedding provider
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Windows daemon and file handles in 5m6s (ID 137346900335)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run native daemon and resource-handle tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* test (3.12) (ID 137346900344)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.12
+  ✓ Install dependencies
+  * Run tests with coverage
+  * Check writer locks with real parser processes
+  * Post Set up Python 3.12
+  * Post Run actions/checkout@v7
+✓ E2E MCP client (macos-latest) in 2m45s (ID 137346900354)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run end-to-end MCP client tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ test (3.10) in 11m24s (ID 137346900405)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.10
+  ✓ Install dependencies
+  ✓ Run tests with coverage
+  ✓ Check writer locks with real parser processes
+  ✓ Post Set up Python 3.10
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ test (3.11) in 11m26s (ID 137346900406)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.11
+  ✓ Install dependencies
+  ✓ Run tests with coverage
+  ✓ Check writer locks with real parser processes
+  ✓ Post Set up Python 3.11
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Minimum declared dependencies (3.10) in 7m23s (ID 137346900415)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.10
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  ✓ Run tests at dependency floors
+  ✓ Post Set up Python 3.10
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+- Upgrade path from released versions in 0s (ID 137346901231)
+
+ANNOTATIONS
+- Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.
+E2E MCP client (macos-latest): .github#1
+
+Refreshing run status every 30 seconds. Press Ctrl+C to quit.
+
+* dc-use CI · 45067522688
+Triggered via push about 12 minutes ago
+
+JOBS
+✓ Visualization browser tests in 6m26s (ID 137346900007)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Install Chromium
+  ✓ Run browser tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ test (3.13) in 10m36s (ID 137346900154)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.13
+  ✓ Install dependencies
+  ✓ Run tests with coverage
+  ✓ Check writer locks with real parser processes
+  ✓ Post Set up Python 3.13
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Google embeddings (all) in 4m29s (ID 137346900180)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install optional dependency set
+  ✓ Construct Google embedding provider
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ security in 24s (ID 137346900181)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install bandit
+  ✓ Run bandit security scan
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Minimum declared dependencies (3.11) in 8m8s (ID 137346900200)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.11
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  ✓ Run tests at dependency floors
+  ✓ Post Set up Python 3.11
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ schema-sync in 5s (ID 137346900212)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Check Python/VSCode schema versions match
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ E2E MCP client (windows-latest) in 6m48s (ID 137346900226)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run end-to-end MCP client tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ type-check in 42s (ID 137346900232)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run mypy
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Minimum declared dependencies (3.12) in 8m14s (ID 137346900248)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.12
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  ✓ Run tests at dependency floors
+  ✓ Post Set up Python 3.12
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Minimum declared dependencies (3.13) in 8m47s (ID 137346900274)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.13
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  ✓ Run tests at dependency floors
+  ✓ Post Set up Python 3.13
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ E2E MCP client (ubuntu-latest) in 1m51s (ID 137346900304)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run end-to-end MCP client tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ lint in 36s (ID 137346900308)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Lint with ruff
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Google embeddings (google-embeddings) in 33s (ID 137346900314)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install optional dependency set
+  ✓ Construct Google embedding provider
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Windows daemon and file handles in 5m6s (ID 137346900335)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run native daemon and resource-handle tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* test (3.12) (ID 137346900344)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.12
+  ✓ Install dependencies
+  * Run tests with coverage
+  * Check writer locks with real parser processes
+  * Post Set up Python 3.12
+  * Post Run actions/checkout@v7
+✓ E2E MCP client (macos-latest) in 2m45s (ID 137346900354)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run end-to-end MCP client tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ test (3.10) in 11m24s (ID 137346900405)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.10
+  ✓ Install dependencies
+  ✓ Run tests with coverage
+  ✓ Check writer locks with real parser processes
+  ✓ Post Set up Python 3.10
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ test (3.11) in 11m26s (ID 137346900406)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.11
+  ✓ Install dependencies
+  ✓ Run tests with coverage
+  ✓ Check writer locks with real parser processes
+  ✓ Post Set up Python 3.11
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Minimum declared dependencies (3.10) in 7m23s (ID 137346900415)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.10
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  ✓ Run tests at dependency floors
+  ✓ Post Set up Python 3.10
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+- Upgrade path from released versions in 0s (ID 137346901231)
+
+ANNOTATIONS
+- Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.
+E2E MCP client (macos-latest): .github#1
+
+Refreshing run status every 30 seconds. Press Ctrl+C to quit.
+
+* dc-use CI · 45067522688
+Triggered via push about 12 minutes ago
+
+JOBS
+✓ Visualization browser tests in 6m26s (ID 137346900007)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Install Chromium
+  ✓ Run browser tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ test (3.13) in 10m36s (ID 137346900154)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.13
+  ✓ Install dependencies
+  ✓ Run tests with coverage
+  ✓ Check writer locks with real parser processes
+  ✓ Post Set up Python 3.13
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Google embeddings (all) in 4m29s (ID 137346900180)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install optional dependency set
+  ✓ Construct Google embedding provider
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ security in 24s (ID 137346900181)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install bandit
+  ✓ Run bandit security scan
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Minimum declared dependencies (3.11) in 8m8s (ID 137346900200)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.11
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  ✓ Run tests at dependency floors
+  ✓ Post Set up Python 3.11
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ schema-sync in 5s (ID 137346900212)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Check Python/VSCode schema versions match
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ E2E MCP client (windows-latest) in 6m48s (ID 137346900226)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run end-to-end MCP client tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ type-check in 42s (ID 137346900232)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run mypy
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Minimum declared dependencies (3.12) in 8m14s (ID 137346900248)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.12
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  ✓ Run tests at dependency floors
+  ✓ Post Set up Python 3.12
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Minimum declared dependencies (3.13) in 8m47s (ID 137346900274)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.13
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  ✓ Run tests at dependency floors
+  ✓ Post Set up Python 3.13
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ E2E MCP client (ubuntu-latest) in 1m51s (ID 137346900304)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run end-to-end MCP client tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ lint in 36s (ID 137346900308)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Lint with ruff
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Google embeddings (google-embeddings) in 33s (ID 137346900314)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install optional dependency set
+  ✓ Construct Google embedding provider
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Windows daemon and file handles in 5m6s (ID 137346900335)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run native daemon and resource-handle tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* test (3.12) (ID 137346900344)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.12
+  ✓ Install dependencies
+  * Run tests with coverage
+  * Check writer locks with real parser processes
+  * Post Set up Python 3.12
+  * Post Run actions/checkout@v7
+✓ E2E MCP client (macos-latest) in 2m45s (ID 137346900354)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run end-to-end MCP client tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ test (3.10) in 11m24s (ID 137346900405)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.10
+  ✓ Install dependencies
+  ✓ Run tests with coverage
+  ✓ Check writer locks with real parser processes
+  ✓ Post Set up Python 3.10
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ test (3.11) in 11m26s (ID 137346900406)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.11
+  ✓ Install dependencies
+  ✓ Run tests with coverage
+  ✓ Check writer locks with real parser processes
+  ✓ Post Set up Python 3.11
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Minimum declared dependencies (3.10) in 7m23s (ID 137346900415)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.10
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  ✓ Run tests at dependency floors
+  ✓ Post Set up Python 3.10
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+- Upgrade path from released versions in 0s (ID 137346901231)
+
+ANNOTATIONS
+- Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.
+E2E MCP client (macos-latest): .github#1
+
+Refreshing run status every 30 seconds. Press Ctrl+C to quit.
+
+* dc-use CI · 45067522688
+Triggered via push about 13 minutes ago
+
+JOBS
+✓ Visualization browser tests in 6m26s (ID 137346900007)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Install Chromium
+  ✓ Run browser tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ test (3.13) in 10m36s (ID 137346900154)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.13
+  ✓ Install dependencies
+  ✓ Run tests with coverage
+  ✓ Check writer locks with real parser processes
+  ✓ Post Set up Python 3.13
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Google embeddings (all) in 4m29s (ID 137346900180)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install optional dependency set
+  ✓ Construct Google embedding provider
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ security in 24s (ID 137346900181)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install bandit
+  ✓ Run bandit security scan
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Minimum declared dependencies (3.11) in 8m8s (ID 137346900200)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.11
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  ✓ Run tests at dependency floors
+  ✓ Post Set up Python 3.11
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ schema-sync in 5s (ID 137346900212)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Check Python/VSCode schema versions match
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ E2E MCP client (windows-latest) in 6m48s (ID 137346900226)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run end-to-end MCP client tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ type-check in 42s (ID 137346900232)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run mypy
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Minimum declared dependencies (3.12) in 8m14s (ID 137346900248)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.12
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  ✓ Run tests at dependency floors
+  ✓ Post Set up Python 3.12
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Minimum declared dependencies (3.13) in 8m47s (ID 137346900274)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.13
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  ✓ Run tests at dependency floors
+  ✓ Post Set up Python 3.13
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ E2E MCP client (ubuntu-latest) in 1m51s (ID 137346900304)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run end-to-end MCP client tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ lint in 36s (ID 137346900308)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Lint with ruff
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Google embeddings (google-embeddings) in 33s (ID 137346900314)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install optional dependency set
+  ✓ Construct Google embedding provider
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Windows daemon and file handles in 5m6s (ID 137346900335)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run native daemon and resource-handle tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* test (3.12) (ID 137346900344)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.12
+  ✓ Install dependencies
+  * Run tests with coverage
+  * Check writer locks with real parser processes
+  * Post Set up Python 3.12
+  * Post Run actions/checkout@v7
+✓ E2E MCP client (macos-latest) in 2m45s (ID 137346900354)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run end-to-end MCP client tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ test (3.10) in 11m24s (ID 137346900405)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.10
+  ✓ Install dependencies
+  ✓ Run tests with coverage
+  ✓ Check writer locks with real parser processes
+  ✓ Post Set up Python 3.10
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ test (3.11) in 11m26s (ID 137346900406)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.11
+  ✓ Install dependencies
+  ✓ Run tests with coverage
+  ✓ Check writer locks with real parser processes
+  ✓ Post Set up Python 3.11
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Minimum declared dependencies (3.10) in 7m23s (ID 137346900415)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.10
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  ✓ Run tests at dependency floors
+  ✓ Post Set up Python 3.10
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+- Upgrade path from released versions in 0s (ID 137346901231)
+
+ANNOTATIONS
+- Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.
+E2E MCP client (macos-latest): .github#1
+
+Refreshing run status every 30 seconds. Press Ctrl+C to quit.
+
+* dc-use CI · 45067522688
+Triggered via push about 13 minutes ago
+
+JOBS
+✓ Visualization browser tests in 6m26s (ID 137346900007)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Install Chromium
+  ✓ Run browser tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ test (3.13) in 10m36s (ID 137346900154)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.13
+  ✓ Install dependencies
+  ✓ Run tests with coverage
+  ✓ Check writer locks with real parser processes
+  ✓ Post Set up Python 3.13
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Google embeddings (all) in 4m29s (ID 137346900180)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install optional dependency set
+  ✓ Construct Google embedding provider
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ security in 24s (ID 137346900181)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install bandit
+  ✓ Run bandit security scan
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Minimum declared dependencies (3.11) in 8m8s (ID 137346900200)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.11
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  ✓ Run tests at dependency floors
+  ✓ Post Set up Python 3.11
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ schema-sync in 5s (ID 137346900212)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Check Python/VSCode schema versions match
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ E2E MCP client (windows-latest) in 6m48s (ID 137346900226)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run end-to-end MCP client tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ type-check in 42s (ID 137346900232)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run mypy
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Minimum declared dependencies (3.12) in 8m14s (ID 137346900248)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.12
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  ✓ Run tests at dependency floors
+  ✓ Post Set up Python 3.12
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Minimum declared dependencies (3.13) in 8m47s (ID 137346900274)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.13
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  ✓ Run tests at dependency floors
+  ✓ Post Set up Python 3.13
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ E2E MCP client (ubuntu-latest) in 1m51s (ID 137346900304)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run end-to-end MCP client tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ lint in 36s (ID 137346900308)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Lint with ruff
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Google embeddings (google-embeddings) in 33s (ID 137346900314)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install optional dependency set
+  ✓ Construct Google embedding provider
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Windows daemon and file handles in 5m6s (ID 137346900335)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run native daemon and resource-handle tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* test (3.12) (ID 137346900344)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.12
+  ✓ Install dependencies
+  * Run tests with coverage
+  * Check writer locks with real parser processes
+  * Post Set up Python 3.12
+  * Post Run actions/checkout@v7
+✓ E2E MCP client (macos-latest) in 2m45s (ID 137346900354)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run end-to-end MCP client tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ test (3.10) in 11m24s (ID 137346900405)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.10
+  ✓ Install dependencies
+  ✓ Run tests with coverage
+  ✓ Check writer locks with real parser processes
+  ✓ Post Set up Python 3.10
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ test (3.11) in 11m26s (ID 137346900406)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.11
+  ✓ Install dependencies
+  ✓ Run tests with coverage
+  ✓ Check writer locks with real parser processes
+  ✓ Post Set up Python 3.11
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Minimum declared dependencies (3.10) in 7m23s (ID 137346900415)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.10
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  ✓ Run tests at dependency floors
+  ✓ Post Set up Python 3.10
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+- Upgrade path from released versions in 0s (ID 137346901231)
+
+ANNOTATIONS
+- Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.
+E2E MCP client (macos-latest): .github#1
+
+Refreshing run status every 30 seconds. Press Ctrl+C to quit.
+
+* dc-use CI · 45067522688
+Triggered via push about 14 minutes ago
+
+JOBS
+✓ Visualization browser tests in 6m26s (ID 137346900007)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Install Chromium
+  ✓ Run browser tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ test (3.13) in 10m36s (ID 137346900154)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.13
+  ✓ Install dependencies
+  ✓ Run tests with coverage
+  ✓ Check writer locks with real parser processes
+  ✓ Post Set up Python 3.13
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Google embeddings (all) in 4m29s (ID 137346900180)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install optional dependency set
+  ✓ Construct Google embedding provider
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ security in 24s (ID 137346900181)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install bandit
+  ✓ Run bandit security scan
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Minimum declared dependencies (3.11) in 8m8s (ID 137346900200)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.11
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  ✓ Run tests at dependency floors
+  ✓ Post Set up Python 3.11
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ schema-sync in 5s (ID 137346900212)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Check Python/VSCode schema versions match
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ E2E MCP client (windows-latest) in 6m48s (ID 137346900226)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run end-to-end MCP client tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ type-check in 42s (ID 137346900232)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run mypy
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Minimum declared dependencies (3.12) in 8m14s (ID 137346900248)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.12
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  ✓ Run tests at dependency floors
+  ✓ Post Set up Python 3.12
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Minimum declared dependencies (3.13) in 8m47s (ID 137346900274)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.13
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  ✓ Run tests at dependency floors
+  ✓ Post Set up Python 3.13
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ E2E MCP client (ubuntu-latest) in 1m51s (ID 137346900304)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run end-to-end MCP client tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ lint in 36s (ID 137346900308)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Lint with ruff
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Google embeddings (google-embeddings) in 33s (ID 137346900314)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install optional dependency set
+  ✓ Construct Google embedding provider
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Windows daemon and file handles in 5m6s (ID 137346900335)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run native daemon and resource-handle tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* test (3.12) (ID 137346900344)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.12
+  ✓ Install dependencies
+  * Run tests with coverage
+  * Check writer locks with real parser processes
+  * Post Set up Python 3.12
+  * Post Run actions/checkout@v7
+✓ E2E MCP client (macos-latest) in 2m45s (ID 137346900354)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run end-to-end MCP client tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ test (3.10) in 11m24s (ID 137346900405)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.10
+  ✓ Install dependencies
+  ✓ Run tests with coverage
+  ✓ Check writer locks with real parser processes
+  ✓ Post Set up Python 3.10
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ test (3.11) in 11m26s (ID 137346900406)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.11
+  ✓ Install dependencies
+  ✓ Run tests with coverage
+  ✓ Check writer locks with real parser processes
+  ✓ Post Set up Python 3.11
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Minimum declared dependencies (3.10) in 7m23s (ID 137346900415)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.10
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  ✓ Run tests at dependency floors
+  ✓ Post Set up Python 3.10
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+- Upgrade path from released versions in 0s (ID 137346901231)
+
+ANNOTATIONS
+- Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.
+E2E MCP client (macos-latest): .github#1
+
+Refreshing run status every 30 seconds. Press Ctrl+C to quit.
+
+* dc-use CI · 45067522688
+Triggered via push about 14 minutes ago
+
+JOBS
+✓ Visualization browser tests in 6m26s (ID 137346900007)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Install Chromium
+  ✓ Run browser tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ test (3.13) in 10m36s (ID 137346900154)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.13
+  ✓ Install dependencies
+  ✓ Run tests with coverage
+  ✓ Check writer locks with real parser processes
+  ✓ Post Set up Python 3.13
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Google embeddings (all) in 4m29s (ID 137346900180)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install optional dependency set
+  ✓ Construct Google embedding provider
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ security in 24s (ID 137346900181)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install bandit
+  ✓ Run bandit security scan
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Minimum declared dependencies (3.11) in 8m8s (ID 137346900200)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.11
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  ✓ Run tests at dependency floors
+  ✓ Post Set up Python 3.11
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ schema-sync in 5s (ID 137346900212)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Check Python/VSCode schema versions match
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ E2E MCP client (windows-latest) in 6m48s (ID 137346900226)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run end-to-end MCP client tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ type-check in 42s (ID 137346900232)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run mypy
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Minimum declared dependencies (3.12) in 8m14s (ID 137346900248)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.12
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  ✓ Run tests at dependency floors
+  ✓ Post Set up Python 3.12
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Minimum declared dependencies (3.13) in 8m47s (ID 137346900274)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.13
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  ✓ Run tests at dependency floors
+  ✓ Post Set up Python 3.13
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ E2E MCP client (ubuntu-latest) in 1m51s (ID 137346900304)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run end-to-end MCP client tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ lint in 36s (ID 137346900308)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Lint with ruff
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Google embeddings (google-embeddings) in 33s (ID 137346900314)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install optional dependency set
+  ✓ Construct Google embedding provider
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Windows daemon and file handles in 5m6s (ID 137346900335)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run native daemon and resource-handle tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* test (3.12) (ID 137346900344)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.12
+  ✓ Install dependencies
+  * Run tests with coverage
+  * Check writer locks with real parser processes
+  * Post Set up Python 3.12
+  * Post Run actions/checkout@v7
+✓ E2E MCP client (macos-latest) in 2m45s (ID 137346900354)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run end-to-end MCP client tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ test (3.10) in 11m24s (ID 137346900405)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.10
+  ✓ Install dependencies
+  ✓ Run tests with coverage
+  ✓ Check writer locks with real parser processes
+  ✓ Post Set up Python 3.10
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ test (3.11) in 11m26s (ID 137346900406)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.11
+  ✓ Install dependencies
+  ✓ Run tests with coverage
+  ✓ Check writer locks with real parser processes
+  ✓ Post Set up Python 3.11
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Minimum declared dependencies (3.10) in 7m23s (ID 137346900415)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.10
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  ✓ Run tests at dependency floors
+  ✓ Post Set up Python 3.10
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+- Upgrade path from released versions in 0s (ID 137346901231)
+
+ANNOTATIONS
+- Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.
+E2E MCP client (macos-latest): .github#1
+
+Refreshing run status every 30 seconds. Press Ctrl+C to quit.
+
+* dc-use CI · 45067522688
+Triggered via push about 15 minutes ago
+
+JOBS
+✓ Visualization browser tests in 6m26s (ID 137346900007)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Install Chromium
+  ✓ Run browser tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ test (3.13) in 10m36s (ID 137346900154)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.13
+  ✓ Install dependencies
+  ✓ Run tests with coverage
+  ✓ Check writer locks with real parser processes
+  ✓ Post Set up Python 3.13
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Google embeddings (all) in 4m29s (ID 137346900180)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install optional dependency set
+  ✓ Construct Google embedding provider
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ security in 24s (ID 137346900181)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install bandit
+  ✓ Run bandit security scan
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Minimum declared dependencies (3.11) in 8m8s (ID 137346900200)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.11
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  ✓ Run tests at dependency floors
+  ✓ Post Set up Python 3.11
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ schema-sync in 5s (ID 137346900212)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Check Python/VSCode schema versions match
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ E2E MCP client (windows-latest) in 6m48s (ID 137346900226)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run end-to-end MCP client tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ type-check in 42s (ID 137346900232)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run mypy
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Minimum declared dependencies (3.12) in 8m14s (ID 137346900248)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.12
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  ✓ Run tests at dependency floors
+  ✓ Post Set up Python 3.12
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Minimum declared dependencies (3.13) in 8m47s (ID 137346900274)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.13
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  ✓ Run tests at dependency floors
+  ✓ Post Set up Python 3.13
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ E2E MCP client (ubuntu-latest) in 1m51s (ID 137346900304)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run end-to-end MCP client tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ lint in 36s (ID 137346900308)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Lint with ruff
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Google embeddings (google-embeddings) in 33s (ID 137346900314)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install optional dependency set
+  ✓ Construct Google embedding provider
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Windows daemon and file handles in 5m6s (ID 137346900335)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run native daemon and resource-handle tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* test (3.12) (ID 137346900344)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.12
+  ✓ Install dependencies
+  * Run tests with coverage
+  * Check writer locks with real parser processes
+  * Post Set up Python 3.12
+  * Post Run actions/checkout@v7
+✓ E2E MCP client (macos-latest) in 2m45s (ID 137346900354)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run end-to-end MCP client tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ test (3.10) in 11m24s (ID 137346900405)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.10
+  ✓ Install dependencies
+  ✓ Run tests with coverage
+  ✓ Check writer locks with real parser processes
+  ✓ Post Set up Python 3.10
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ test (3.11) in 11m26s (ID 137346900406)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.11
+  ✓ Install dependencies
+  ✓ Run tests with coverage
+  ✓ Check writer locks with real parser processes
+  ✓ Post Set up Python 3.11
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Minimum declared dependencies (3.10) in 7m23s (ID 137346900415)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.10
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  ✓ Run tests at dependency floors
+  ✓ Post Set up Python 3.10
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+- Upgrade path from released versions in 0s (ID 137346901231)
+
+ANNOTATIONS
+- Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.
+E2E MCP client (macos-latest): .github#1
+
+Refreshing run status every 30 seconds. Press Ctrl+C to quit.
+
+* dc-use CI · 45067522688
+Triggered via push about 15 minutes ago
+
+JOBS
+✓ Visualization browser tests in 6m26s (ID 137346900007)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Install Chromium
+  ✓ Run browser tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ test (3.13) in 10m36s (ID 137346900154)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.13
+  ✓ Install dependencies
+  ✓ Run tests with coverage
+  ✓ Check writer locks with real parser processes
+  ✓ Post Set up Python 3.13
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Google embeddings (all) in 4m29s (ID 137346900180)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install optional dependency set
+  ✓ Construct Google embedding provider
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ security in 24s (ID 137346900181)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install bandit
+  ✓ Run bandit security scan
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Minimum declared dependencies (3.11) in 8m8s (ID 137346900200)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.11
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  ✓ Run tests at dependency floors
+  ✓ Post Set up Python 3.11
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ schema-sync in 5s (ID 137346900212)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Check Python/VSCode schema versions match
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ E2E MCP client (windows-latest) in 6m48s (ID 137346900226)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run end-to-end MCP client tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ type-check in 42s (ID 137346900232)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run mypy
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Minimum declared dependencies (3.12) in 8m14s (ID 137346900248)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.12
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  ✓ Run tests at dependency floors
+  ✓ Post Set up Python 3.12
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Minimum declared dependencies (3.13) in 8m47s (ID 137346900274)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.13
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  ✓ Run tests at dependency floors
+  ✓ Post Set up Python 3.13
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ E2E MCP client (ubuntu-latest) in 1m51s (ID 137346900304)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run end-to-end MCP client tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ lint in 36s (ID 137346900308)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Lint with ruff
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Google embeddings (google-embeddings) in 33s (ID 137346900314)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install optional dependency set
+  ✓ Construct Google embedding provider
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Windows daemon and file handles in 5m6s (ID 137346900335)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run native daemon and resource-handle tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* test (3.12) (ID 137346900344)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.12
+  ✓ Install dependencies
+  * Run tests with coverage
+  * Check writer locks with real parser processes
+  * Post Set up Python 3.12
+  * Post Run actions/checkout@v7
+✓ E2E MCP client (macos-latest) in 2m45s (ID 137346900354)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run end-to-end MCP client tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ test (3.10) in 11m24s (ID 137346900405)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.10
+  ✓ Install dependencies
+  ✓ Run tests with coverage
+  ✓ Check writer locks with real parser processes
+  ✓ Post Set up Python 3.10
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ test (3.11) in 11m26s (ID 137346900406)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.11
+  ✓ Install dependencies
+  ✓ Run tests with coverage
+  ✓ Check writer locks with real parser processes
+  ✓ Post Set up Python 3.11
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Minimum declared dependencies (3.10) in 7m23s (ID 137346900415)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.10
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  ✓ Run tests at dependency floors
+  ✓ Post Set up Python 3.10
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+- Upgrade path from released versions in 0s (ID 137346901231)
+
+ANNOTATIONS
+- Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.
+E2E MCP client (macos-latest): .github#1
+
+Refreshing run status every 30 seconds. Press Ctrl+C to quit.
+
+* dc-use CI · 45067522688
+Triggered via push about 16 minutes ago
+
+JOBS
+✓ Visualization browser tests in 6m26s (ID 137346900007)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Install Chromium
+  ✓ Run browser tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ test (3.13) in 10m36s (ID 137346900154)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.13
+  ✓ Install dependencies
+  ✓ Run tests with coverage
+  ✓ Check writer locks with real parser processes
+  ✓ Post Set up Python 3.13
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Google embeddings (all) in 4m29s (ID 137346900180)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install optional dependency set
+  ✓ Construct Google embedding provider
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ security in 24s (ID 137346900181)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install bandit
+  ✓ Run bandit security scan
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Minimum declared dependencies (3.11) in 8m8s (ID 137346900200)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.11
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  ✓ Run tests at dependency floors
+  ✓ Post Set up Python 3.11
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ schema-sync in 5s (ID 137346900212)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Check Python/VSCode schema versions match
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ E2E MCP client (windows-latest) in 6m48s (ID 137346900226)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run end-to-end MCP client tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ type-check in 42s (ID 137346900232)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run mypy
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Minimum declared dependencies (3.12) in 8m14s (ID 137346900248)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.12
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  ✓ Run tests at dependency floors
+  ✓ Post Set up Python 3.12
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Minimum declared dependencies (3.13) in 8m47s (ID 137346900274)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.13
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  ✓ Run tests at dependency floors
+  ✓ Post Set up Python 3.13
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ E2E MCP client (ubuntu-latest) in 1m51s (ID 137346900304)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run end-to-end MCP client tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ lint in 36s (ID 137346900308)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Lint with ruff
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Google embeddings (google-embeddings) in 33s (ID 137346900314)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install optional dependency set
+  ✓ Construct Google embedding provider
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Windows daemon and file handles in 5m6s (ID 137346900335)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run native daemon and resource-handle tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* test (3.12) (ID 137346900344)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.12
+  ✓ Install dependencies
+  * Run tests with coverage
+  * Check writer locks with real parser processes
+  * Post Set up Python 3.12
+  * Post Run actions/checkout@v7
+✓ E2E MCP client (macos-latest) in 2m45s (ID 137346900354)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run end-to-end MCP client tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ test (3.10) in 11m24s (ID 137346900405)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.10
+  ✓ Install dependencies
+  ✓ Run tests with coverage
+  ✓ Check writer locks with real parser processes
+  ✓ Post Set up Python 3.10
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ test (3.11) in 11m26s (ID 137346900406)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.11
+  ✓ Install dependencies
+  ✓ Run tests with coverage
+  ✓ Check writer locks with real parser processes
+  ✓ Post Set up Python 3.11
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Minimum declared dependencies (3.10) in 7m23s (ID 137346900415)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.10
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  ✓ Run tests at dependency floors
+  ✓ Post Set up Python 3.10
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+- Upgrade path from released versions in 0s (ID 137346901231)
+
+ANNOTATIONS
+- Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.
+E2E MCP client (macos-latest): .github#1
+
+Refreshing run status every 30 seconds. Press Ctrl+C to quit.
+
+* dc-use CI · 45067522688
+Triggered via push about 16 minutes ago
+
+JOBS
+✓ Visualization browser tests in 6m26s (ID 137346900007)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Install Chromium
+  ✓ Run browser tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ test (3.13) in 10m36s (ID 137346900154)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.13
+  ✓ Install dependencies
+  ✓ Run tests with coverage
+  ✓ Check writer locks with real parser processes
+  ✓ Post Set up Python 3.13
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Google embeddings (all) in 4m29s (ID 137346900180)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install optional dependency set
+  ✓ Construct Google embedding provider
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ security in 24s (ID 137346900181)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install bandit
+  ✓ Run bandit security scan
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Minimum declared dependencies (3.11) in 8m8s (ID 137346900200)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.11
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  ✓ Run tests at dependency floors
+  ✓ Post Set up Python 3.11
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ schema-sync in 5s (ID 137346900212)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Check Python/VSCode schema versions match
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ E2E MCP client (windows-latest) in 6m48s (ID 137346900226)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run end-to-end MCP client tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ type-check in 42s (ID 137346900232)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run mypy
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Minimum declared dependencies (3.12) in 8m14s (ID 137346900248)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.12
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  ✓ Run tests at dependency floors
+  ✓ Post Set up Python 3.12
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Minimum declared dependencies (3.13) in 8m47s (ID 137346900274)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.13
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  ✓ Run tests at dependency floors
+  ✓ Post Set up Python 3.13
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ E2E MCP client (ubuntu-latest) in 1m51s (ID 137346900304)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run end-to-end MCP client tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ lint in 36s (ID 137346900308)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Lint with ruff
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Google embeddings (google-embeddings) in 33s (ID 137346900314)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install optional dependency set
+  ✓ Construct Google embedding provider
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Windows daemon and file handles in 5m6s (ID 137346900335)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run native daemon and resource-handle tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* test (3.12) (ID 137346900344)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.12
+  ✓ Install dependencies
+  * Run tests with coverage
+  * Check writer locks with real parser processes
+  * Post Set up Python 3.12
+  * Post Run actions/checkout@v7
+✓ E2E MCP client (macos-latest) in 2m45s (ID 137346900354)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run end-to-end MCP client tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ test (3.10) in 11m24s (ID 137346900405)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.10
+  ✓ Install dependencies
+  ✓ Run tests with coverage
+  ✓ Check writer locks with real parser processes
+  ✓ Post Set up Python 3.10
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ test (3.11) in 11m26s (ID 137346900406)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.11
+  ✓ Install dependencies
+  ✓ Run tests with coverage
+  ✓ Check writer locks with real parser processes
+  ✓ Post Set up Python 3.11
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Minimum declared dependencies (3.10) in 7m23s (ID 137346900415)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.10
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  ✓ Run tests at dependency floors
+  ✓ Post Set up Python 3.10
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+- Upgrade path from released versions in 0s (ID 137346901231)
+
+ANNOTATIONS
+- Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.
+E2E MCP client (macos-latest): .github#1
+
+Refreshing run status every 30 seconds. Press Ctrl+C to quit.
+
+* dc-use CI · 45067522688
+Triggered via push about 17 minutes ago
+
+JOBS
+✓ Visualization browser tests in 6m26s (ID 137346900007)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Install Chromium
+  ✓ Run browser tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ test (3.13) in 10m36s (ID 137346900154)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.13
+  ✓ Install dependencies
+  ✓ Run tests with coverage
+  ✓ Check writer locks with real parser processes
+  ✓ Post Set up Python 3.13
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Google embeddings (all) in 4m29s (ID 137346900180)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install optional dependency set
+  ✓ Construct Google embedding provider
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ security in 24s (ID 137346900181)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install bandit
+  ✓ Run bandit security scan
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Minimum declared dependencies (3.11) in 8m8s (ID 137346900200)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.11
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  ✓ Run tests at dependency floors
+  ✓ Post Set up Python 3.11
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ schema-sync in 5s (ID 137346900212)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Check Python/VSCode schema versions match
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ E2E MCP client (windows-latest) in 6m48s (ID 137346900226)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run end-to-end MCP client tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ type-check in 42s (ID 137346900232)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run mypy
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Minimum declared dependencies (3.12) in 8m14s (ID 137346900248)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.12
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  ✓ Run tests at dependency floors
+  ✓ Post Set up Python 3.12
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Minimum declared dependencies (3.13) in 8m47s (ID 137346900274)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.13
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  ✓ Run tests at dependency floors
+  ✓ Post Set up Python 3.13
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ E2E MCP client (ubuntu-latest) in 1m51s (ID 137346900304)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run end-to-end MCP client tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ lint in 36s (ID 137346900308)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Lint with ruff
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Google embeddings (google-embeddings) in 33s (ID 137346900314)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install optional dependency set
+  ✓ Construct Google embedding provider
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Windows daemon and file handles in 5m6s (ID 137346900335)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run native daemon and resource-handle tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* test (3.12) (ID 137346900344)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.12
+  ✓ Install dependencies
+  * Run tests with coverage
+  * Check writer locks with real parser processes
+  * Post Set up Python 3.12
+  * Post Run actions/checkout@v7
+✓ E2E MCP client (macos-latest) in 2m45s (ID 137346900354)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run end-to-end MCP client tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ test (3.10) in 11m24s (ID 137346900405)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.10
+  ✓ Install dependencies
+  ✓ Run tests with coverage
+  ✓ Check writer locks with real parser processes
+  ✓ Post Set up Python 3.10
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ test (3.11) in 11m26s (ID 137346900406)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.11
+  ✓ Install dependencies
+  ✓ Run tests with coverage
+  ✓ Check writer locks with real parser processes
+  ✓ Post Set up Python 3.11
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Minimum declared dependencies (3.10) in 7m23s (ID 137346900415)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.10
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  ✓ Run tests at dependency floors
+  ✓ Post Set up Python 3.10
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+- Upgrade path from released versions in 0s (ID 137346901231)
+
+ANNOTATIONS
+- Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.
+E2E MCP client (macos-latest): .github#1
+
+Refreshing run status every 30 seconds. Press Ctrl+C to quit.
+
+* dc-use CI · 45067522688
+Triggered via push about 17 minutes ago
+
+JOBS
+✓ Visualization browser tests in 6m26s (ID 137346900007)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Install Chromium
+  ✓ Run browser tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ test (3.13) in 10m36s (ID 137346900154)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.13
+  ✓ Install dependencies
+  ✓ Run tests with coverage
+  ✓ Check writer locks with real parser processes
+  ✓ Post Set up Python 3.13
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Google embeddings (all) in 4m29s (ID 137346900180)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install optional dependency set
+  ✓ Construct Google embedding provider
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ security in 24s (ID 137346900181)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install bandit
+  ✓ Run bandit security scan
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Minimum declared dependencies (3.11) in 8m8s (ID 137346900200)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.11
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  ✓ Run tests at dependency floors
+  ✓ Post Set up Python 3.11
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ schema-sync in 5s (ID 137346900212)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Check Python/VSCode schema versions match
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ E2E MCP client (windows-latest) in 6m48s (ID 137346900226)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run end-to-end MCP client tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ type-check in 42s (ID 137346900232)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run mypy
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Minimum declared dependencies (3.12) in 8m14s (ID 137346900248)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.12
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  ✓ Run tests at dependency floors
+  ✓ Post Set up Python 3.12
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Minimum declared dependencies (3.13) in 8m47s (ID 137346900274)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.13
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  ✓ Run tests at dependency floors
+  ✓ Post Set up Python 3.13
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ E2E MCP client (ubuntu-latest) in 1m51s (ID 137346900304)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run end-to-end MCP client tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ lint in 36s (ID 137346900308)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Lint with ruff
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Google embeddings (google-embeddings) in 33s (ID 137346900314)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install optional dependency set
+  ✓ Construct Google embedding provider
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Windows daemon and file handles in 5m6s (ID 137346900335)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run native daemon and resource-handle tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+* test (3.12) (ID 137346900344)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.12
+  ✓ Install dependencies
+  ✓ Run tests with coverage
+  ✓ Check writer locks with real parser processes
+  ✓ Post Set up Python 3.12
+  * Post Run actions/checkout@v7
+✓ E2E MCP client (macos-latest) in 2m45s (ID 137346900354)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run end-to-end MCP client tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ test (3.10) in 11m24s (ID 137346900405)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.10
+  ✓ Install dependencies
+  ✓ Run tests with coverage
+  ✓ Check writer locks with real parser processes
+  ✓ Post Set up Python 3.10
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ test (3.11) in 11m26s (ID 137346900406)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.11
+  ✓ Install dependencies
+  ✓ Run tests with coverage
+  ✓ Check writer locks with real parser processes
+  ✓ Post Set up Python 3.11
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Minimum declared dependencies (3.10) in 7m23s (ID 137346900415)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.10
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  ✓ Run tests at dependency floors
+  ✓ Post Set up Python 3.10
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+- Upgrade path from released versions in 0s (ID 137346901231)
+
+ANNOTATIONS
+- Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.
+E2E MCP client (macos-latest): .github#1
+
+✓ dc-use CI · 45067522688
+Triggered via push about 18 minutes ago
+
+JOBS
+✓ Visualization browser tests in 6m26s (ID 137346900007)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Install Chromium
+  ✓ Run browser tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ test (3.13) in 10m36s (ID 137346900154)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.13
+  ✓ Install dependencies
+  ✓ Run tests with coverage
+  ✓ Check writer locks with real parser processes
+  ✓ Post Set up Python 3.13
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Google embeddings (all) in 4m29s (ID 137346900180)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install optional dependency set
+  ✓ Construct Google embedding provider
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ security in 24s (ID 137346900181)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install bandit
+  ✓ Run bandit security scan
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Minimum declared dependencies (3.11) in 8m8s (ID 137346900200)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.11
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  ✓ Run tests at dependency floors
+  ✓ Post Set up Python 3.11
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ schema-sync in 5s (ID 137346900212)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Check Python/VSCode schema versions match
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ E2E MCP client (windows-latest) in 6m48s (ID 137346900226)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run end-to-end MCP client tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ type-check in 42s (ID 137346900232)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run mypy
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Minimum declared dependencies (3.12) in 8m14s (ID 137346900248)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.12
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  ✓ Run tests at dependency floors
+  ✓ Post Set up Python 3.12
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Minimum declared dependencies (3.13) in 8m47s (ID 137346900274)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.13
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  ✓ Run tests at dependency floors
+  ✓ Post Set up Python 3.13
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ E2E MCP client (ubuntu-latest) in 1m51s (ID 137346900304)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run end-to-end MCP client tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ lint in 36s (ID 137346900308)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Lint with ruff
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Google embeddings (google-embeddings) in 33s (ID 137346900314)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install optional dependency set
+  ✓ Construct Google embedding provider
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Windows daemon and file handles in 5m6s (ID 137346900335)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run native daemon and resource-handle tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ test (3.12) in 17m54s (ID 137346900344)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.12
+  ✓ Install dependencies
+  ✓ Run tests with coverage
+  ✓ Check writer locks with real parser processes
+  ✓ Post Set up Python 3.12
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ E2E MCP client (macos-latest) in 2m45s (ID 137346900354)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python
+  ✓ Install dependencies
+  ✓ Run end-to-end MCP client tests
+  ✓ Post Set up Python
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ test (3.10) in 11m24s (ID 137346900405)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.10
+  ✓ Install dependencies
+  ✓ Run tests with coverage
+  ✓ Check writer locks with real parser processes
+  ✓ Post Set up Python 3.10
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ test (3.11) in 11m26s (ID 137346900406)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.11
+  ✓ Install dependencies
+  ✓ Run tests with coverage
+  ✓ Check writer locks with real parser processes
+  ✓ Post Set up Python 3.11
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+✓ Minimum declared dependencies (3.10) in 7m23s (ID 137346900415)
+  ✓ Set up job
+  ✓ Run actions/checkout@v7
+  ✓ Set up Python 3.10
+  ✓ Install every direct dependency at its declared floor
+  ✓ Check dependency resolution
+  ✓ Print resolved direct versions
+  ✓ Run tests at dependency floors
+  ✓ Post Set up Python 3.10
+  ✓ Post Run actions/checkout@v7
+  ✓ Complete job
+- Upgrade path from released versions in 0s (ID 137346901231)
+
+ANNOTATIONS
+- Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.
+E2E MCP client (macos-latest): .github#1
+
