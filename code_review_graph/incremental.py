@@ -4025,6 +4025,7 @@ def _ignored_tree_weight(directory: Path, cap: int) -> int:
     total = 1
     queue = [directory]
     while queue and total < cap:
+        _check_watch_cancelled()
         current = queue.pop()
         for name, is_dir in _child_directories(current):
             if not is_dir:
@@ -4053,6 +4054,7 @@ def _plan_watch_subtree(
     each surviving child is planned in turn, so the ignored subtree is never
     handed to the OS at all.
     """
+    _check_watch_cancelled()
     ignored_weight = 0
     kept: list[Path] = []
     for child in _watch_child_dirs(directory, cache):
@@ -4268,6 +4270,7 @@ class _WatchSupervisor:
         )
         self._degraded = fallback
         for path, recursive in plan:
+            _check_watch_cancelled()
             self._schedule(path, recursive=recursive)
         self._remember_ignored_boundaries()
         logger.info(
@@ -4452,14 +4455,14 @@ class _WatchSupervisor:
         return bool(self._watches)
 
     def sync_watches(
-        self, *, ignore_patterns: list[str] | None = None,
+        self, *, ignore_patterns: list[str] | None = None, event_driven: bool = False,
     ) -> tuple[list[str], list[str]]:
         """Reconcile the watches under every non-recursive watch.
 
         Returns ``(adopted, vanished)`` as absolute paths, so the caller can
         index a directory that appeared and reconcile one that disappeared.
 
-        Directory events cannot be used for this.  macOS drops every directory
+        On Linux, directory events request reconciliation. macOS drops every directory
         event for a child of a non-recursive watch (``FSEventsEmitter.
         _is_recursive_event``), so a brand-new top-level directory — or one
         recreated by ``rm -rf src && mkdir src`` — would never be noticed and
@@ -4467,6 +4470,13 @@ class _WatchSupervisor:
         per tick (typically one or two) is nothing next to the thousands of
         kernel watches this planning saves, and it cannot go blind.
         """
+        if (
+            event_driven
+            and not self._replan_requested
+            and not self._unwatched
+            and ignore_patterns is self._ignore_patterns
+        ):
+            return [], []
         # Batch processing publishes a fresh list; scheduling remains on this
         # thread so adoption cannot race against liveness or watch promotion.
         previous_patterns = self._ignore_patterns
@@ -5362,7 +5372,9 @@ def _create_watch_handler(
     return GraphUpdateHandler()
 
 
-def _sync_watch_tree(supervisor: _WatchSupervisor, handler: Any) -> None:
+def _sync_watch_tree(
+    supervisor: _WatchSupervisor, handler: Any, *, event_driven: bool = False,
+) -> None:
     """Reconcile watches, then bring the graph in line with what changed.
 
     A directory adopted this tick may already hold files, and one that
@@ -5373,7 +5385,9 @@ def _sync_watch_tree(supervisor: _WatchSupervisor, handler: Any) -> None:
     """
     from watchdog.events import DirCreatedEvent, DirDeletedEvent
 
-    adopted, vanished = supervisor.sync_watches(ignore_patterns=handler.ignore_patterns)
+    adopted, vanished = supervisor.sync_watches(
+        ignore_patterns=handler.ignore_patterns, event_driven=event_driven,
+    )
     outside_roots = getattr(handler, "outside_roots", None)
     if isinstance(outside_roots, (set, frozenset)):
         supervisor.sync_extra_roots(set(outside_roots))
@@ -5548,32 +5562,28 @@ def _watch(
         repo_root, store, on_files_updated, supervisor.request_replan,
         follow_symlinks=follow_symlinks,
     )
-    supervisor.schedule_initial(handler)
-    outside_roots = getattr(handler, "outside_roots", None)
-    if isinstance(outside_roots, (set, frozenset)) and outside_roots:
-        supervisor.sync_extra_roots(set(outside_roots))
-    handler.start()
-    observer_started = False
+    observer_started = handler_started = False
     try:
-        # The observer starts before reconciliation reads anything, so a file
-        # saved during startup — post-processing a large graph takes seconds —
-        # is either read by reconciliation or captured as an event.  The batch
-        # lock is taken first: captured events wait in the debouncer and are
-        # written to the graph only after startup, never alongside it.  Nothing
-        # here may dispatch to the handler while holding the lock: the
-        # debouncer holds its own lock while it waits for this one.
-        with handler.serialized():
-            observer.start()
-            observer_started = True
-            if startup_lock is not None:
-                while not startup_lock.acquire(timeout=_WATCH_TICK_SECONDS):
-                    if stop_event is not None and stop_event.is_set():
-                        raise KeyboardInterrupt
-                    dead_threads, _ = supervisor.check_liveness()
-                    if dead_threads:
-                        raise RuntimeError(f"watch observer stopped while queued: {dead_threads}")
-                    supervisor.report_health(observer_alive=True, phase="queued")
-            try:
+        if startup_lock is not None:
+            while not startup_lock.acquire(timeout=_WATCH_TICK_SECONDS):
+                if stop_event is not None and stop_event.is_set():
+                    raise KeyboardInterrupt
+                supervisor.report_health(observer_alive=True, phase="queued")
+        try:
+            # Bound directory planning and native registration as well as
+            # parsing. Do not start an observer while another checkout builds.
+            supervisor.schedule_initial(handler)
+            outside_roots = getattr(handler, "outside_roots", None)
+            if isinstance(outside_roots, (set, frozenset)) and outside_roots:
+                supervisor.sync_extra_roots(set(outside_roots))
+            _check_watch_cancelled()
+            handler.start()
+            handler_started = True
+            # Buffer notifications before reading the tree. Startup holds
+            # the batch lock until reconciliation has accounted for them.
+            with handler.serialized():
+                observer.start()
+                observer_started = True
                 write_lock = WriteLock(store.db_path)
                 if _wait_for_watch_write_lock(
                     write_lock, stop_event,
@@ -5600,18 +5610,19 @@ def _watch(
                                 _raise_watch_postprocess_warnings(postprocess_result)
                     finally:
                         write_lock.release()
-            finally:
-                if startup_lock is not None:
-                    startup_lock.release()
+        finally:
+            if startup_lock is not None:
+                startup_lock.release()
     except BaseException as failure:
         # Outside the lock, so a batch already waiting can finish; stopping the
         # debouncer joins it, and no writer outlives this call.
         if isinstance(failure, KeyboardInterrupt):
             supervisor.clear_health()
-        _run_time_boxed(observer.stop, "observer stop")
-        if observer_started:
-            observer.join(timeout=_WATCH_STOP_TIMEOUT)
-        handler.stop()
+        if handler_started:
+            _run_time_boxed(observer.stop, "observer stop")
+            if observer_started:
+                observer.join(timeout=_WATCH_STOP_TIMEOUT)
+            handler.stop()
         raise
     supervisor.report_health(observer_alive=True, force=True)
 
@@ -5628,7 +5639,7 @@ def _watch(
             else:
                 _time.sleep(_WATCH_TICK_SECONDS)
             handler.raise_if_failed()
-            _sync_watch_tree(supervisor, handler)
+            _sync_watch_tree(supervisor, handler, event_driven=sys.platform.startswith("linux"))
             if not supervisor.watched_paths:
                 # Nothing is being watched at all: every schedule was refused,
                 # or every watched directory went away. Either way the process

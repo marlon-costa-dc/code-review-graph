@@ -18,6 +18,7 @@ from pathlib import Path
 
 import pytest
 
+import code_review_graph.incremental as incremental
 import code_review_graph.watch_set as watch_set_module
 from code_review_graph.daemon import read_watch_health, watch_health_path
 from code_review_graph.graph import GraphStore
@@ -85,6 +86,84 @@ def _has_function(data_dir: Path, name: str) -> bool:
 
 
 class TestWatchSet:
+    @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="inotify directory events")
+    def test_idle_watch_does_not_scan_shallow_directories(self, tmp_path, monkeypatch):
+        repo, data_dir = _repo(tmp_path, "repo")
+        (repo / ".code-review-graphignore").write_text("excluded/\n")
+        for index in range(incremental._WATCH_SPLIT_MIN_DIRS):
+            (repo / "excluded" / str(index)).mkdir(parents=True)
+        manifest = tmp_path / "watch.json"
+        _write_manifest(manifest, [(repo, data_dir)])
+        reconciliations = []
+        scans = []
+        sync = incremental._sync_watch_tree
+        scandir = incremental._child_directories
+
+        def observe_scan(path):
+            scans.append(path)
+            return scandir(path)
+
+        def observe_tick(*args, **kwargs):
+            sync(*args, **kwargs)
+            reconciliations.append(len(scans))
+
+        monkeypatch.setattr(incremental, "_child_directories", observe_scan)
+        monkeypatch.setattr(incremental, "_sync_watch_tree", observe_tick)
+        stop = threading.Event()
+        watcher = threading.Thread(target=watch_set, args=(manifest,), kwargs={"stop_event": stop})
+        watcher.start()
+        try:
+            _until(lambda: len(reconciliations) >= 4, "four idle watcher ticks")
+            assert reconciliations[-1] == reconciliations[-4]
+
+            new_dir = repo / "new"
+            new_dir.mkdir()
+            (new_dir / "module.py").write_text("def added(): return 1\n")
+            _until(lambda: _has_function(data_dir, "added"), "index after new directory event")
+            assert repo in scans[reconciliations[0]:]
+        finally:
+            stop.set()
+            watcher.join(timeout=10)
+        assert not watcher.is_alive()
+
+    def test_shutdown_cancels_shared_watch_planning(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("CRG_SHARED_DB", str(tmp_path / "shared.db"))
+        repo = tmp_path / "repo"
+        (repo / "child").mkdir(parents=True)
+        manifest = tmp_path / "watch.json"
+        _write_manifest(manifest, [(repo, tmp_path / "unused")])
+        stop = threading.Event()
+        scanned = []
+        child_directories = incremental._child_directories
+        plan_watch_paths = incremental._plan_watch_paths_with_status
+
+        def stop_on_first_scan(path):
+            scanned.append(path)
+            stop.set()
+            assert watcher_stop.wait(timeout=5)
+            return child_directories(path)
+
+        watcher_stop = threading.Event()
+
+        def capture_stop(*args, stop_event, **kwargs):
+            nonlocal watcher_stop
+            watcher_stop = stop_event
+            return watch(*args, stop_event=stop_event, **kwargs)
+
+        watch = watch_set_module.watch
+        monkeypatch.setattr(watch_set_module, "watch", capture_stop)
+
+        def plan_and_stop(*args, **kwargs):
+            with monkeypatch.context() as planning:
+                planning.setattr(incremental, "_child_directories", stop_on_first_scan)
+                return plan_watch_paths(*args, **kwargs)
+
+        monkeypatch.setattr(incremental, "_plan_watch_paths_with_status", plan_and_stop)
+        watch_set(manifest, stop_event=stop)
+
+        assert scanned == [repo.resolve()]
+        assert read_watch_health(repo) is None
+
     @pytest.mark.skipif(sys.platform == "win32", reason="POSIX SIGTERM unwinds the CLI")
     def test_shutdown_while_waiting_for_shared_writer(self, tmp_path, monkeypatch):
         database = tmp_path / "shared.db"
@@ -379,14 +458,15 @@ class TestWatchManifestCli:
 
 
 class TestQueuedWatcherLiveness:
-    def test_dead_observer_while_queued_fails_the_watcher(self, tmp_path, monkeypatch):
-        """A watcher waiting for another repository's build still dies loudly."""
+    def test_queued_checkout_cancels_without_scheduling(self, tmp_path, monkeypatch):
+        """An initial build holds the only slot before observer registration."""
         from watchdog.observers import Observer
 
         from code_review_graph.incremental import watch
 
         repo, data_dir = _repo(tmp_path, "queued")
         startup_lock = threading.Lock()
+        stopping = threading.Event()
         observer = Observer()
         monkeypatch.setattr("watchdog.observers.Observer", lambda: observer)
         failures: list[BaseException] = []
@@ -394,7 +474,7 @@ class TestQueuedWatcherLiveness:
         def run() -> None:
             with GraphStore(data_dir / "graph.db") as store:
                 try:
-                    watch(repo, store, startup_lock=startup_lock)
+                    watch(repo, store, stop_event=stopping, startup_lock=startup_lock)
                 except BaseException as failure:  # surfaced to the test thread
                     failures.append(failure)
 
@@ -406,13 +486,12 @@ class TestQueuedWatcherLiveness:
                 lambda: (read_watch_health(repo) or {}).get("phase") == "queued",
                 "the watcher to queue",
             )
-            _until(lambda: bool(observer.emitters), "the observer to schedule")
-            # The dispatcher thread dying is a death no reschedule repairs.
-            observer.stop()
+            assert not observer.emitters
+            assert not observer.is_alive()
+            stopping.set()
             thread.join(timeout=_DEADLINE_SECONDS)
         finally:
             startup_lock.release()
         assert not thread.is_alive()
         assert len(failures) == 1
-        assert isinstance(failures[0], RuntimeError)
-        assert "stopped while queued" in str(failures[0])
+        assert isinstance(failures[0], KeyboardInterrupt)
