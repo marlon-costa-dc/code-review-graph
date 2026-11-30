@@ -448,6 +448,73 @@ main()
         assert not thread.is_alive()
         assert failures == []
 
+    def test_ref_change_during_publication_keeps_watcher_alive(self, tmp_path, monkeypatch):
+        from code_review_graph.postprocessing import run_post_processing
+
+        database = tmp_path / "shared.db"
+        monkeypatch.setenv("CRG_SHARED_DB", str(database))
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        source = repo / "app.py"
+        source.write_text("def initial(): return 1\n", encoding="utf-8")
+
+        def git(*args):
+            return subprocess.run(
+                ["git", "-c", "user.name=CRG", "-c", "user.email=crg@example.org", *args],
+                cwd=repo, check=True, capture_output=True, text=True,
+            ).stdout.strip()
+
+        git("init")
+        git("add", "app.py")
+        git("commit", "-m", "initial")
+        manifest = tmp_path / "watch.json"
+        _write_manifest(manifest, [(repo, tmp_path / "unused")])
+        stop = threading.Event()
+        advanced = threading.Event()
+        advanced_again = threading.Event()
+        failures: list[BaseException] = []
+
+        def postprocess(store, **kwargs):
+            if kwargs.get("communities") is False and not advanced.is_set():
+                git("add", "app.py")
+                git("commit", "-m", "advance during publication")
+                advanced.set()
+            elif advanced.is_set() and not kwargs and not advanced_again.is_set():
+                source.write_text("def changed_again(): return 3\n", encoding="utf-8")
+                git("add", "app.py")
+                git("commit", "-m", "advance during warm reconciliation")
+                advanced_again.set()
+            return run_post_processing(store, **kwargs)
+
+        def run():
+            try:
+                watch_set(manifest, stop_event=stop, on_files_updated=postprocess)
+            except BaseException as error:
+                failures.append(error)
+
+        def has_current_graph():
+            if not advanced_again.is_set():
+                return False
+            with GraphStore(database, checkout=repo, read_only=True) as store:
+                return (
+                    store.get_metadata("git_head_sha") == git("rev-parse", "HEAD")
+                    and "changed_again" in {node.name for node in store.get_all_nodes()}
+                )
+
+        thread = threading.Thread(target=run, daemon=True)
+        thread.start()
+        try:
+            _until(lambda: _watching(repo), "initial watcher readiness")
+            source.write_text("def changed(): return 2\n", encoding="utf-8")
+            _until(lambda: failures or has_current_graph(), "graph at the new HEAD")
+            assert not failures
+            assert thread.is_alive()
+        finally:
+            stop.set()
+            thread.join(timeout=_DEADLINE_SECONDS)
+        assert not thread.is_alive()
+        assert not failures
+
     def test_unbuilt_graph_is_refused_before_watching(self, tmp_path):
         repo = tmp_path / "unbuilt"
         repo.mkdir()
