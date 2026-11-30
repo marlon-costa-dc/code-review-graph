@@ -4455,14 +4455,14 @@ class _WatchSupervisor:
         return bool(self._watches)
 
     def sync_watches(
-        self, *, ignore_patterns: list[str] | None = None,
+        self, *, ignore_patterns: list[str] | None = None, event_driven: bool = False,
     ) -> tuple[list[str], list[str]]:
         """Reconcile the watches under every non-recursive watch.
 
         Returns ``(adopted, vanished)`` as absolute paths, so the caller can
         index a directory that appeared and reconcile one that disappeared.
 
-        Directory events cannot be used for this.  macOS drops every directory
+        On Linux, directory events request reconciliation. macOS drops every directory
         event for a child of a non-recursive watch (``FSEventsEmitter.
         _is_recursive_event``), so a brand-new top-level directory — or one
         recreated by ``rm -rf src && mkdir src`` — would never be noticed and
@@ -4470,6 +4470,13 @@ class _WatchSupervisor:
         per tick (typically one or two) is nothing next to the thousands of
         kernel watches this planning saves, and it cannot go blind.
         """
+        if (
+            event_driven
+            and not self._replan_requested
+            and not self._unwatched
+            and ignore_patterns is self._ignore_patterns
+        ):
+            return [], []
         # Batch processing publishes a fresh list; scheduling remains on this
         # thread so adoption cannot race against liveness or watch promotion.
         previous_patterns = self._ignore_patterns
@@ -5365,7 +5372,9 @@ def _create_watch_handler(
     return GraphUpdateHandler()
 
 
-def _sync_watch_tree(supervisor: _WatchSupervisor, handler: Any) -> None:
+def _sync_watch_tree(
+    supervisor: _WatchSupervisor, handler: Any, *, event_driven: bool = False,
+) -> None:
     """Reconcile watches, then bring the graph in line with what changed.
 
     A directory adopted this tick may already hold files, and one that
@@ -5376,7 +5385,9 @@ def _sync_watch_tree(supervisor: _WatchSupervisor, handler: Any) -> None:
     """
     from watchdog.events import DirCreatedEvent, DirDeletedEvent
 
-    adopted, vanished = supervisor.sync_watches(ignore_patterns=handler.ignore_patterns)
+    adopted, vanished = supervisor.sync_watches(
+        ignore_patterns=handler.ignore_patterns, event_driven=event_driven,
+    )
     outside_roots = getattr(handler, "outside_roots", None)
     if isinstance(outside_roots, (set, frozenset)):
         supervisor.sync_extra_roots(set(outside_roots))
@@ -5628,7 +5639,7 @@ def _watch(
             else:
                 _time.sleep(_WATCH_TICK_SECONDS)
             handler.raise_if_failed()
-            _sync_watch_tree(supervisor, handler)
+            _sync_watch_tree(supervisor, handler, event_driven=sys.platform.startswith("linux"))
             if not supervisor.watched_paths:
                 # Nothing is being watched at all: every schedule was refused,
                 # or every watched directory went away. Either way the process

@@ -86,6 +86,46 @@ def _has_function(data_dir: Path, name: str) -> bool:
 
 
 class TestWatchSet:
+    @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="inotify directory events")
+    def test_idle_watch_does_not_scan_shallow_directories(self, tmp_path, monkeypatch):
+        repo, data_dir = _repo(tmp_path, "repo")
+        (repo / ".code-review-graphignore").write_text("excluded/\n")
+        for index in range(incremental._WATCH_SPLIT_MIN_DIRS):
+            (repo / "excluded" / str(index)).mkdir(parents=True)
+        manifest = tmp_path / "watch.json"
+        _write_manifest(manifest, [(repo, data_dir)])
+        reconciliations = []
+        scans = []
+        sync = incremental._sync_watch_tree
+        scandir = incremental._child_directories
+
+        def observe_scan(path):
+            scans.append(path)
+            return scandir(path)
+
+        def observe_tick(*args, **kwargs):
+            sync(*args, **kwargs)
+            reconciliations.append(len(scans))
+
+        monkeypatch.setattr(incremental, "_child_directories", observe_scan)
+        monkeypatch.setattr(incremental, "_sync_watch_tree", observe_tick)
+        stop = threading.Event()
+        watcher = threading.Thread(target=watch_set, args=(manifest,), kwargs={"stop_event": stop})
+        watcher.start()
+        try:
+            _until(lambda: len(reconciliations) >= 4, "four idle watcher ticks")
+            assert reconciliations[-1] == reconciliations[-4]
+
+            new_dir = repo / "new"
+            new_dir.mkdir()
+            (new_dir / "module.py").write_text("def added(): return 1\n")
+            _until(lambda: _has_function(data_dir, "added"), "index after new directory event")
+            assert repo in scans[reconciliations[0]:]
+        finally:
+            stop.set()
+            watcher.join(timeout=10)
+        assert not watcher.is_alive()
+
     def test_shutdown_cancels_shared_watch_planning(self, tmp_path, monkeypatch):
         monkeypatch.setenv("CRG_SHARED_DB", str(tmp_path / "shared.db"))
         repo = tmp_path / "repo"
