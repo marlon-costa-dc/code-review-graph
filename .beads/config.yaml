@@ -45,7 +45,6 @@ issue-prefix: "crg"
 # This is a public repository: back up locally only, never push tracker data.
 backup:
   git-push: false
-
 # Integration settings (access with 'bd config get/set')
 # These are stored in the database, not in this file:
 # - jira.url
@@ -63,9 +62,10 @@ issue_prefix: crg
 dolt.auto-start: false
 dolt:
   disable-event-flush: true
+  shared-server: false
 export.auto: false
 backup.enabled: false
 gc.endpoint_origin: inherited_city
 gc.endpoint_status: verified
-types.custom: molecule,convoy,message,event,gate,merge-request,agent,role,rig,session,spec,convergence,step,startup-health-episode
+types.custom: molecule,convoy,message,event,gate,merge-request,agent,role,rig,session,spec,convergence,step,startup-health-episode,op
 dolt.mode: server
