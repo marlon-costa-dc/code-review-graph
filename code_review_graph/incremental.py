@@ -5551,37 +5551,28 @@ def _watch(
         repo_root, store, on_files_updated, supervisor.request_replan,
         follow_symlinks=follow_symlinks,
     )
+    observer_started = handler_started = False
     try:
-        supervisor.schedule_initial(handler)
-        outside_roots = getattr(handler, "outside_roots", None)
-        if isinstance(outside_roots, (set, frozenset)) and outside_roots:
-            supervisor.sync_extra_roots(set(outside_roots))
-        _check_watch_cancelled()
-    except KeyboardInterrupt:
-        supervisor.clear_health()
-        raise
-    handler.start()
-    observer_started = False
-    try:
-        # The observer starts before reconciliation reads anything, so a file
-        # saved during startup — post-processing a large graph takes seconds —
-        # is either read by reconciliation or captured as an event.  The batch
-        # lock is taken first: captured events wait in the debouncer and are
-        # written to the graph only after startup, never alongside it.  Nothing
-        # here may dispatch to the handler while holding the lock: the
-        # debouncer holds its own lock while it waits for this one.
-        with handler.serialized():
-            observer.start()
-            observer_started = True
-            if startup_lock is not None:
-                while not startup_lock.acquire(timeout=_WATCH_TICK_SECONDS):
-                    if stop_event is not None and stop_event.is_set():
-                        raise KeyboardInterrupt
-                    dead_threads, _ = supervisor.check_liveness()
-                    if dead_threads:
-                        raise RuntimeError(f"watch observer stopped while queued: {dead_threads}")
-                    supervisor.report_health(observer_alive=True, phase="queued")
-            try:
+        if startup_lock is not None:
+            while not startup_lock.acquire(timeout=_WATCH_TICK_SECONDS):
+                if stop_event is not None and stop_event.is_set():
+                    raise KeyboardInterrupt
+                supervisor.report_health(observer_alive=True, phase="queued")
+        try:
+            # Bound directory planning and native registration as well as
+            # parsing. Do not start an observer while another checkout builds.
+            supervisor.schedule_initial(handler)
+            outside_roots = getattr(handler, "outside_roots", None)
+            if isinstance(outside_roots, (set, frozenset)) and outside_roots:
+                supervisor.sync_extra_roots(set(outside_roots))
+            _check_watch_cancelled()
+            handler.start()
+            handler_started = True
+            # Buffer notifications before reading the tree. Startup holds
+            # the batch lock until reconciliation has accounted for them.
+            with handler.serialized():
+                observer.start()
+                observer_started = True
                 write_lock = WriteLock(store.db_path)
                 if _wait_for_watch_write_lock(
                     write_lock, stop_event,
@@ -5608,18 +5599,19 @@ def _watch(
                                 _raise_watch_postprocess_warnings(postprocess_result)
                     finally:
                         write_lock.release()
-            finally:
-                if startup_lock is not None:
-                    startup_lock.release()
+        finally:
+            if startup_lock is not None:
+                startup_lock.release()
     except BaseException as failure:
         # Outside the lock, so a batch already waiting can finish; stopping the
         # debouncer joins it, and no writer outlives this call.
         if isinstance(failure, KeyboardInterrupt):
             supervisor.clear_health()
-        _run_time_boxed(observer.stop, "observer stop")
-        if observer_started:
-            observer.join(timeout=_WATCH_STOP_TIMEOUT)
-        handler.stop()
+        if handler_started:
+            _run_time_boxed(observer.stop, "observer stop")
+            if observer_started:
+                observer.join(timeout=_WATCH_STOP_TIMEOUT)
+            handler.stop()
         raise
     supervisor.report_health(observer_alive=True, force=True)
 

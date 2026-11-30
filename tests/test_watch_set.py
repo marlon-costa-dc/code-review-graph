@@ -418,14 +418,15 @@ class TestWatchManifestCli:
 
 
 class TestQueuedWatcherLiveness:
-    def test_dead_observer_while_queued_fails_the_watcher(self, tmp_path, monkeypatch):
-        """A watcher waiting for another repository's build still dies loudly."""
+    def test_queued_checkout_cancels_without_scheduling(self, tmp_path, monkeypatch):
+        """An initial build holds the only slot before observer registration."""
         from watchdog.observers import Observer
 
         from code_review_graph.incremental import watch
 
         repo, data_dir = _repo(tmp_path, "queued")
         startup_lock = threading.Lock()
+        stopping = threading.Event()
         observer = Observer()
         monkeypatch.setattr("watchdog.observers.Observer", lambda: observer)
         failures: list[BaseException] = []
@@ -433,7 +434,7 @@ class TestQueuedWatcherLiveness:
         def run() -> None:
             with GraphStore(data_dir / "graph.db") as store:
                 try:
-                    watch(repo, store, startup_lock=startup_lock)
+                    watch(repo, store, stop_event=stopping, startup_lock=startup_lock)
                 except BaseException as failure:  # surfaced to the test thread
                     failures.append(failure)
 
@@ -445,13 +446,12 @@ class TestQueuedWatcherLiveness:
                 lambda: (read_watch_health(repo) or {}).get("phase") == "queued",
                 "the watcher to queue",
             )
-            _until(lambda: bool(observer.emitters), "the observer to schedule")
-            # The dispatcher thread dying is a death no reschedule repairs.
-            observer.stop()
+            assert not observer.emitters
+            assert not observer.is_alive()
+            stopping.set()
             thread.join(timeout=_DEADLINE_SECONDS)
         finally:
             startup_lock.release()
         assert not thread.is_alive()
         assert len(failures) == 1
-        assert isinstance(failures[0], RuntimeError)
-        assert "stopped while queued" in str(failures[0])
+        assert isinstance(failures[0], KeyboardInterrupt)
