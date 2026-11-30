@@ -86,6 +86,44 @@ def _has_function(data_dir: Path, name: str) -> bool:
 
 
 class TestWatchSet:
+    def test_shared_startup_repairs_missing_file_at_unchanged_head(self, tmp_path, monkeypatch):
+        from code_review_graph.postprocessing import run_post_processing
+
+        database = tmp_path / "shared.db"
+        monkeypatch.setenv("CRG_SHARED_DB", str(database))
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        source = repo / "module.py"
+        source.write_text("def indexed(): return 1\n")
+        for args in (("init",), ("add", "module.py"), ("commit", "-m", "source")):
+            subprocess.run(
+                ["git", "-c", "user.name=CRG", "-c", "user.email=crg@example.org", *args],
+                cwd=repo, check=True, capture_output=True,
+            )
+        manifest = tmp_path / "watch.json"
+        _write_manifest(manifest, [(repo, tmp_path / "unused")])
+
+        def start_and_stop():
+            stop = threading.Event()
+            watcher = threading.Thread(
+                target=watch_set, args=(manifest, run_post_processing, stop),
+            )
+            watcher.start()
+            try:
+                assert watch_set_module.wait_ready(repo, 30)["head"]
+            finally:
+                stop.set()
+                watcher.join(timeout=10)
+            assert not watcher.is_alive()
+
+        start_and_stop()
+        with GraphStore(database, checkout=repo) as store:
+            store.remove_file_permanently(str(source))
+            store.commit()
+        start_and_stop()
+        with GraphStore(database, checkout=repo, read_only=True) as store:
+            assert store.get_nodes_by_file(str(source))
+
     @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="inotify directory events")
     def test_idle_watch_does_not_scan_shallow_directories(self, tmp_path, monkeypatch):
         repo, data_dir = _repo(tmp_path, "repo")

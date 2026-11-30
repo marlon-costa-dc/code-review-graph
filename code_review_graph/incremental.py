@@ -3297,6 +3297,7 @@ def incremental_update(
     follow_symlinks: bool | None = None,
     *,
     reconcile_followed: bool = False,
+    inventory_additions: Iterable[str] = (),
 ) -> dict:
     """Incremental update: re-parse changed + dependent files only.
 
@@ -3310,6 +3311,8 @@ def incremental_update(
     re-reads only the followed files: the watcher uses it when a link
     changes, a file changes in a followed folder outside the repository, or
     a file is added or removed in a followed folder inside it.
+    *inventory_additions* supplies known files missing from the graph,
+    independently of whether they differ from the VCS anchor.
 
     A path that leaves the repository or goes through a symlink is parsed
     only when it is a file the followed folders reach; any other such path
@@ -3429,7 +3432,7 @@ def incremental_update(
             [
                 _relative_update_input(repo_root, p)
                 for p in [
-                    *changed_files, *content_mismatches,
+                    *changed_files, *content_mismatches, *inventory_additions,
                     *sorted(pending_csharp), *sorted(pending_nested), *followed_new,
                 ]
             ]
