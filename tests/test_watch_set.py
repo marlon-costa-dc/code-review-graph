@@ -18,6 +18,7 @@ from pathlib import Path
 
 import pytest
 
+import code_review_graph.incremental as incremental
 import code_review_graph.watch_set as watch_set_module
 from code_review_graph.daemon import read_watch_health, watch_health_path
 from code_review_graph.graph import GraphStore
@@ -85,6 +86,122 @@ def _has_function(data_dir: Path, name: str) -> bool:
 
 
 class TestWatchSet:
+    def test_shared_startup_repairs_missing_file_at_unchanged_head(self, tmp_path, monkeypatch):
+        from code_review_graph.postprocessing import run_post_processing
+
+        database = tmp_path / "shared.db"
+        monkeypatch.setenv("CRG_SHARED_DB", str(database))
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        source = repo / "module.py"
+        source.write_text("def indexed(): return 1\n")
+        for args in (("init",), ("add", "module.py"), ("commit", "-m", "source")):
+            subprocess.run(
+                ["git", "-c", "user.name=CRG", "-c", "user.email=crg@example.org", *args],
+                cwd=repo, check=True, capture_output=True,
+            )
+        manifest = tmp_path / "watch.json"
+        _write_manifest(manifest, [(repo, tmp_path / "unused")])
+
+        def start_and_stop():
+            stop = threading.Event()
+            watcher = threading.Thread(
+                target=watch_set, args=(manifest, run_post_processing, stop),
+            )
+            watcher.start()
+            try:
+                assert watch_set_module.wait_ready(repo, 30)["head"]
+            finally:
+                stop.set()
+                watcher.join(timeout=10)
+            assert not watcher.is_alive()
+
+        start_and_stop()
+        with GraphStore(database, checkout=repo) as store:
+            store.remove_file_permanently(str(source))
+            store.commit()
+        start_and_stop()
+        with GraphStore(database, checkout=repo, read_only=True) as store:
+            assert store.get_nodes_by_file(str(source))
+
+    @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="inotify directory events")
+    def test_idle_watch_does_not_scan_shallow_directories(self, tmp_path, monkeypatch):
+        repo, data_dir = _repo(tmp_path, "repo")
+        (repo / ".code-review-graphignore").write_text("excluded/\n")
+        for index in range(incremental._WATCH_SPLIT_MIN_DIRS):
+            (repo / "excluded" / str(index)).mkdir(parents=True)
+        manifest = tmp_path / "watch.json"
+        _write_manifest(manifest, [(repo, data_dir)])
+        reconciliations = []
+        scans = []
+        sync = incremental._sync_watch_tree
+        scandir = incremental._child_directories
+
+        def observe_scan(path):
+            scans.append(path)
+            return scandir(path)
+
+        def observe_tick(*args, **kwargs):
+            sync(*args, **kwargs)
+            reconciliations.append(len(scans))
+
+        monkeypatch.setattr(incremental, "_child_directories", observe_scan)
+        monkeypatch.setattr(incremental, "_sync_watch_tree", observe_tick)
+        stop = threading.Event()
+        watcher = threading.Thread(target=watch_set, args=(manifest,), kwargs={"stop_event": stop})
+        watcher.start()
+        try:
+            _until(lambda: len(reconciliations) >= 4, "four idle watcher ticks")
+            assert reconciliations[-1] == reconciliations[-4]
+
+            new_dir = repo / "new"
+            new_dir.mkdir()
+            (new_dir / "module.py").write_text("def added(): return 1\n")
+            _until(lambda: _has_function(data_dir, "added"), "index after new directory event")
+            assert repo in scans[reconciliations[0]:]
+        finally:
+            stop.set()
+            watcher.join(timeout=10)
+        assert not watcher.is_alive()
+
+    def test_shutdown_cancels_shared_watch_planning(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("CRG_SHARED_DB", str(tmp_path / "shared.db"))
+        repo = tmp_path / "repo"
+        (repo / "child").mkdir(parents=True)
+        manifest = tmp_path / "watch.json"
+        _write_manifest(manifest, [(repo, tmp_path / "unused")])
+        stop = threading.Event()
+        scanned = []
+        child_directories = incremental._child_directories
+        plan_watch_paths = incremental._plan_watch_paths_with_status
+
+        def stop_on_first_scan(path):
+            scanned.append(path)
+            stop.set()
+            assert watcher_stop.wait(timeout=5)
+            return child_directories(path)
+
+        watcher_stop = threading.Event()
+
+        def capture_stop(*args, stop_event, **kwargs):
+            nonlocal watcher_stop
+            watcher_stop = stop_event
+            return watch(*args, stop_event=stop_event, **kwargs)
+
+        watch = watch_set_module.watch
+        monkeypatch.setattr(watch_set_module, "watch", capture_stop)
+
+        def plan_and_stop(*args, **kwargs):
+            with monkeypatch.context() as planning:
+                planning.setattr(incremental, "_child_directories", stop_on_first_scan)
+                return plan_watch_paths(*args, **kwargs)
+
+        monkeypatch.setattr(incremental, "_plan_watch_paths_with_status", plan_and_stop)
+        watch_set(manifest, stop_event=stop)
+
+        assert scanned == [repo.resolve()]
+        assert read_watch_health(repo) is None
+
     @pytest.mark.skipif(sys.platform == "win32", reason="POSIX SIGTERM unwinds the CLI")
     def test_shutdown_while_waiting_for_shared_writer(self, tmp_path, monkeypatch):
         database = tmp_path / "shared.db"
@@ -331,6 +448,73 @@ main()
         assert not thread.is_alive()
         assert failures == []
 
+    def test_ref_change_during_publication_keeps_watcher_alive(self, tmp_path, monkeypatch):
+        from code_review_graph.postprocessing import run_post_processing
+
+        database = tmp_path / "shared.db"
+        monkeypatch.setenv("CRG_SHARED_DB", str(database))
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        source = repo / "app.py"
+        source.write_text("def initial(): return 1\n", encoding="utf-8")
+
+        def git(*args):
+            return subprocess.run(
+                ["git", "-c", "user.name=CRG", "-c", "user.email=crg@example.org", *args],
+                cwd=repo, check=True, capture_output=True, text=True,
+            ).stdout.strip()
+
+        git("init")
+        git("add", "app.py")
+        git("commit", "-m", "initial")
+        manifest = tmp_path / "watch.json"
+        _write_manifest(manifest, [(repo, tmp_path / "unused")])
+        stop = threading.Event()
+        advanced = threading.Event()
+        advanced_again = threading.Event()
+        failures: list[BaseException] = []
+
+        def postprocess(store, **kwargs):
+            if kwargs.get("communities") is False and not advanced.is_set():
+                git("add", "app.py")
+                git("commit", "-m", "advance during publication")
+                advanced.set()
+            elif advanced.is_set() and not kwargs and not advanced_again.is_set():
+                source.write_text("def changed_again(): return 3\n", encoding="utf-8")
+                git("add", "app.py")
+                git("commit", "-m", "advance during warm reconciliation")
+                advanced_again.set()
+            return run_post_processing(store, **kwargs)
+
+        def run():
+            try:
+                watch_set(manifest, stop_event=stop, on_files_updated=postprocess)
+            except BaseException as error:
+                failures.append(error)
+
+        def has_current_graph():
+            if not advanced_again.is_set():
+                return False
+            with GraphStore(database, checkout=repo, read_only=True) as store:
+                return (
+                    store.get_metadata("git_head_sha") == git("rev-parse", "HEAD")
+                    and "changed_again" in {node.name for node in store.get_all_nodes()}
+                )
+
+        thread = threading.Thread(target=run, daemon=True)
+        thread.start()
+        try:
+            _until(lambda: _watching(repo), "initial watcher readiness")
+            source.write_text("def changed(): return 2\n", encoding="utf-8")
+            _until(lambda: failures or has_current_graph(), "graph at the new HEAD")
+            assert not failures
+            assert thread.is_alive()
+        finally:
+            stop.set()
+            thread.join(timeout=_DEADLINE_SECONDS)
+        assert not thread.is_alive()
+        assert not failures
+
     def test_unbuilt_graph_is_refused_before_watching(self, tmp_path):
         repo = tmp_path / "unbuilt"
         repo.mkdir()
@@ -379,14 +563,15 @@ class TestWatchManifestCli:
 
 
 class TestQueuedWatcherLiveness:
-    def test_dead_observer_while_queued_fails_the_watcher(self, tmp_path, monkeypatch):
-        """A watcher waiting for another repository's build still dies loudly."""
+    def test_queued_checkout_cancels_without_scheduling(self, tmp_path, monkeypatch):
+        """An initial build holds the only slot before observer registration."""
         from watchdog.observers import Observer
 
         from code_review_graph.incremental import watch
 
         repo, data_dir = _repo(tmp_path, "queued")
         startup_lock = threading.Lock()
+        stopping = threading.Event()
         observer = Observer()
         monkeypatch.setattr("watchdog.observers.Observer", lambda: observer)
         failures: list[BaseException] = []
@@ -394,7 +579,7 @@ class TestQueuedWatcherLiveness:
         def run() -> None:
             with GraphStore(data_dir / "graph.db") as store:
                 try:
-                    watch(repo, store, startup_lock=startup_lock)
+                    watch(repo, store, stop_event=stopping, startup_lock=startup_lock)
                 except BaseException as failure:  # surfaced to the test thread
                     failures.append(failure)
 
@@ -406,13 +591,12 @@ class TestQueuedWatcherLiveness:
                 lambda: (read_watch_health(repo) or {}).get("phase") == "queued",
                 "the watcher to queue",
             )
-            _until(lambda: bool(observer.emitters), "the observer to schedule")
-            # The dispatcher thread dying is a death no reschedule repairs.
-            observer.stop()
+            assert not observer.emitters
+            assert not observer.is_alive()
+            stopping.set()
             thread.join(timeout=_DEADLINE_SECONDS)
         finally:
             startup_lock.release()
         assert not thread.is_alive()
         assert len(failures) == 1
-        assert isinstance(failures[0], RuntimeError)
-        assert "stopped while queued" in str(failures[0])
+        assert isinstance(failures[0], KeyboardInterrupt)
