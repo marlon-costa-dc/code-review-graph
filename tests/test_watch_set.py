@@ -25,7 +25,7 @@ from code_review_graph.graph import GraphStore
 from code_review_graph.incremental import full_build
 from code_review_graph.locking import WriteLock
 from code_review_graph.shared_sqlite import UnbuiltCheckoutError
-from code_review_graph.watch_set import load_manifest, watch_set
+from code_review_graph.watch_set import StartupQueue, load_manifest, watch_set
 
 
 def cli_main_argv(argv: list[str]) -> None:
@@ -570,7 +570,7 @@ class TestQueuedWatcherLiveness:
         from code_review_graph.incremental import watch
 
         repo, data_dir = _repo(tmp_path, "queued")
-        startup_lock = threading.Lock()
+        startup_lock = StartupQueue()
         stopping = threading.Event()
         observer = Observer()
         monkeypatch.setattr("watchdog.observers.Observer", lambda: observer)
@@ -583,8 +583,10 @@ class TestQueuedWatcherLiveness:
                 except BaseException as failure:  # surfaced to the test thread
                     failures.append(failure)
 
-        startup_lock.acquire()
+        startup_lock.enter(threading.current_thread(), admitted=False)
+        assert startup_lock.acquire(timeout=0)
         thread = threading.Thread(target=run, daemon=True)
+        startup_lock.enter(thread, admitted=False)
         try:
             thread.start()
             _until(
@@ -600,3 +602,30 @@ class TestQueuedWatcherLiveness:
         assert not thread.is_alive()
         assert len(failures) == 1
         assert isinstance(failures[0], KeyboardInterrupt)
+
+
+class TestStartupOrder:
+    def test_admitted_checkout_starts_before_queued_initial_sweep(self):
+        """A reload-admitted checkout takes the slot first; each class is FIFO."""
+        startup = StartupQueue()
+        startup.enter(threading.current_thread(), admitted=False)
+        assert startup.acquire(timeout=0)
+        granted: list[str] = []
+
+        def build() -> None:
+            assert startup.acquire(timeout=_DEADLINE_SECONDS)
+            granted.append(threading.current_thread().name)
+            startup.release()
+
+        names = [("initial-1", False), ("initial-2", False), ("admitted-1", True),
+                 ("admitted-2", True)]
+        threads = []
+        for name, admitted in names:
+            thread = threading.Thread(target=build, name=name, daemon=True)
+            startup.enter(thread, admitted=admitted)
+            thread.start()
+            threads.append(thread)
+        startup.release()
+        for thread in threads:
+            thread.join(timeout=_DEADLINE_SECONDS)
+        assert granted == ["admitted-1", "admitted-2", "initial-1", "initial-2"]

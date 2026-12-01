@@ -5,7 +5,7 @@ each listed repository on its own thread inside a single process, instead of
 one ``watch`` process per repository.  Manifest changes wake reconciliation:
 a repository added to it starts watching, a removed one stops, and the others
 keep their observers.  Initial builds run one at a time, so a host with many
-repositories never parses all of them at once.
+repositories never parses all of them at once; checkouts a reload adds go first.
 
 A watcher failure stops every watcher and exits non-zero, exactly as the
 single-repository ``watch`` does: the supervisor restarts the process instead
@@ -172,6 +172,49 @@ def wait_ready(repo: Path, timeout: int) -> dict[str, str]:
         observer.stop()
 
 
+class StartupQueue:
+    """The one initial-build slot, granted to admissions first, then by arrival.
+
+    A checkout added by a manifest reload is usually a fresh lane whose caller
+    blocks on ``watch --wait-ready``; it must not wait behind the initial
+    sweep. Each thread enters before it starts and keeps its place across
+    ``acquire`` timeouts until it is granted the slot or leaves.
+    """
+
+    def __init__(self) -> None:
+        self._changed = threading.Condition()
+        self._admitted: dict[threading.Thread, bool] = {}
+        self._busy = False
+
+    def enter(self, thread: threading.Thread, *, admitted: bool) -> None:
+        with self._changed:
+            self._admitted[thread] = admitted
+
+    def leave(self) -> None:
+        with self._changed:
+            self._admitted.pop(threading.current_thread(), None)
+            self._changed.notify_all()
+
+    def acquire(self, timeout: float) -> bool:
+        me = threading.current_thread()
+        with self._changed:
+            # min() keeps the first of equal keys: insertion is arrival order.
+            if not self._changed.wait_for(
+                lambda: not self._busy
+                and min(self._admitted, key=lambda thread: not self._admitted[thread]) is me,
+                timeout,
+            ):
+                return False
+            self._busy = True
+            del self._admitted[me]
+            return True
+
+    def release(self) -> None:
+        with self._changed:
+            self._busy = False
+            self._changed.notify_all()
+
+
 @dataclass
 class _Watcher:
     """One repository's watch thread and the event that stops it."""
@@ -203,7 +246,7 @@ def watch_set(
     """
     manifest = manifest.resolve(strict=True)
     stopping = stop_event if stop_event is not None else threading.Event()
-    startup_lock = threading.Lock()
+    startup = StartupQueue()
     watchers: dict[Path, _Watcher] = {}
     # Removed from the manifest but still unwinding. Reap on a later tick so
     # waiting for a parser batch cannot stall or tear down the other watches.
@@ -222,17 +265,18 @@ def watch_set(
                 store,
                 on_files_updated=on_files_updated,
                 stop_event=watcher.stop,
-                startup_lock=startup_lock,
+                startup_lock=startup,
                 initialize_embeddings=initialize_embeddings,
             )
         except BaseException as failure:  # recorded for the main loop to raise
             if not (isinstance(failure, KeyboardInterrupt) and watcher.stop.is_set()):
                 watcher.failure = failure
         finally:
+            startup.leave()
             if store is not None:
                 store.close()
 
-    def start(target: WatchTarget, store: GraphStore | None = None) -> None:
+    def start(target: WatchTarget, store: GraphStore | None, *, admitted: bool) -> None:
         watcher = _Watcher(target=target)
         watcher.thread = threading.Thread(
             target=run,
@@ -240,11 +284,12 @@ def watch_set(
             name=f"crg-watch:{target.repo.name}",
             daemon=True,
         )
+        startup.enter(watcher.thread, admitted=admitted)
         watcher.thread.start()
         watchers[target.repo] = watcher
         logger.info("Watching %s (graph %s)", target.repo, target.data_dir)
 
-    def start_shared(targets: list[WatchTarget], path: Path) -> None:
+    def start_shared(targets: list[WatchTarget], path: Path, *, admitted: bool) -> None:
         # Opening a writable store can migrate both the file and its checkout
         # schema. Finish every open under the native writer lock before any
         # of these observers can queue a write or spawn parser workers.
@@ -268,7 +313,7 @@ def watch_set(
             for target in targets:
                 if stopping.is_set():
                     return
-                start(target, opened[target])
+                start(target, opened[target], admitted=admitted)
                 del opened[target]
         finally:
             for store in opened.values():
@@ -284,7 +329,8 @@ def watch_set(
             raise_failure(watcher)
             logger.info("Stopped watching %s", watcher.target.repo)
 
-    def reconcile() -> None:
+    def reconcile(*, admitted: bool) -> None:
+        """Start and stop watchers; a start after the initial sweep is an admission."""
         for repo in [repo for repo in watchers if desired.get(repo) != watchers[repo].target]:
             watcher = watchers.pop(repo)
             watcher.stop.set()
@@ -295,10 +341,10 @@ def watch_set(
         pending = [target for repo, target in desired.items()
                    if repo not in watchers and repo not in unwinding]
         if pending and shared is not None:
-            start_shared(pending, shared)
+            start_shared(pending, shared, admitted=admitted)
         else:
             for target in pending:
-                start(target)
+                start(target, None, admitted=admitted)
 
     def stop_all(*, report_failures: bool) -> BaseException | None:
         """Stop and join every watcher; return the first problem found.
@@ -336,7 +382,7 @@ def watch_set(
         observer.start()
         version = _manifest_version(manifest)
         desired = {target.repo: target for target in load_manifest(manifest)}
-        reconcile()
+        reconcile(admitted=False)
         logger.info("Watching %d repositories from one process", len(watchers))
         while not stopping.is_set():
             notified = changed.wait(_WATCH_TICK_SECONDS)
@@ -353,7 +399,7 @@ def watch_set(
                     version = current
                     desired = {target.repo: target for target in load_manifest(manifest)}
                     logger.info("Manifest reloaded: %d repositories", len(desired))
-            reconcile()
+            reconcile(admitted=True)
     except KeyboardInterrupt:
         stopping.set()
     finally:

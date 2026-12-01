@@ -52,6 +52,7 @@ from .shared_sqlite import shared_database
 if TYPE_CHECKING:
     from .parser import CodeParser, PreparedPythonFacts
     from .shared_parser_facts import SharedPythonFacts
+    from .watch_set import StartupQueue
 
 
 def _get_code_parser_cls():
@@ -5488,7 +5489,7 @@ def watch(
     on_files_updated: Optional[Callable] = None,
     stop_event: threading.Event | None = None,
     follow_symlinks: bool | None = None,
-    startup_lock: threading.Lock | None = None,
+    startup_lock: StartupQueue | None = None,
     *,
     initialize_embeddings: bool = False,
 ) -> None:
@@ -5521,7 +5522,7 @@ def _watch(
     on_files_updated: Optional[Callable],
     stop_event: threading.Event | None,
     follow_symlinks: bool | None,
-    startup_lock: threading.Lock | None,
+    startup_lock: StartupQueue | None,
     *,
     initialize_embeddings: bool = False,
 ) -> None:
