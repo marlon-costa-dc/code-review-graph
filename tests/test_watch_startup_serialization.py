@@ -21,7 +21,7 @@ from watchdog.events import FileModifiedEvent
 from code_review_graph import incremental
 from code_review_graph.graph import GraphStore
 from code_review_graph.postprocessing import run_post_processing
-from tests.test_watch_robustness import FakeObserver
+from tests.test_watch_robustness import FakeObserver, install_fake_registry
 
 _WATCH_THREAD = "crg-watch-under-test"
 _LEAF_EDIT = "def leafHelper():\n    return 1\n\ndef lateEditHelper():\n    return 2\n"
@@ -101,7 +101,7 @@ def update_log(monkeypatch):
 
 
 def _run_watch(monkeypatch, repo, observer, on_files_updated):
-    monkeypatch.setattr("watchdog.observers.Observer", lambda: observer)
+    install_fake_registry(monkeypatch, observer)
     store = GraphStore(incremental.get_db_path(repo))
     stop = threading.Event()
     outcome: dict = {}

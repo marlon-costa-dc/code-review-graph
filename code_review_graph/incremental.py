@@ -4821,6 +4821,11 @@ def _watch(
                     dead_threads=("crg-watchfiles",),
                     force=True,
                 )
+                logger.error(
+                    "The shared file watcher thread crg-watchfiles stopped; %s would stop "
+                    "updating silently, so this watcher is exiting for the daemon to restart it",
+                    repo_root,
+                )
                 raise RuntimeError(f"the shared file watcher stopped while watching {repo_root}")
             events_seen = handler.events_seen
             supervisor.report_health(

@@ -26,7 +26,7 @@ from code_review_graph.graph import GraphStore
 from code_review_graph.locking import WriteLock
 from code_review_graph.migrations import LATEST_VERSION
 from code_review_graph.tools import docs as docs_module
-from tests.test_watch_robustness import FakeObserver
+from tests.test_watch_robustness import FakeObserver, install_fake_registry
 
 pytestmark = pytest.mark.skipif(
     sys.platform == "win32", reason="the write lock is flock, which Windows does not have",
@@ -502,14 +502,12 @@ def test_shared_watch_edit_does_not_read_unaffected_source(repo, tmp_path, monke
 def test_a_recursive_watch_is_not_woken_by_its_own_write_lock(repo):
     """Taking the lock rewrites ``write.lock``. A watch on the whole repository
     sees that, and acting on it took the lock again, once a debounce, for ever."""
-    from watchdog.observers import Observer
+    from code_review_graph import watch_registry
 
     with GraphStore(incremental.get_db_path(repo)) as store:
         handler = incremental._create_watch_handler(repo, store, None)
-        observer = Observer()
-        observer.schedule(handler, str(repo), recursive=True)
         handler.start()
-        observer.start()
+        watch_registry.register("lock-test", handler.dispatch, [str(repo)])
         try:
             handler.dispatch(_edit(repo, "oneBatch"))
             assert _wait_for(lambda: handler.events_seen > 0)
@@ -518,8 +516,7 @@ def test_a_recursive_watch_is_not_woken_by_its_own_write_lock(repo):
             time.sleep(1.5)
             assert handler.events_seen == settled
         finally:
-            observer.stop()
-            observer.join(timeout=_BOUND)
+            watch_registry.unregister("lock-test")
             handler.stop()
 
 
@@ -527,7 +524,7 @@ def test_a_recursive_watch_is_not_woken_by_its_own_write_lock(repo):
 
 
 def _run_watch(monkeypatch, repo):
-    monkeypatch.setattr("watchdog.observers.Observer", FakeObserver)
+    install_fake_registry(monkeypatch, FakeObserver())
     store = GraphStore(incremental.get_db_path(repo))
     stop = threading.Event()
     outcome: dict = {}
