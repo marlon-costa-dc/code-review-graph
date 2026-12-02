@@ -55,16 +55,19 @@ def _node_with_type_stripping() -> str | None:
     node = shutil.which("node")
     if node is None:
         return None
+    # Ask node for its own executable: PATH may hold a version-manager shim,
+    # which the harness's isolated HOME would stop from resolving.
     try:
         out = subprocess.run(
-            [node, "--version"], capture_output=True, text=True, timeout=30
+            [node, "-p", "process.version + ' ' + process.execPath"],
+            capture_output=True, text=True, timeout=30,
         ).stdout.strip()
     except (OSError, subprocess.SubprocessError):
         return None
-    match = re.match(r"v(\d+)\.(\d+)", out)
+    match = re.match(r"v(\d+)\.(\d+)\S* (.+)", out)
     if match is None or (int(match.group(1)), int(match.group(2))) < (22, 6):
         return None
-    return node
+    return match.group(3)
 
 
 _DRIVER = r"""
