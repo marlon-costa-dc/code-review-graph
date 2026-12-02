@@ -97,6 +97,12 @@ def isolated_crg_home(crg_home_parent, monkeypatch):
     # Every non-interactive bash a test spawns sources ``BASH_ENV``; a
     # developer's hook there (direnv, for one) writes to the script's stderr.
     monkeypatch.delenv("BASH_ENV", raising=False)
+    # A developer shell exports the host's CRG settings (CRG_SHARED_DB names
+    # the live shared database). A test that inherits them writes to that
+    # database and contends with the running watcher for its writer lock.
+    # Tests that need one of them set it themselves.
+    for name in [key for key in os.environ if key.startswith("CRG_") and key != "CRG_HOME"]:
+        monkeypatch.delenv(name)
     # The installers write user-level configs under the home directory
     # (``~/.codex``, ``~/.continue``, ``~/.qwen`` and more). Point the home
     # at a temp directory, so a test that forgets to patch ``Path.home()``
