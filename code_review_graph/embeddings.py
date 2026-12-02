@@ -1396,7 +1396,7 @@ class EmbeddingStore:
         # float32, so every product is exact and only the summation order
         # differs between the two paths.
         query_arr = np.asarray(query_vec, dtype=np.float64)
-        dims = int(query_arr.shape[0])
+        dims = query_arr.shape[0]
         query_norm = float(np.sqrt(query_arr @ query_arr))
 
         cached = self._cached_vectors(provider_name, dims)

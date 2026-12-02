@@ -334,7 +334,7 @@ def _unquote_c_path(quoted: str) -> str:
             raw.extend(_C_QUOTE_ESCAPES[nxt].encode("utf-8"))
             index += 2
             continue
-        octal = ""
+        octal: str = ""
         while len(octal) < 3 and index + 1 + len(octal) < end:
             digit = quoted[index + 1 + len(octal)]
             if digit not in "01234567":

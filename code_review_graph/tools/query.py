@@ -2061,7 +2061,7 @@ def semantic_search_nodes(
         source_omitted = 0
         if include_source and results and detail_level != "minimal":
             per_node = min(
-                max(int(max_source_lines), 1),
+                max(max_source_lines, 1),
                 _MAX_SEARCH_SOURCE_LINES_PER_NODE,
             )
             budget = _SourceBudget(

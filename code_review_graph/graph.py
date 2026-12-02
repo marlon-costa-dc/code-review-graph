@@ -15,7 +15,7 @@ import re
 import sqlite3
 import threading
 import time
-from collections.abc import Iterable, Iterator
+from collections.abc import Generator, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -1171,7 +1171,7 @@ class GraphStore:
         return SharedPythonFacts(self._conn, self.checkout.resolve(), parser)
 
     @contextmanager
-    def refresh(self, *, bulk: bool = False) -> Iterator[None]:
+    def refresh(self, *, bulk: bool = False) -> Generator[None, None, None]:
         """Publish a complete shared refresh or roll it back on failure."""
         if self.checkout is None:
             yield
@@ -1787,7 +1787,7 @@ class GraphStore:
         return changed
 
     @contextmanager
-    def read_snapshot(self, *, strict: bool = False) -> Iterator[None]:
+    def read_snapshot(self, *, strict: bool = False) -> Generator[None, None, None]:
         """Hold one snapshot for the duration of a multi-statement read.
 
         The connection runs with ``isolation_level=None``, so without this
@@ -2184,7 +2184,7 @@ class GraphStore:
     @contextmanager
     def open_generation(
         self, ref: str, *, projections: bool = False, require_communities: bool = False,
-    ) -> Iterator[GraphStore]:
+    ) -> Generator[GraphStore, None, None]:
         """Open the published nodes and edges for a ref as a native query store.
 
         Node IDs are local to this materialization. Optionally rebuild
@@ -4841,8 +4841,8 @@ class GraphStore:
         # Validate before the empty-input short circuits so a bad mode is an
         # error rather than a silently accepted no-op.
         resolution_guard = _impact_resolution_guard(resolution)
-        max_depth = max(0, int(max_depth))
-        max_nodes = max(0, int(max_nodes))
+        max_depth = max(0, max_depth)
+        max_nodes = max(0, max_nodes)
         if not changed_files:
             return {
                 "changed_nodes": [],
@@ -5083,8 +5083,8 @@ class GraphStore:
                 f"got {resolution!r}"
             )
         direct_only = resolution == RESOLUTION_DIRECT
-        max_depth = max(0, int(max_depth))
-        max_nodes = max(0, int(max_nodes))
+        max_depth = max(0, max_depth)
+        max_nodes = max(0, max_nodes)
         nxg = self._build_networkx_graph()
 
         seeds = self._impact_seed_qns(changed_files)
@@ -5847,7 +5847,7 @@ class GraphStore:
 
     def get_communities_by_ids(self, ids: Iterable[int]) -> dict[int, sqlite3.Row]:
         """``id -> row`` with ``id``, ``name`` and ``size`` for these communities."""
-        wanted = sorted({int(i) for i in ids})
+        wanted = sorted(set(ids))
         found: dict[int, sqlite3.Row] = {}
         batch_size = 450
         for i in range(0, len(wanted), batch_size):

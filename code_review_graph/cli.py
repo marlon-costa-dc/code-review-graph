@@ -330,7 +330,7 @@ def _match_files_to_forget(
     matched: set[str] = set()
 
     for raw in patterns:
-        pattern = str(raw).strip()
+        pattern = raw.strip()
         if not pattern:
             continue
         expanded = Path(pattern).expanduser()

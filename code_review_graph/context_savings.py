@@ -80,8 +80,8 @@ def _savings(baseline: int, returned: int) -> dict[str, int | bool] | None:
     percent = round((saved / baseline) * 100) if baseline else 0
     return {
         "estimated": True,
-        "saved_tokens": int(saved),
-        "saved_percent": int(percent),
+        "saved_tokens": saved,
+        "saved_percent": percent,
     }
 
 
@@ -280,7 +280,7 @@ def format_context_savings_panel(
     # Derive baseline + returned from saved+percent if not provided
     if original_tokens is None:
         if percent > 0:
-            original_tokens = int(round(saved * 100 / percent))
+            original_tokens = round(saved * 100 / percent)
         else:
             original_tokens = saved
     if returned_tokens is None:

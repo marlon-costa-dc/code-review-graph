@@ -159,7 +159,7 @@ def _load_uncached(
         return {}
     try:
         raw = config_path.read_bytes()
-    except (OSError, PermissionError) as exc:
+    except OSError as exc:
         logger.warning("Cannot read %s: %s — no custom languages loaded", config_path, exc)
         return {}
     try:

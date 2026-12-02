@@ -73,11 +73,11 @@ def _dead_registry_paths(registry: Registry) -> list[str]:
     """
     shared = shared_database() is not None
     return [
-        str(entry["path"])
+        entry["path"]
         for entry in registry.list_repos()
         if entry.get("path")
         and (
-            not _repo_is_alive(str(entry["path"]))
+            not _repo_is_alive(entry["path"])
             or (entry.get("data_dir") and not shared and not Path(entry["data_dir"]).is_dir())
         )
     ]
@@ -129,7 +129,7 @@ def find_orphan_data_dirs(registry: Registry) -> list[str]:
             continue
         path = Path(data_dir)
         if path.is_dir() and not (path / "graph.db").is_file():
-            orphans.append(str(data_dir))
+            orphans.append(data_dir)
     return orphans
 
 

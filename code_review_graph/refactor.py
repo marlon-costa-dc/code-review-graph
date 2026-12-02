@@ -2346,7 +2346,7 @@ def find_dead_code(
                     and _bare_files(node.name, node.language or "", "INHERITS")):
                 incoming.add("INHERITS")
         has_callers = "CALLS" in incoming
-        has_test_refs = bool(outgoing_tb)
+        has_test_refs = outgoing_tb
         has_importers = "IMPORTS_FROM" in incoming
         has_references = "REFERENCES" in incoming
         has_subclasses = "INHERITS" in incoming
