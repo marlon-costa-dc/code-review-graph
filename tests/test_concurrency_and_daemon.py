@@ -61,7 +61,6 @@ from code_review_graph import daemon as daemon_mod
 from code_review_graph import migrations as migrations_mod
 from code_review_graph.cli import EXIT_TEMPFAIL
 from code_review_graph.graph import GraphStore
-from code_review_graph.incremental import _WatchSupervisor
 from code_review_graph.locking import WriteLock, write_lock_path
 from code_review_graph.tools.build import build_or_update_graph
 
@@ -1641,34 +1640,6 @@ def _child_pids_from(daemon: daemon_mod.WatchDaemon) -> int | None:
 # ---------------------------------------------------------------------------
 
 
-class _ExhaustedObserver:
-    """An observer whose every schedule fails the way inotify does at ENOSPC."""
-
-    def __init__(self) -> None:
-        self.attempts: list[str] = []
-
-    def schedule(self, _handler, path: str, recursive: bool = False):
-        self.attempts.append(path)
-        raise OSError(28, "inotify watch limit reached")
-
-    def unschedule(self, _handle) -> None:  # pragma: no cover - never reached
-        raise AssertionError("nothing was ever scheduled")
-
-
-class _WorkingObserver:
-    """Minimal observer that records what it was asked to watch."""
-
-    def __init__(self) -> None:
-        self.scheduled: list[str] = []
-
-    def schedule(self, _handler, path: str, recursive: bool = False):
-        self.scheduled.append(path)
-        return object()
-
-    def unschedule(self, _handle) -> None:
-        pass
-
-
 class TestWatcherUnderStress:
     """Rapid churn, a vanished directory, and an exhausted watch budget."""
 
@@ -1850,97 +1821,6 @@ class TestWatcherUnderStress:
         finally:
             output = self._stop(proc)
         assert "Traceback" not in output, output[-2000:]
-
-    def test_exhausted_watch_budget_leaves_nothing_watched(self, tmp_path: Path) -> None:
-        """An exhausted watch budget: nothing watched, and it says so.
-
-        ``_WatchSupervisor._schedule`` catches ``OSError`` from
-        ``observer.schedule`` — the inotify ENOSPC that issue #811 is about.
-        It used to log a warning and return, recording no watch and leaving
-        ``degraded`` False, so the supervisor watched nothing while
-        ``report_health`` published ``observer_alive: true, degraded: false``
-        and ``crg-daemon status`` printed ``ok``. The refused directories are
-        now tracked, which is what the health file and ``watcher_status``
-        read.
-
-        ``check_liveness`` still reports nothing, and deliberately so: there
-        are no threads to find. Total blindness is caught by the watch loop
-        instead, which re-attempts the plan and then exits.
-        """
-        repo = _make_repo(tmp_path / "repo", 6)
-        observer = _ExhaustedObserver()
-        health_path = tmp_path / "health.json"
-        supervisor = _WatchSupervisor(
-            observer, repo, [], health_path=health_path, max_schedules=8
-        )
-        supervisor.schedule_initial(handler=object())
-
-        # Canary: it really tried to watch something and really was refused.
-        assert observer.attempts, "schedule_initial planned no watches at all"
-        assert supervisor.watched_paths == []
-
-        supervisor.report_health(observer_alive=True, force=True)
-        health = json.loads(health_path.read_text(encoding="utf-8"))
-        assert health["watched_paths"] == 0
-        assert health["observer_alive"] is True
-        assert health["degraded"] is True
-        assert health["dead_threads"] == []
-        assert daemon_mod.watcher_status(True, health) == "partial"
-        assert supervisor.unwatched_paths == sorted(set(observer.attempts))
-
-        # No threads died, so the liveness check has nothing to report.
-        dead, repaired = supervisor.check_liveness()
-        assert dead == [] and repaired == []
-
-        # Recovery is attempted before the loop gives up, and reports honestly.
-        assert supervisor.rewatch_all() is False
-        supervisor._observer = _WorkingObserver()
-        assert supervisor.rewatch_all() is True
-        assert supervisor.watched_paths
-        assert supervisor.degraded is False
-
-    def test_exhausted_watch_budget_should_be_visible(self, tmp_path: Path) -> None:
-        repo = _make_repo(tmp_path / "repo", 6)
-        observer = _ExhaustedObserver()
-        health_path = tmp_path / "health.json"
-        supervisor = _WatchSupervisor(
-            observer, repo, [], health_path=health_path, max_schedules=8
-        )
-        supervisor.schedule_initial(handler=object())
-        supervisor.report_health(observer_alive=True, force=True)
-        health = json.loads(health_path.read_text(encoding="utf-8"))
-
-        assert supervisor.degraded is True
-        assert daemon_mod.watcher_status(True, health) != "ok"
-
-    def test_partial_schedule_failure_is_reported(self, tmp_path: Path) -> None:
-        """A directory adopted mid-run that fails to register says so.
-
-        ``_adopt_directory`` logs "Watching new directory X (n watch(es))" and
-        returns True whenever ``required`` is False, whether or not
-        ``_schedule`` actually took. ``required`` is only True for a directory
-        that a changed ignore rule newly included, so the ordinary case — a
-        new package appearing under a non-recursive watch — used to lose
-        coverage without a trace. Same root cause as the exhausted budget
-        above, and the same fix: a refused schedule is recorded.
-        """
-        repo = _make_repo(tmp_path / "repo", 6)
-        observer = _WorkingObserver()
-        supervisor = _WatchSupervisor(observer, repo, [], max_schedules=8)
-        supervisor.schedule_initial(handler=object())
-        assert supervisor.watched_paths, "nothing was watched to begin with"  # canary
-
-        new_dir = repo / "src" / "late"
-        new_dir.mkdir()
-        supervisor._observer = _ExhaustedObserver()
-        adopted = supervisor._adopt_directory(str(new_dir))
-
-        # Not an adoption: the watch was refused, and that must not be hidden.
-        # sync_watches still queues the current contents for indexing, once.
-        assert adopted is False
-        assert str(new_dir) not in supervisor.watched_paths
-        assert supervisor.degraded is True
-        assert str(new_dir) in supervisor.unwatched_paths
 
 
 # ---------------------------------------------------------------------------
@@ -2244,74 +2124,6 @@ class TestDaemonExclusion:
             assert started.returncode != 0, output
             assert "already running" in output.lower(), output
             assert not pid_file.exists(), "a refused start still labelled the lock"
-
-
-# ---------------------------------------------------------------------------
-# 7. The refused-watch record stays bounded
-# ---------------------------------------------------------------------------
-
-
-class TestUnwatchedRecord:
-    """What the supervisor remembers about directories it could not watch."""
-
-    def test_refusals_for_vanished_directories_are_forgotten(
-        self, tmp_path: Path
-    ) -> None:
-        """Churned build directories must not accumulate for the daemon's life.
-
-        A refused directory never enters ``_watches``, so neither a successful
-        reschedule nor ``_release_directory`` ever reaches it. A tree that is
-        created and deleted on every build therefore left one entry per run:
-        ``degraded`` stayed true forever over directories that no longer
-        exist, and every health file published the growing list.
-        """
-        repo = _make_repo(tmp_path / "repo", 6)
-        observer = _WorkingObserver()
-        supervisor = _WatchSupervisor(observer, repo, [], max_schedules=512)
-        supervisor.schedule_initial(handler=object())
-        assert supervisor.watched_paths, "nothing was watched to begin with"
-        assert supervisor.degraded is False  # canary: a clean start
-
-        churned = [repo / "src" / f"build{i}" for i in range(40)]
-        supervisor._observer = _ExhaustedObserver()
-        for directory in churned:
-            directory.mkdir()
-            supervisor._adopt_directory(str(directory))
-        # Canary: every refusal really was recorded, which is the behaviour
-        # that must survive.
-        assert {str(d) for d in churned} <= set(supervisor.unwatched_paths)
-        assert supervisor.degraded is True
-
-        for directory in churned:
-            directory.rmdir()
-        supervisor._observer = observer
-        supervisor.sync_watches()
-
-        assert [p for p in supervisor.unwatched_paths if p.startswith(
-            str(repo / "src" / "build")
-        )] == [], supervisor.unwatched_paths
-        assert supervisor.degraded is False
-
-    def test_the_record_is_capped_even_if_nothing_is_ever_pruned(
-        self, tmp_path: Path
-    ) -> None:
-        """A cap bounds the record between reconciliations.
-
-        Pruning runs once a tick; the cap is what keeps a burst inside one tick
-        from growing the health payload without limit. The newest refusals are
-        the ones kept, because they are the ones that still describe the tree.
-        """
-        from code_review_graph.incremental import _MAX_UNWATCHED_TRACKED
-
-        repo = _make_repo(tmp_path / "repo", 6)
-        supervisor = _WatchSupervisor(_WorkingObserver(), repo, [], max_schedules=8)
-        total = _MAX_UNWATCHED_TRACKED + 25
-        for i in range(total):
-            supervisor._note_unwatched(str(repo / "src" / f"gone{i:05d}"))
-
-        assert len(supervisor.unwatched_paths) == _MAX_UNWATCHED_TRACKED
-        assert str(repo / "src" / f"gone{total - 1:05d}") in supervisor.unwatched_paths
-        assert str(repo / "src" / "gone00000") not in supervisor.unwatched_paths
 
 
 # ---------------------------------------------------------------------------

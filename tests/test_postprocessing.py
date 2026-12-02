@@ -10,6 +10,7 @@ from code_review_graph.graph import GraphStore
 from code_review_graph.incremental import full_build, incremental_update
 from code_review_graph.parser import EdgeInfo, NodeInfo
 from code_review_graph.postprocessing import run_post_processing
+from tests.test_watch_robustness import FakeObserver, fake_registry
 
 
 def _get_signature(store, qualified_name):
@@ -486,13 +487,12 @@ class TestWatchCallbackIntegration:
         stop.set()  # the loop ends at its first tick
 
         try:
-            with patch("watchdog.observers.Observer") as observer:
+            with fake_registry(FakeObserver()) as observer:
                 watch(tmp_path, store, on_files_updated=callback, stop_event=stop)
 
             callback.assert_not_called()
-            observer.return_value.start.assert_called_once()
-            observer.return_value.stop.assert_called()
-            observer.return_value.join.assert_called_once()
+            assert observer.started
+            assert observer.stopped
         finally:
             store.close()
 
@@ -515,7 +515,7 @@ class TestWatchCallbackIntegration:
         )
         (tmp_path / ".git").mkdir()
         store = GraphStore(tmp_path / "graph.db")
-        observer = MagicMock()
+        observer = FakeObserver()
 
         try:
             tracked = [
@@ -536,7 +536,7 @@ class TestWatchCallbackIntegration:
             stop = threading.Event()
             stop.set()  # the loop ends at its first tick
 
-            with patch("watchdog.observers.Observer", return_value=observer):
+            with fake_registry(observer):
                 watch(tmp_path, store, on_files_updated=run_post_processing, stop_event=stop)
 
             imported = store._conn.execute(

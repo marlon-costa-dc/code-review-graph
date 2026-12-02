@@ -121,8 +121,7 @@ def _registry_double(observer: FakeObserver) -> dict[str, object]:
     def register(owner, dispatch, roots):
         observer.handler = dispatch.__self__
         observer.scheduled = [(root, True) for root in roots]
-        if not observer.started:
-            observer.start()
+        observer.start()
 
     def unregister(owner):
         observer.stop()
