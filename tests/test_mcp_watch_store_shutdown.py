@@ -22,6 +22,7 @@ from watchdog.events import FileModifiedEvent
 
 from code_review_graph import incremental, postprocessing
 from code_review_graph import main as crg_main
+from tests.test_watch_robustness import install_fake_registry
 
 _BOUND = 10.0  # cap on every wait; never what produces the ordering
 _OBSERVE = 2.0  # how long a fixed main() gets to (wrongly) close while work is held
@@ -152,7 +153,7 @@ class Harness:
 
         monkeypatch.setattr(sqlite3, "connect", refuse_sqlite)
         monkeypatch.setattr(crg_main, "GraphStore", self._new_store)
-        monkeypatch.setattr("watchdog.observers.Observer", lambda: self.observer)
+        install_fake_registry(monkeypatch, self.observer)
         monkeypatch.setattr(incremental, "_DEBOUNCE_SECONDS", 0.05)
         monkeypatch.setattr(incremental, "_WATCH_STOP_TIMEOUT", _STOP_TIMEOUT)
         monkeypatch.setattr(incremental, "incremental_update", self._update)

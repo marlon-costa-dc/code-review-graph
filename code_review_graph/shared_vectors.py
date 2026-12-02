@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import sqlite3
 import time
-from collections.abc import Iterator, Sequence
+from collections.abc import Generator, Sequence
 from contextlib import contextmanager
 
 _PAYLOADS = """
@@ -53,7 +53,7 @@ def columns(conn: sqlite3.Connection) -> set[str]:
 
 
 @contextmanager
-def _write(conn: sqlite3.Connection) -> Iterator[None]:
+def _write(conn: sqlite3.Connection) -> Generator[None, None, None]:
     # CheckoutConnection maps this to a savepoint inside the native refresh.
     if conn.in_transaction:
         yield

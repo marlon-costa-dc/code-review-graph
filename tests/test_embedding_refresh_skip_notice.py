@@ -37,6 +37,7 @@ from code_review_graph.graph import GraphStore
 from code_review_graph.incremental import _raise_watch_postprocess_warnings, get_db_path
 from code_review_graph.postprocessing import run_post_processing
 from code_review_graph.tools.build import build_or_update_graph, run_postprocess
+from tests.test_watch_robustness import FakeObserver, fake_registry
 
 PAIR = {"embedding_provider": "local", "embedding_model": "test-model"}
 
@@ -478,13 +479,13 @@ class TestWatchTellsTheUser:
         with (
             patch.object(sys, "argv", argv),
             patch("code_review_graph.embeddings.get_provider") as get_provider,
-            patch("watchdog.observers.Observer") as observer,
+            fake_registry(FakeObserver()) as observer,
             patch.object(incremental, "watch", side_effect=watch_one_tick) as watched,
         ):
             cli.main()  # a fatal post-processing warning would sys.exit(1)
         watched.assert_called_once()
         get_provider.assert_not_called()
-        observer.return_value.start.assert_called_once()
+        assert observer.started
         assert len(_notices(caplog)) == 1
         assert not _embeddings_table_exists(repo)
 

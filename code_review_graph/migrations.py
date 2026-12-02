@@ -25,7 +25,8 @@ import logging
 import os
 import sqlite3
 import time
-from typing import Callable, Iterator
+from collections.abc import Generator
+from typing import Callable
 
 logger = logging.getLogger(__name__)
 
@@ -88,7 +89,7 @@ def _apply(conn: sqlite3.Connection, sql: str, *, what: str) -> bool:
 
 
 @contextlib.contextmanager
-def _write_lock_held(conn: sqlite3.Connection) -> Iterator[None]:
+def _write_lock_held(conn: sqlite3.Connection) -> Generator[None, None, None]:
     """Run the block as one write that no other opener can come between.
 
     A peer that wants to write waits on SQLite's busy timeout until this

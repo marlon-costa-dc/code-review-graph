@@ -113,7 +113,7 @@ def wait_ready(repo: Path, timeout: int) -> dict[str, str]:
         if (
             not health or health.get("repo") != str(root) or health.get("stalled")
             or health.get("phase") != "watching" or health.get("observer_alive") is not True
-            or health.get("failed_paths") or not health.get("watched_paths")
+            or not health.get("watched_paths")
             or type(health.get("pid")) is not int or health["pid"] <= 0
             or not isinstance(health.get("age"), (float, int)) or health["age"] < 0
             or not pid_alive(health["pid"])

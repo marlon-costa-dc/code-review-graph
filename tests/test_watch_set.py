@@ -81,7 +81,7 @@ def _watching(repo: Path) -> bool:
 
 
 def _has_function(data_dir: Path, name: str) -> bool:
-    with GraphStore(data_dir / "graph.db") as store:
+    with GraphStore(data_dir / "graph.db", read_only=True) as store:
         return any(node.name == name for node in store.get_all_nodes())
 
 
@@ -124,83 +124,28 @@ class TestWatchSet:
         with GraphStore(database, checkout=repo, read_only=True) as store:
             assert store.get_nodes_by_file(str(source))
 
-    @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="inotify directory events")
-    def test_idle_watch_does_not_scan_shallow_directories(self, tmp_path, monkeypatch):
+    def test_file_in_a_new_directory_is_indexed(self, tmp_path):
+        from code_review_graph.postprocessing import run_post_processing
+
         repo, data_dir = _repo(tmp_path, "repo")
-        (repo / ".code-review-graphignore").write_text("excluded/\n")
-        for index in range(incremental._WATCH_SPLIT_MIN_DIRS):
-            (repo / "excluded" / str(index)).mkdir(parents=True)
         manifest = tmp_path / "watch.json"
         _write_manifest(manifest, [(repo, data_dir)])
-        reconciliations = []
-        scans = []
-        sync = incremental._sync_watch_tree
-        scandir = incremental._child_directories
-
-        def observe_scan(path):
-            scans.append(path)
-            return scandir(path)
-
-        def observe_tick(*args, **kwargs):
-            sync(*args, **kwargs)
-            reconciliations.append(len(scans))
-
-        monkeypatch.setattr(incremental, "_child_directories", observe_scan)
-        monkeypatch.setattr(incremental, "_sync_watch_tree", observe_tick)
         stop = threading.Event()
-        watcher = threading.Thread(target=watch_set, args=(manifest,), kwargs={"stop_event": stop})
+        watcher = threading.Thread(target=watch_set, args=(manifest, run_post_processing, stop))
         watcher.start()
         try:
-            _until(lambda: len(reconciliations) >= 4, "four idle watcher ticks")
-            assert reconciliations[-1] == reconciliations[-4]
-
+            _until(
+                lambda: (read_watch_health(repo) or {}).get("phase") == "watching",
+                "watcher reports it is watching",
+            )
             new_dir = repo / "new"
             new_dir.mkdir()
             (new_dir / "module.py").write_text("def added(): return 1\n")
             _until(lambda: _has_function(data_dir, "added"), "index after new directory event")
-            assert repo in scans[reconciliations[0]:]
         finally:
             stop.set()
             watcher.join(timeout=10)
         assert not watcher.is_alive()
-
-    def test_shutdown_cancels_shared_watch_planning(self, tmp_path, monkeypatch):
-        monkeypatch.setenv("CRG_SHARED_DB", str(tmp_path / "shared.db"))
-        repo = tmp_path / "repo"
-        (repo / "child").mkdir(parents=True)
-        manifest = tmp_path / "watch.json"
-        _write_manifest(manifest, [(repo, tmp_path / "unused")])
-        stop = threading.Event()
-        scanned = []
-        child_directories = incremental._child_directories
-        plan_watch_paths = incremental._plan_watch_paths_with_status
-
-        def stop_on_first_scan(path):
-            scanned.append(path)
-            stop.set()
-            assert watcher_stop.wait(timeout=5)
-            return child_directories(path)
-
-        watcher_stop = threading.Event()
-
-        def capture_stop(*args, stop_event, **kwargs):
-            nonlocal watcher_stop
-            watcher_stop = stop_event
-            return watch(*args, stop_event=stop_event, **kwargs)
-
-        watch = watch_set_module.watch
-        monkeypatch.setattr(watch_set_module, "watch", capture_stop)
-
-        def plan_and_stop(*args, **kwargs):
-            with monkeypatch.context() as planning:
-                planning.setattr(incremental, "_child_directories", stop_on_first_scan)
-                return plan_watch_paths(*args, **kwargs)
-
-        monkeypatch.setattr(incremental, "_plan_watch_paths_with_status", plan_and_stop)
-        watch_set(manifest, stop_event=stop)
-
-        assert scanned == [repo.resolve()]
-        assert read_watch_health(repo) is None
 
     @pytest.mark.skipif(sys.platform == "win32", reason="POSIX SIGTERM unwinds the CLI")
     def test_shutdown_while_waiting_for_shared_writer(self, tmp_path, monkeypatch):
@@ -249,7 +194,6 @@ main()
             writer.release()
 
     def test_shutdown_cancels_cold_shared_build(self, tmp_path, monkeypatch):
-        from code_review_graph import incremental
         from code_review_graph.postprocessing import run_post_processing
 
         database = tmp_path / "shared.db"

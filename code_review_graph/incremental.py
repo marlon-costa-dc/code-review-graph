@@ -1035,7 +1035,7 @@ def _is_binary(path: Path) -> bool:
         with path.open("rb") as handle:
             chunk = handle.read(8192)
         return b"\x00" in chunk
-    except (OSError, PermissionError):
+    except OSError:
         return True
 
 
@@ -2112,7 +2112,7 @@ def follow_symlinks_enabled(explicit: bool | None = None) -> bool:
     the value in force when the work starts.
     """
     if explicit is not None:
-        return bool(explicit)
+        return explicit
     return os.environ.get(FOLLOW_SYMLINKS_ENV, "").strip().lower() in {
         "1", "true", "yes", "on",
     }
@@ -2241,7 +2241,7 @@ def _is_junction(entry: os.DirEntry) -> bool:
         return False
     is_junction = getattr(entry, "is_junction", None)
     if is_junction is not None:
-        return bool(is_junction())
+        return is_junction()
     return os.path.normcase(os.path.realpath(entry.path)) != os.path.normcase(
         os.path.abspath(entry.path)
     )
@@ -2818,7 +2818,7 @@ def assert_graph_serves_root(repo_root: Path, store: GraphStore) -> None:
     # Materialised, not consumed lazily: this runs on every command, so a
     # store that answers with something other than a list of paths must skip
     # the check rather than take the process down with it.
-    markers = [str(path) for path in store.get_file_marker_paths()]
+    markers = list(store.get_file_marker_paths())
     absolute = [path for path in markers if Path(path).is_absolute()]
     if not absolute:
         return
@@ -3153,15 +3153,15 @@ def full_build(
                 parsed = (nodes, edges, fhash)
             except (sqlite3.Error, GraphStoreError):
                 raise
-            except (OSError, PermissionError) as e:
+            except OSError as e:
                 errors.append({"file": rel_path, "error": str(e)})
                 if parser.detect_language(full_path) == "cpp":
-                    cpp_errors.add(str(rel_path))
+                    cpp_errors.add(rel_path)
             except Exception as e:
                 logger.warning("Error parsing %s: %s", rel_path, e)
                 errors.append({"file": rel_path, "error": str(e)})
                 if parser.detect_language(full_path) == "cpp":
-                    cpp_errors.add(str(rel_path))
+                    cpp_errors.add(rel_path)
             if parsed is not None:
                 # Deliberately outside the handlers above. A file this loop
                 # could not *parse* is reported and keeps no rows; a file it
@@ -3193,7 +3193,7 @@ def full_build(
                     logger.warning("Error parsing %s: %s", rel_path, error)
                     errors.append({"file": rel_path, "error": error})
                     if parser.detect_language(repo_root / rel_path) == "cpp":
-                        cpp_errors.add(str(rel_path))
+                        cpp_errors.add(rel_path)
                     continue
                 full_path = repo_root / rel_path
                 _relink_edges(edges, repo_root, followed_dirs)
@@ -3511,7 +3511,7 @@ def incremental_update(
                     current_hashes[normalize_file_path(rel_path)] = current_hash
                 if existing[0].file_hash == current_hash:
                     continue
-            except (OSError, PermissionError):
+            except OSError:
                 pass
         dependent_files.update(
             _relative_update_input(repo_root, path) for path in _iter_dependents(store, full_path)
@@ -3574,7 +3574,7 @@ def incremental_update(
         if fhash is None:
             try:
                 fhash = observe(rel_path).sha256
-            except (OSError, PermissionError):
+            except OSError:
                 fhash = None
         try:
             existing_nodes = store.get_nodes_by_file(str(abs_path))
@@ -3589,7 +3589,7 @@ def incremental_update(
                 if rel_path not in dependent_files:
                     continue
                 edges_only[rel_path] = fhash
-        except (OSError, PermissionError):
+        except OSError:
             pass
         to_parse.append(rel_path)
 
@@ -3661,7 +3661,7 @@ def incremental_update(
                 fhash = observation.sha256
             except (sqlite3.Error, GraphStoreError):
                 raise
-            except (OSError, PermissionError) as e:
+            except OSError as e:
                 errors.append({"file": rel_path, "error": str(e)})
                 continue
             except Exception as e:
@@ -3979,178 +3979,13 @@ def _raise_watch_postprocess_warnings(result: object) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Watch scheduling and supervision
+# Watch health
 # ---------------------------------------------------------------------------
 
-# A single recursive watch on the repository root makes the OS register one
-# watch per directory in the tree — including every temp directory a build tool
-# churns through inside ``target/`` or ``node_modules/``.  Planning the watches
-# ourselves keeps ignored trees off the OS watch list entirely.  See: #811.
-_WATCH_PLAN_DEPTH = env_int("CRG_WATCH_PLAN_DEPTH", 3)
-_MAX_WATCH_SCHEDULES = env_int("CRG_MAX_WATCH_SCHEDULES", 24)
-# Splitting a watch costs one watchdog emitter, so it has to buy more than it
-# costs: an ignored tree is only worth excluding once it holds this many
-# directories.  A lone ``__pycache__`` is not worth a thread; ``target/`` is.
-_WATCH_SPLIT_MIN_DIRS = env_int("CRG_WATCH_SPLIT_MIN_DIRS", 4)
 _WATCH_HEALTH_INTERVAL = env_float("CRG_WATCH_HEALTH_INTERVAL", 10.0)
 _WATCH_STOP_TIMEOUT = 10.0
 _WATCH_TICK_SECONDS = 1.0
 _WATCH_LOCK_POLL_SECONDS = 0.25
-# A failed recursive promotion is retried no more often than this. Each attempt
-# walks the parent subtree and, on Linux, can leave a partly built inotify
-# instance behind, so retrying every tick would consume the quota it waits for.
-_PROMOTION_RETRY_SECONDS = 30.0
-# Upper bound on the refused-watch record.  It is pruned of directories that no
-# longer exist on every reconciliation tick, so reaching this cap means a tree
-# that genuinely cannot be watched is larger than anyone will read; keeping the
-# most recent refusals is more useful than keeping the first ones.
-_MAX_UNWATCHED_TRACKED = env_int("CRG_MAX_UNWATCHED_TRACKED", 256)
-
-
-def _watch_child_dirs(
-    directory: Path,
-    cache: dict[Path, list[Path]] | None = None,
-) -> list[Path]:
-    """Return the real (non-symlink) subdirectories of *directory*."""
-    if cache is not None and directory in cache:
-        return cache[directory]
-    children = [directory / name for name, is_dir in _child_directories(directory) if is_dir]
-    if cache is not None:
-        cache[directory] = children
-    return children
-
-
-def _ignored_tree_weight(directory: Path, cap: int) -> int:
-    """Count the directories inside an ignored tree, stopping at *cap*.
-
-    Used to decide whether excluding the tree is worth a separate watch.  The
-    count stops as soon as the cap is reached, so probing ``node_modules`` is
-    barely more expensive than probing an empty ``__pycache__``.
-    """
-    if cap <= 0:
-        return 0
-    total = 1
-    queue = [directory]
-    while queue and total < cap:
-        _check_watch_cancelled()
-        current = queue.pop()
-        for name, is_dir in _child_directories(current):
-            if not is_dir:
-                continue
-            total += 1
-            if total >= cap:
-                return total
-            queue.append(current / name)
-    return total
-
-
-def _plan_watch_subtree(
-    directory: Path,
-    repo_root: Path,
-    ignore_patterns: list[str],
-    depth: int,
-    max_depth: int,
-    cache: dict[Path, list[Path]],
-    split_threshold: int = _WATCH_SPLIT_MIN_DIRS,
-) -> tuple[bool, list[tuple[Path, bool]]]:
-    """Plan the watches covering *directory*.
-
-    Returns ``(clean, plan)``.  ``clean`` means nothing below *directory*
-    within *max_depth* is worth excluding, in which case a single recursive
-    watch covers it.  Otherwise the directory is watched non-recursively and
-    each surviving child is planned in turn, so the ignored subtree is never
-    handed to the OS at all.
-    """
-    _check_watch_cancelled()
-    ignored_weight = 0
-    kept: list[Path] = []
-    for child in _watch_child_dirs(directory, cache):
-        if _should_ignore(child.relative_to(repo_root).as_posix(), ignore_patterns):
-            if ignored_weight < split_threshold:
-                ignored_weight += _ignored_tree_weight(child, split_threshold - ignored_weight)
-        else:
-            kept.append(child)
-    clean = ignored_weight < split_threshold
-    if depth >= max_depth:
-        if clean:
-            return True, [(directory, True)]
-        return False, [(directory, False)] + [(child, True) for child in kept]
-    child_plans: list[tuple[Path, bool]] = []
-    for child in kept:
-        child_clean, child_plan = _plan_watch_subtree(
-            child, repo_root, ignore_patterns, depth + 1, max_depth, cache, split_threshold
-        )
-        clean = clean and child_clean
-        child_plans.extend(child_plan)
-    if clean:
-        return True, [(directory, True)]
-    return False, [(directory, False)] + child_plans
-
-
-def _plan_watch_paths(
-    repo_root: Path,
-    ignore_patterns: list[str],
-    max_depth: int = _WATCH_PLAN_DEPTH,
-    max_schedules: int = _MAX_WATCH_SCHEDULES,
-    split_threshold: int = _WATCH_SPLIT_MIN_DIRS,
-) -> list[tuple[Path, bool]]:
-    """Return the ``(path, recursive)`` watches that cover the repo.
-
-    Deeper plans exclude more ignored trees but cost one watchdog emitter each,
-    so an over-budget plan is retried at a shallower depth before falling back
-    to the single recursive root watch.
-    """
-    plan, _ = _plan_watch_paths_with_status(
-        repo_root, ignore_patterns, max_depth, max_schedules, split_threshold
-    )
-    return plan
-
-
-def _plan_watch_paths_with_status(
-    repo_root: Path,
-    ignore_patterns: list[str],
-    max_depth: int = _WATCH_PLAN_DEPTH,
-    max_schedules: int = _MAX_WATCH_SCHEDULES,
-    split_threshold: int = _WATCH_SPLIT_MIN_DIRS,
-) -> tuple[list[tuple[Path, bool]], bool]:
-    """Return the watch plan and whether the budget fallback was required."""
-    cache: dict[Path, list[Path]] = {}
-    for depth in range(max(1, max_depth), 0, -1):
-        _, plan = _plan_watch_subtree(
-            repo_root, repo_root, ignore_patterns, 0, depth, cache, split_threshold
-        )
-        if len(plan) <= max(1, max_schedules):
-            return plan, False
-    logger.warning(
-        "%s needs more than %d watches to skip its ignored trees; "
-        "falling back to one recursive watch (raise CRG_MAX_WATCH_SCHEDULES to split it)",
-        repo_root,
-        max_schedules,
-    )
-    return [(repo_root, True)], True
-
-
-def _run_time_boxed(operation: Callable[[], Any], description: str, timeout: float = 10.0) -> None:
-    """Run *operation* on a throwaway thread so a wedged watcher cannot hang exit.
-
-    Watchdog's teardown joins its emitter threads, and the whole point of this
-    module's health check is that one of those threads may be stuck.  Every
-    watchdog thread is a daemon thread, so abandoning the join is safe.
-    """
-
-    def _call() -> None:
-        try:
-            operation()
-        except Exception as exc:  # noqa: BLE001 - teardown must not mask the real error
-            logger.debug("%s failed: %s", description, exc)
-
-    thread = threading.Thread(target=_call, name="crg-watch-teardown", daemon=True)
-    thread.start()
-    thread.join(timeout)
-    if thread.is_alive():
-        logger.warning(
-            "%s did not finish in %.0fs; leaving it to process exit", description, timeout
-        )
 
 
 def _watch_health_path(repo_root: Path) -> Path | None:
@@ -4159,643 +3994,22 @@ def _watch_health_path(repo_root: Path) -> Path | None:
         from .daemon import watch_health_path
 
         return watch_health_path(repo_root)
-    except Exception as exc:  # noqa: BLE001 - health reporting is best-effort
+    except (ImportError, OSError) as exc:
         logger.debug("Watcher health reporting disabled: %s", exc)
         return None
 
 
-def _watch_identity(path: str | Path) -> tuple[int, int, float] | None:
-    """Identify a directory by inode, not by name.
-
-    ``rm -rf src && mkdir src`` leaves the path spelled exactly as before while
-    the watch on it is dead, so a name is not an identity.  ``st_birthtime``
-    joins the tuple where the platform has it (macOS, Windows), which catches
-    the recreated directory that happens to reuse an inode.
-    """
-    try:
-        status = os.stat(path)
-    except OSError:
-        return None
-    return (status.st_dev, status.st_ino, float(getattr(status, "st_birthtime", 0.0)))
-
-
-class _WatchEntry(NamedTuple):
-    """One scheduled watch: the watchdog handle and the directory it covers."""
-
-    handle: Any
-    identity: tuple[int, int, float] | None
-
-
 class _WatchSupervisor:
-    """Owns the observer's watches and reports whether they still work.
+    """Publishes a watcher's health, so a stalled one stops looking healthy."""
 
-    Three jobs, all deliberately cheap:
-
-    * schedule only the directories that survive the ignore patterns, so the OS
-      never registers a watch inside an ignored tree;
-    * adopt directories created later underneath a non-recursive watch, and
-      notice when a watched directory has been replaced by a new one wearing
-      the same name;
-    * notice a dead watchdog thread and publish watcher health, so a stalled
-      watcher stops looking healthy to ``crg-daemon status``.
-    """
-
-    def __init__(
-        self,
-        observer: Any,
-        repo_root: Path,
-        ignore_patterns: list[str],
-        health_path: Path | None = None,
-        max_schedules: int = _MAX_WATCH_SCHEDULES,
-    ) -> None:
-        self._observer = observer
-        # One boundary resolves the path.  ``--repo .`` stays relative all the
-        # way down from the CLI, and a relative root would make every
-        # ``relative_to`` on an absolute event path raise.
+    def __init__(self, repo_root: Path, health_path: Path | None = None) -> None:
+        # ``--repo .`` stays relative from the CLI; the health file names it.
         self._repo_root = Path(os.path.abspath(repo_root))
-        self._ignore_patterns = ignore_patterns
         self._health_path = health_path
-        self._max_schedules = max(1, max_schedules)
-        self._handler: Any = None
-        self._watches: dict[str, _WatchEntry] = {}
-        # Followed symlinked folders outside the repository (#269). Kept apart
-        # from the repository plan, which would otherwise release them.
-        self._extra: dict[str, _WatchEntry] = {}
-        self._shallow: set[str] = set()
-        self._live_threads: dict[int, threading.Thread] = {}
-        self._repaired_roots: set[str] = set()
-        self._replan_requested = False
-        self._replan_retry_at = 0.0
-        self._ignored_boundaries: dict[str, bool] = {}
-        self._degraded = False
-        self._promotion_failed = False
-        # Directories the OS refused to watch (inotify ENOSPC, the watch
-        # budget in #811).  Losing coverage quietly is the worst thing a
-        # watcher can do, so this record feeds `degraded` and, when it swallows
-        # everything, ends the process.  A dict, not a set, because it is
-        # bounded by age as well as by existence: refusals are only ever
-        # dropped on a successful reschedule or an explicit release, and a
-        # directory that was refused and then deleted — a build tree recreated
-        # on every run — would otherwise be remembered, and published to the
-        # health file, for as long as the daemon lives.  Path -> wall-clock
-        # time of the most recent refusal, newest last.
-        self._unwatched: dict[str, float] = {}
-        self._refused_to_index: list[str] = []
-        self._promotion_retry_at: dict[str, float] = {}
         self._last_health_write = 0.0
-        self._last_health_state: tuple[bool, bool, tuple[str, ...]] | None = None
+        self._last_health_state: tuple[bool, tuple[str, ...]] | None = None
         self._started_at = time.time()
         self._token = f"{os.getpid()}.{uuid.uuid4().hex[:8]}"
-
-    # -- scheduling -----------------------------------------------------
-
-    @property
-    def watched_paths(self) -> list[str]:
-        return sorted(self._watches)
-
-    @property
-    def degraded(self) -> bool:
-        """True for coarser coverage, a failed promotion, or a refused watch."""
-        return self._degraded or self._promotion_failed or bool(self._unwatched)
-
-    @property
-    def unwatched_paths(self) -> list[str]:
-        """Directories the OS refused to watch, so they are not covered."""
-        return sorted(self._unwatched)
-
-    def attach(self, observer: Any) -> None:
-        """Bind the observer that the watches are scheduled on."""
-        self._observer = observer
-
-    def schedule_initial(self, handler: Any) -> None:
-        """Schedule the planned watches for *handler*."""
-        self._handler = handler
-        plan, fallback = _plan_watch_paths_with_status(
-            self._repo_root,
-            self._ignore_patterns,
-            max_schedules=self._max_schedules,
-        )
-        self._degraded = fallback
-        for path, recursive in plan:
-            _check_watch_cancelled()
-            self._schedule(path, recursive=recursive)
-        self._remember_ignored_boundaries()
-        logger.info(
-            "Watching %d path(s) under %s; ignored trees are never registered",
-            len(self._watches),
-            self._repo_root,
-        )
-
-    def _schedule(self, path: Path, *, recursive: bool) -> None:
-        key = str(path)
-        if key in self._watches:
-            return
-        try:
-            handle = self._observer.schedule(self._handler, key, recursive=recursive)
-        except OSError as exc:
-            # Recording the loss is the whole point.  Swallowing the OSError
-            # here (inotify's ENOSPC when the OS watch budget is exhausted)
-            # left the supervisor watching nothing while `report_health`
-            # published observer_alive=true, degraded=false and `crg-daemon
-            # status` printed "ok" — blind, and claiming otherwise.
-            # `_promote_to_recursive` already marked itself degraded on the
-            # same failure; this path did not.
-            self._note_unwatched(key)
-            logger.warning(
-                "Could not watch %s: %s — coverage of that directory is lost", key, exc
-            )
-            return
-        self._unwatched.pop(key, None)
-        self._watches[key] = _WatchEntry(handle, _watch_identity(key))
-        if recursive:
-            self._shallow.discard(key)
-        else:
-            self._shallow.add(key)
-
-    def sync_extra_roots(self, roots: set[str]) -> None:
-        """Keep one recursive watch on each followed folder outside the repo.
-
-        Events inside such a folder arrive under its real path; the handler
-        turns them into an update of the files stored under the link.
-        """
-        if self._handler is None:  # pragma: no cover - never scheduled
-            return
-        for key in sorted(self._extra):
-            entry = self._extra[key]
-            if key in roots and entry.identity == _watch_identity(key):
-                continue
-            del self._extra[key]
-            _run_time_boxed(
-                partial(self._observer.unschedule, entry.handle),
-                f"unschedule {key}",
-                timeout=_WATCH_STOP_TIMEOUT,
-            )
-        for key in sorted(roots - set(self._extra)):
-            try:
-                handle = self._observer.schedule(self._handler, key, recursive=True)
-            except OSError as exc:
-                logger.warning(
-                    "Could not watch followed folder %s: %s — changes in it are "
-                    "picked up by the next update",
-                    key, exc,
-                )
-                continue
-            self._extra[key] = _WatchEntry(handle, _watch_identity(key))
-
-    def request_replan(self) -> None:
-        """Reconsider the plan after a directory change seen by watchdog."""
-        self._replan_requested = True
-
-    def _remember_ignored_boundaries(self) -> None:
-        boundaries: dict[str, bool] = {}
-        for parent in self._shallow:
-            for child in _watch_child_dirs(Path(parent)):
-                relative = Path(child).relative_to(self._repo_root).as_posix()
-                if _should_ignore(relative, self._ignore_patterns):
-                    boundaries[str(child)] = (
-                        _ignored_tree_weight(child, _WATCH_SPLIT_MIN_DIRS)
-                        >= _WATCH_SPLIT_MIN_DIRS
-                    )
-        self._ignored_boundaries = boundaries
-
-    def _replan_if_requested(self) -> None:
-        if not self._replan_requested:
-            return
-        if time.monotonic() < self._replan_retry_at:
-            # Still cooling down after a refusal: the old plan stays in place
-            # and health keeps reporting it.
-            self._promotion_failed = True
-            return
-        self._replan_requested = False
-        plan, fallback = _plan_watch_paths_with_status(
-            self._repo_root,
-            self._ignore_patterns,
-            max_schedules=self._max_schedules,
-        )
-        if fallback and self._watches:
-            # Nothing fits the budget. What is installed already covers the
-            # repository, and a root watch would hand every ignored tree back.
-            self._remember_ignored_boundaries()
-            return
-        desired = {str(path): recursive for path, recursive in plan}
-        current = {path: path not in self._shallow for path in self._watches}
-        provisional: list[tuple[str, Any, bool]] = []
-        try:
-            # Keep the current plan installed until every new or replacement
-            # registration succeeds.  A failed registration must not turn a
-            # working parent watch into a coverage gap for its descendants.
-            for planned_path, recursive in plan:
-                key = str(planned_path)
-                if key in current and desired[key] == current[key]:
-                    continue
-                if key in current and desired[key] != current[key]:
-                    continue
-                handle = self._observer.schedule(self._handler, key, recursive=recursive)
-                provisional.append((key, handle, recursive))
-            for planned_path, recursive in plan:
-                key = str(planned_path)
-                if key not in current or desired[key] == current[key]:
-                    continue
-                handle = self._observer.schedule(self._handler, key, recursive=recursive)
-                provisional.append((key, handle, recursive))
-        except OSError as exc:
-            logger.warning(
-                "Could not apply watch replan; keeping existing watches and retrying "
-                "in %.0fs: %s",
-                _PROMOTION_RETRY_SECONDS,
-                exc,
-            )
-            for key, handle, _ in provisional:
-                _run_time_boxed(
-                    partial(self._observer.unschedule, handle),
-                    f"rollback watch registration {key}",
-                    timeout=_WATCH_STOP_TIMEOUT,
-                )
-            # Nothing else asks again on a quiet repository.
-            self._replan_requested = True
-            self._replan_retry_at = time.monotonic() + _PROMOTION_RETRY_SECONDS
-            self._promotion_failed = True
-            return
-
-        for current_path in current:
-            if current_path not in desired or desired[current_path] != current[current_path]:
-                self._release_directory(current_path)
-        for key, handle, recursive in provisional:
-            self._watches[key] = _WatchEntry(handle, _watch_identity(key))
-            if recursive:
-                self._shallow.discard(key)
-            else:
-                self._shallow.add(key)
-        # The plan in place is now exactly the one asked for, and every watch in
-        # it was accepted, so nothing from an earlier plan is still outstanding.
-        self._replan_retry_at = 0.0
-        self._degraded = fallback
-        self._unwatched.clear()
-        self._promotion_retry_at.clear()
-        self._remember_ignored_boundaries()
-
-    def rewatch_all(self) -> bool:
-        """Re-attempt the whole watch plan after a total loss of coverage.
-
-        An exhausted OS watch budget is often transient — the build tool that
-        consumed it finishes, or the user raises the limit — so a watcher that
-        ended up watching nothing tries once more before giving up.  Returns
-        True when at least one watch is live afterwards.
-        """
-        if self._handler is None:  # pragma: no cover - never scheduled
-            return False
-        self._promotion_retry_at.clear()
-        plan = _plan_watch_paths(
-            self._repo_root,
-            self._ignore_patterns,
-            max_schedules=self._max_schedules,
-        )
-        for path, recursive in plan:
-            self._schedule(path, recursive=recursive)
-        self._prune_unwatched()
-        if self._watches:
-            logger.warning(
-                "Re-established %d watch(es) on %s after a total loss of coverage",
-                len(self._watches),
-                self._repo_root,
-            )
-        return bool(self._watches)
-
-    def sync_watches(
-        self, *, ignore_patterns: list[str] | None = None, event_driven: bool = False,
-    ) -> tuple[list[str], list[str]]:
-        """Reconcile the watches under every non-recursive watch.
-
-        Returns ``(adopted, vanished)`` as absolute paths, so the caller can
-        index a directory that appeared and reconcile one that disappeared.
-
-        On Linux, directory events request reconciliation. macOS drops every directory
-        event for a child of a non-recursive watch (``FSEventsEmitter.
-        _is_recursive_event``), so a brand-new top-level directory — or one
-        recreated by ``rm -rf src && mkdir src`` — would never be noticed and
-        would stay unindexed forever.  One ``scandir`` per non-recursive watch
-        per tick (typically one or two) is nothing next to the thousands of
-        kernel watches this planning saves, and it cannot go blind.
-        """
-        if (
-            event_driven
-            and not self._replan_requested
-            and not self._unwatched
-            and ignore_patterns is self._ignore_patterns
-        ):
-            return [], []
-        # Batch processing publishes a fresh list; scheduling remains on this
-        # thread so adoption cannot race against liveness or watch promotion.
-        previous_patterns = self._ignore_patterns
-        if ignore_patterns is not None:
-            self._ignore_patterns = ignore_patterns
-        adopted: list[str] = []
-        vanished: list[str] = []
-        self._promotion_failed = False
-        for parent in sorted(self._shallow):
-            present = {
-                name for name, is_dir in _child_directories(Path(parent)) if is_dir
-            }
-            for name in sorted(present):
-                candidate_path = Path(parent) / name
-                relative = candidate_path.relative_to(self._repo_root).as_posix()
-                if _should_ignore(relative, self._ignore_patterns):
-                    above_threshold = (
-                        _ignored_tree_weight(candidate_path, _WATCH_SPLIT_MIN_DIRS)
-                        >= _WATCH_SPLIT_MIN_DIRS
-                    )
-                    key = str(candidate_path)
-                    if self._ignored_boundaries.get(key, False) != above_threshold:
-                        self.request_replan()
-                    self._ignored_boundaries[key] = above_threshold
-            for child in sorted(self._children_of(parent)):
-                if os.path.basename(child) not in present:
-                    self._release_directory(child)
-                    vanished.append(child)
-                elif self._watches[child].identity != _watch_identity(child):
-                    # Same name, different directory: the watch on it died with
-                    # the old inode.  Release it now so the loop below adopts
-                    # the replacement, instead of mistaking it for a corpse.
-                    logger.info("Directory %s was replaced; re-watching it", child)
-                    self._release_directory(child)
-                    vanished.append(child)
-            for name in sorted(present):
-                if parent not in self._shallow:
-                    # A promotion replaced this parent with one recursive
-                    # watch, which already covers everything below it.
-                    break
-                candidate = os.path.join(parent, name)
-                if candidate in self._watches:
-                    continue
-                newly_included = (
-                    previous_patterns is not self._ignore_patterns
-                    and _should_ignore(
-                        Path(candidate).relative_to(self._repo_root).as_posix(),
-                        previous_patterns,
-                    )
-                )
-                refused_before = candidate in self._unwatched
-                if self._adopt_directory(candidate, required=newly_included):
-                    adopted.append(candidate)
-                elif candidate in self._unwatched and not refused_before:
-                    self._refused_to_index.append(candidate)
-        self._prune_unwatched()
-        self._replan_if_requested()
-        return adopted, vanished
-
-    def take_refused_to_index(self) -> list[str]:
-        """Directories newly refused a watch, whose files still need indexing.
-
-        Each is returned once. The watch is retried every tick, and re-reading
-        the tree on every retry would pass for live events in watcher health.
-        """
-        paths, self._refused_to_index = self._refused_to_index, []
-        return paths
-
-    def _note_unwatched(self, key: str) -> None:
-        """Record a directory the OS refused, newest last, and bound the record."""
-        self._unwatched.pop(key, None)
-        self._unwatched[key] = time.time()
-        while len(self._unwatched) > _MAX_UNWATCHED_TRACKED:
-            self._unwatched.pop(next(iter(self._unwatched)))
-
-    def _prune_unwatched(self) -> None:
-        """Forget refusals for directories that are no longer there.
-
-        A refused directory never enters ``_watches``, so neither a successful
-        reschedule nor ``_release_directory`` ever reaches it once it is
-        deleted.  Without this the record only grows: ``degraded`` stays true
-        for the daemon's whole lifetime over directories that do not exist,
-        and ``crg-daemon status`` keeps reporting a gap nobody can close.
-        """
-        for path in [p for p in self._unwatched if not os.path.isdir(p)]:
-            self._unwatched.pop(path, None)
-
-    def _children_of(self, parent: str) -> list[str]:
-        """Watched paths directly underneath *parent*."""
-        return [path for path in self._watches if os.path.dirname(path) == parent]
-
-    def _descendants_of(self, parent: str) -> list[str]:
-        """Watched paths anywhere underneath *parent*, at any depth."""
-        prefix = parent.rstrip(os.sep) + os.sep
-        return [path for path in self._watches if path.startswith(prefix)]
-
-    def _adopt_directory(self, candidate: str, *, required: bool = False) -> bool:
-        """Watch a directory that appeared under a non-recursive watch.
-
-        Planned the same way startup plans the repository: a module arriving
-        from a branch switch must not hand its ``node_modules`` and ``target``
-        straight back to the OS, which is the exposure #811 is about.
-        """
-        try:
-            relative = Path(candidate).relative_to(self._repo_root).as_posix()
-        except ValueError:
-            return False
-        if _should_ignore(relative, self._ignore_patterns):
-            logger.debug("Not watching ignored directory %s", relative)
-            return False
-        plan = self._affordable_plan(Path(candidate))
-        if plan is None:
-            # Promoting the parent — often the repository root — hands every
-            # ignored tree under it back to the OS, which is the condition
-            # #811 is about.  It is the last resort, never the first.
-            promoted = self._promote_to_recursive(os.path.dirname(candidate))
-            if required and not promoted:
-                raise RuntimeError(f"Cannot watch newly included directory: {candidate}")
-            return promoted
-        for path, recursive in plan:
-            self._schedule(path, recursive=recursive)
-            if required and str(path) not in self._watches:
-                raise RuntimeError(f"Cannot watch newly included directory: {path}")
-        if candidate not in self._watches:
-            # Refused, and recorded in _unwatched. The next tick tries again,
-            # so this is not an adoption yet.
-            return False
-        logger.info("Watching new directory %s (%d watch(es))", relative, len(plan))
-        return True
-
-    def _affordable_plan(self, directory: Path) -> list[tuple[Path, bool]] | None:
-        """The most selective plan for *directory* that fits the budget.
-
-        Mirrors :func:`_plan_watch_paths`: try the deepest split first, then
-        shallower ones, then a single recursive watch on the directory itself.
-        Only when even one slot is unavailable does the caller fall back to
-        promoting the parent.
-        """
-        cache: dict[Path, list[Path]] = {}
-        available = self._max_schedules - len(self._watches)
-        if available <= 0:
-            return None
-        for depth in range(max(1, _WATCH_PLAN_DEPTH), 0, -1):
-            _, plan = _plan_watch_subtree(
-                directory, self._repo_root, self._ignore_patterns, 0, depth, cache
-            )
-            if len(plan) <= available:
-                return plan
-        # One recursive watch still filters every other directory in the repo.
-        return [(directory, True)]
-
-    def _promote_to_recursive(self, parent: str) -> bool:
-        """Replace the filtered plan only after its recursive watch is live."""
-        retry_at = self._promotion_retry_at.get(parent)
-        if retry_at is not None and time.monotonic() < retry_at:
-            # Still inside the cool-down from the last failure: coverage stays
-            # as it is and health keeps reporting the gap.
-            self._promotion_failed = True
-            return False
-        # Watchdog distinguishes handles by both path and recursive flag. Bypass
-        # _schedule's path-only dedup so both parent watches can coexist briefly.
-        try:
-            handle = self._observer.schedule(self._handler, parent, recursive=True)
-        except OSError as exc:
-            self._promotion_failed = True
-            self._promotion_retry_at[parent] = time.monotonic() + _PROMOTION_RETRY_SECONDS
-            logger.warning(
-                "Could not promote watch on %s; keeping existing watches and retrying "
-                "in %.0fs: %s",
-                parent,
-                _PROMOTION_RETRY_SECONDS,
-                exc,
-            )
-            return False
-        self._promotion_retry_at.pop(parent, None)
-        for path in [parent, *self._descendants_of(parent)]:
-            self._release_directory(path)
-        self._watches[parent] = _WatchEntry(handle, _watch_identity(parent))
-        self._degraded = True
-        logger.warning(
-            "Watch budget of %d reached; watching %s recursively instead — ignored "
-            "trees under it are watched again. Raise CRG_MAX_WATCH_SCHEDULES to "
-            "keep filtering.",
-            self._max_schedules,
-            parent,
-        )
-        return True
-
-    def _release_directory(self, path: str) -> None:
-        entry = self._watches.pop(path, None)
-        self._shallow.discard(path)
-        self._repaired_roots.discard(path)
-        # A directory we deliberately let go is not a coverage gap.
-        self._unwatched.pop(path, None)
-        if entry is None:
-            return
-        # unschedule() joins the emitter thread with no timeout, and a wedged
-        # emitter is the very thing this class exists to survive.
-        _run_time_boxed(
-            lambda: self._observer.unschedule(entry.handle),
-            f"unschedule {path}",
-            timeout=_WATCH_STOP_TIMEOUT,
-        )
-
-    # -- liveness -------------------------------------------------------
-
-    def _watchdog_threads(self) -> list[tuple[threading.Thread, str | None]]:
-        """Every thread the observer depends on, with the root it watches.
-
-        The dispatcher, each emitter, and any reader thread an emitter owns
-        (inotify keeps its buffer thread there) can die on their own; the
-        process survives all three, which is what makes the failure silent.
-        """
-        threads: list[tuple[threading.Thread, str | None]] = []
-        observer = self._observer
-        if isinstance(observer, threading.Thread):
-            threads.append((observer, None))
-        try:
-            emitters = list(getattr(observer, "emitters", ()) or ())
-        except TypeError:  # a stub or mock observer — nothing to inspect
-            return threads
-        for emitter in emitters:
-            root = getattr(getattr(emitter, "watch", None), "path", None)
-            root = root if isinstance(root, str) else None
-            if isinstance(emitter, threading.Thread):
-                threads.append((emitter, root))
-            try:
-                members = list(vars(emitter).values())
-            except TypeError:
-                continue
-            threads.extend(
-                (member, root)
-                for member in members
-                if isinstance(member, threading.Thread) and member is not emitter
-            )
-        return threads
-
-    def check_liveness(self) -> tuple[list[str], list[str]]:
-        """Return ``(dead_thread_names, repaired_roots)``.
-
-        A thread that stopped is only a death if the watch it belonged to is
-        still the live watch for a directory that is still the same directory.
-        Three things are deliberately not deaths:
-
-        * a thread not yet started — an emitter caught between construction
-          and start is not a corpse;
-        * a thread whose watch we have already released, or whose root is gone.
-          Both backends stop an emitter when its own root disappears, so a
-          plain ``rm -rf lib/`` would otherwise exit the watcher, and the
-          daemon would restart it every 30s forever;
-        * a thread whose root has been replaced since we scheduled it.
-          ``rm -rf src && mkdir src`` inside one tick leaves the name in place
-          but kills the watch, and calling that a death both exits the process
-          and loses the recreated directory's contents.
-
-        The remaining case — the watch is current, the directory is the same
-        one, and its thread died anyway — is repaired once per root by
-        rescheduling it, so an inode the filesystem handed straight back does
-        not cost a restart.  A second death of the same root is reported, and
-        the caller exits: that is #811's crash, and it must stay loud.
-        """
-        dead: list[str] = []
-        repaired: list[str] = []
-        still_present: dict[int, threading.Thread] = {}
-        for thread, root in self._watchdog_threads():
-            key = id(thread)
-            if thread.is_alive():
-                still_present[key] = thread
-                continue
-            # Thread.ident survives termination, so a thread that started
-            # and died before our first tick still counts as a death (#891).
-            if key not in self._live_threads and thread.ident is None:
-                continue
-            if root is None:
-                dead.append(thread.name)
-                continue
-            entry = self._watches.get(root)
-            if entry is None:
-                logger.debug("Watch on %s was already released; not a death", root)
-                continue
-            if entry.identity != _watch_identity(root):
-                logger.info(
-                    "Watch root %s is gone or replaced; not a death — sync_watches "
-                    "releases the stale watch and adopts the replacement",
-                    root,
-                )
-                continue
-            if root in self._repaired_roots:
-                dead.append(thread.name)
-                continue
-            logger.warning(
-                "Watch on %s stopped while the directory is still there; "
-                "rescheduling it once before giving up",
-                root,
-            )
-            recursive = root not in self._shallow
-            self._release_directory(root)  # also clears the repair mark
-            self._schedule(Path(root), recursive=recursive)
-            if root not in self._watches:
-                # Rescheduling failed — ENOSPC from inotify is the very trigger
-                # behind #811 — so the directory is now unwatched.  That is a
-                # loss of coverage, and the one thing it must not do is pass
-                # quietly as a repair.
-                logger.error("Could not reschedule the watch on %s", root)
-                dead.append(thread.name)
-                continue
-            self._repaired_roots.add(root)
-            repaired.append(root)
-        self._live_threads = still_present
-        return dead, repaired
-
-    # -- health reporting ------------------------------------------------
 
     def report_health(
         self,
@@ -4803,6 +4017,7 @@ class _WatchSupervisor:
         observer_alive: bool,
         last_event_at: float | None = None,
         events_seen: int = 0,
+        watched_paths: int = 0,
         dead_threads: tuple[str, ...] = (),
         phase: str = "watching",
         force: bool = False,
@@ -4811,7 +4026,7 @@ class _WatchSupervisor:
         if self._health_path is None:
             return
         now = time.time()
-        state = (observer_alive, self.degraded, tuple(dead_threads))
+        state = (observer_alive, tuple(dead_threads))
         if (
             not force
             and state == self._last_health_state
@@ -4826,10 +4041,8 @@ class _WatchSupervisor:
             "observer_alive": observer_alive,
             "last_event_at": last_event_at,
             "events_seen": events_seen,
-            "watched_paths": len(self._watches),
+            "watched_paths": watched_paths,
             "dead_threads": list(dead_threads),
-            "degraded": self.degraded,
-            "failed_paths": self.unwatched_paths,
             "phase": phase,
         }
         try:
@@ -4895,7 +4108,6 @@ def _create_watch_handler(
     repo_root: Path,
     store: GraphStore,
     on_files_updated: Optional[Callable],
-    on_directory_changed: Optional[Callable[[], None]] = None,
     follow_symlinks: bool | None = None,
 ):
     """Create the debounced watchdog handler for one repository."""
@@ -5330,14 +4542,6 @@ def _create_watch_handler(
                 # watch on the whole repository sees that, and acting on it
                 # would take the lock again, once a debounce, for ever.
                 return
-            if (
-                event.is_directory
-                and on_directory_changed is not None
-                and _inside_lexical_root(event.src_path)
-            ):
-                # A followed folder outside the repository is not part of
-                # the repository's watch plan.
-                on_directory_changed()
             debouncer.handle_event(event)
 
         def start(self) -> None:
@@ -5386,29 +4590,10 @@ def _create_watch_handler(
     return GraphUpdateHandler()
 
 
-def _sync_watch_tree(
-    supervisor: _WatchSupervisor, handler: Any, *, event_driven: bool = False,
-) -> None:
-    """Reconcile watches, then bring the graph in line with what changed.
-
-    A directory adopted this tick may already hold files, and one that
-    vanished may still have nodes in the graph — on macOS neither produces a
-    single event, so the sync has to do the bookkeeping itself.  The work goes
-    through the debouncer, exactly as a real event would, so indexing a large
-    new directory never blocks the loop that publishes the heartbeat.
-    """
-    from watchdog.events import DirCreatedEvent, DirDeletedEvent
-
-    adopted, vanished = supervisor.sync_watches(
-        ignore_patterns=handler.ignore_patterns, event_driven=event_driven,
-    )
-    outside_roots = getattr(handler, "outside_roots", None)
-    if isinstance(outside_roots, (set, frozenset)):
-        supervisor.sync_extra_roots(set(outside_roots))
-    for path in [*adopted, *supervisor.take_refused_to_index()]:
-        handler.dispatch(DirCreatedEvent(path))
-    for path in vanished:
-        handler.dispatch(DirDeletedEvent(path))
+def _watch_roots(repo_root: Path, handler: Any) -> list[str]:
+    """The repository plus followed symlinked folders outside it (#269)."""
+    outside = getattr(handler, "outside_roots", None) or ()
+    return [str(repo_root), *sorted(outside)]
 
 
 def _wait_for_watch_write_lock(
@@ -5456,30 +4641,6 @@ def _install_sigterm_interrupt() -> Callable[[], None]:
             pass
 
     return _restore
-
-
-def native_observer() -> Any:
-    """Return watchdog's kernel-notification observer; never its polling one.
-
-    watchdog silently substitutes ``PollingObserver`` when the platform's
-    native backend cannot load (an unsupported libc for inotify, missing
-    fsevents/kqueue or ReadDirectoryChangesW).  Polling is not supported.
-
-    Raises:
-        RuntimeError: if watchdog only offers its polling observer.
-    """
-    from watchdog.observers import Observer
-    from watchdog.observers.polling import PollingObserver
-
-    observer = Observer()
-    if isinstance(observer, PollingObserver):
-        raise RuntimeError(
-            "watchdog has no kernel notification backend on this host and "
-            "polling is not supported: install a watchdog build whose native "
-            "observer loads here (Linux inotify, macOS FSEvents/kqueue, Windows "
-            "ReadDirectoryChangesW) and run on a filesystem that emits native events"
-        )
-    return observer
 
 
 def watch(
@@ -5551,7 +4712,7 @@ def _watch(
         RuntimeError: if a watch update fails, if the filesystem observer
             stops running, or if the host has no kernel notification backend.
     """
-    from watchdog.events import DirCreatedEvent, DirDeletedEvent
+    from . import watch_registry
 
     # Refuse a graph built for another root before anything can queue a write
     # to it.  Startup reconciliation checks this too, but only once the
@@ -5559,24 +4720,17 @@ def _watch(
     # processing lock, and batches skip the check (reconcile_stale=False), so
     # it would write to the refused graph as soon as startup let go.
     _assert_graph_matches_root(repo_root, store)
-    supervisor = _WatchSupervisor(
-        None,
-        repo_root,
-        _load_ignore_patterns(repo_root),
-        health_path=_watch_health_path(repo_root),
-    )
+    supervisor = _WatchSupervisor(repo_root, health_path=_watch_health_path(repo_root))
     # The first build of a large repository takes minutes.  Without a
     # heartbeat up front, ``crg-daemon status`` calls that healthy watcher
     # stalled for the whole build.
     supervisor.report_health(observer_alive=True, phase="initial-build", force=True)
 
-    observer = native_observer()
-    supervisor.attach(observer)
     handler = _create_watch_handler(
-        repo_root, store, on_files_updated, supervisor.request_replan,
-        follow_symlinks=follow_symlinks,
+        repo_root, store, on_files_updated, follow_symlinks=follow_symlinks,
     )
-    observer_started = handler_started = False
+    owner = str(repo_root)
+    registered = handler_started = False
     try:
         if startup_lock is not None:
             while not startup_lock.acquire(timeout=_WATCH_TICK_SECONDS):
@@ -5586,18 +4740,15 @@ def _watch(
         try:
             # Bound directory planning and native registration as well as
             # parsing. Do not start an observer while another checkout builds.
-            supervisor.schedule_initial(handler)
-            outside_roots = getattr(handler, "outside_roots", None)
-            if isinstance(outside_roots, (set, frozenset)) and outside_roots:
-                supervisor.sync_extra_roots(set(outside_roots))
             _check_watch_cancelled()
             handler.start()
             handler_started = True
             # Buffer notifications before reading the tree. Startup holds
             # the batch lock until reconciliation has accounted for them.
             with handler.serialized():
-                observer.start()
-                observer_started = True
+                roots = _watch_roots(repo_root, handler)
+                watch_registry.register(owner, handler.dispatch, roots)
+                registered = True
                 write_lock = WriteLock(store.db_path)
                 if _wait_for_watch_write_lock(
                     write_lock, stop_event,
@@ -5637,13 +4788,12 @@ def _watch(
         # debouncer joins it, and no writer outlives this call.
         if isinstance(failure, KeyboardInterrupt):
             supervisor.clear_health()
+        if registered:
+            watch_registry.unregister(owner)
         if handler_started:
-            _run_time_boxed(observer.stop, "observer stop")
-            if observer_started:
-                observer.join(timeout=_WATCH_STOP_TIMEOUT)
             handler.stop()
         raise
-    supervisor.report_health(observer_alive=True, force=True)
+    supervisor.report_health(observer_alive=True, watched_paths=len(roots), force=True)
 
     logger.info("Watching %s for changes... (Ctrl+C to stop)", repo_root)
     restore_sigterm = _install_sigterm_interrupt()
@@ -5658,65 +4808,31 @@ def _watch(
             else:
                 _time.sleep(_WATCH_TICK_SECONDS)
             handler.raise_if_failed()
-            _sync_watch_tree(supervisor, handler, event_driven=sys.platform.startswith("linux"))
-            if not supervisor.watched_paths:
-                # Nothing is being watched at all: every schedule was refused,
-                # or every watched directory went away. Either way the process
-                # would otherwise sit here forever reporting perfect health
-                # while the graph silently froze. Try to recover once, then
-                # exit loudly so the daemon restarts it.
-                if not supervisor.rewatch_all():
-                    supervisor.report_health(
-                        observer_alive=False,
-                        last_event_at=handler.last_event_at,
-                        events_seen=handler.events_seen,
-                        dead_threads=("no filesystem watches",),
-                        force=True,
-                    )
-                    logger.error(
-                        "No filesystem watches could be established on %s (the OS "
-                        "watch limit is the usual cause); this watcher is exiting "
-                        "rather than reporting health while watching nothing. "
-                        "Raise the limit (Linux: fs.inotify.max_user_watches) or "
-                        "CRG_MAX_WATCH_SCHEDULES, then restart it.",
-                        repo_root,
-                    )
-                    raise RuntimeError(
-                        f"watch observer has no watches on {repo_root}: the OS "
-                        "refused every watch (watch limit exhausted)"
-                    )
-            dead, repaired = supervisor.check_liveness()
-            for path in repaired:
-                # A rescheduled watch missed whatever happened while it was
-                # down, so re-read the directory rather than trust the gap.
-                # Both halves are needed: the deletion contributes the stored
-                # descendants, without which a file removed during the outage
-                # keeps its rows, and the creation contributes what is on disk
-                # now.  Watch batches run with reconcile_stale=False, so
-                # nothing else would ever catch the stale side.
-                handler.dispatch(DirDeletedEvent(path))
-                handler.dispatch(DirCreatedEvent(path))
-            if dead:
-                names = ", ".join(dead)
+            current = _watch_roots(repo_root, handler)
+            if current != roots:
+                # A followed symlink folder appeared or went away.
+                roots = current
+                watch_registry.register(owner, handler.dispatch, roots)
+            if not watch_registry.alive():
                 supervisor.report_health(
                     observer_alive=False,
                     last_event_at=handler.last_event_at,
                     events_seen=handler.events_seen,
-                    dead_threads=tuple(dead),
+                    dead_threads=("crg-watchfiles",),
                     force=True,
                 )
                 logger.error(
-                    "Filesystem watcher thread(s) died (%s); %s would stop updating "
-                    "silently, so this watcher is exiting for the daemon to restart it",
-                    names,
+                    "The shared file watcher thread crg-watchfiles stopped; %s would stop "
+                    "updating silently, so this watcher is exiting for the daemon to restart it",
                     repo_root,
                 )
-                raise RuntimeError(f"watch observer stopped: dead thread(s) {names}")
+                raise RuntimeError(f"the shared file watcher stopped while watching {repo_root}")
             events_seen = handler.events_seen
             supervisor.report_health(
                 observer_alive=True,
                 last_event_at=handler.last_event_at,
                 events_seen=events_seen,
+                watched_paths=len(roots),
                 force=store.checkout is not None and events_seen != reported_events,
             )
             reported_events = events_seen
@@ -5725,8 +4841,7 @@ def _watch(
         supervisor.clear_health()
     finally:
         restore_sigterm()
-        _run_time_boxed(observer.stop, "observer stop")
-        observer.join(timeout=_WATCH_STOP_TIMEOUT)
+        watch_registry.unregister(owner)
         handler.stop()
     logger.info("Watch stopped.")
 
@@ -5744,14 +4859,9 @@ def start_watch_thread(
     ``on_files_updated`` is forwarded to ``watch`` for post-processing
     after changed batches, including startup reconciliation.
 
-    Returns the started thread, or None if watchdog is unavailable. Set
-    *stop_event* and join the returned thread before closing its store.
+    Returns the started thread. Set *stop_event* and join it before closing
+    its store.
     """
-    try:
-        import watchdog  # noqa: F401
-    except ImportError:
-        logger.warning("watchdog not installed; auto-watch disabled")
-        return None
 
     def _run() -> None:
         # A thread cannot take the process down, so the one thing it must not

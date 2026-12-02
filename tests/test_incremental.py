@@ -2141,11 +2141,15 @@ class TestWatchReconciliation:
         stop = threading.Event()
         stop.set()  # the loop ends at its first tick
         try:
-            with patch("watchdog.observers.Observer") as observer:
+            with (
+                patch("code_review_graph.watch_registry.register") as register,
+                patch("code_review_graph.watch_registry.unregister"),
+                patch("code_review_graph.watch_registry.alive", return_value=True),
+            ):
                 watch(tmp_path, store, on_files_updated=on_files_updated, stop_event=stop)
             assert callback_count == 1
             assert store.get_all_files() == []
-            observer.return_value.start.assert_called_once()
+            register.assert_called_once()
         finally:
             store.close()
 
@@ -2163,7 +2167,8 @@ class TestWatchReconciliation:
         stop.set()  # if startup ever passes, the loop ends at its first tick
         try:
             with (
-                patch("watchdog.observers.Observer") as observer,
+                patch("code_review_graph.watch_registry.register") as register,
+                patch("code_review_graph.watch_registry.unregister") as unregister,
                 # Patch the entry point post-processing calls, not the
                 # rebuild underneath it: whether a sync rebuilds or applies
                 # a delta depends on how much of the graph moved, and this
@@ -2179,11 +2184,10 @@ class TestWatchReconciliation:
             ):
                 watch(tmp_path, store, on_files_updated=run_post_processing, stop_event=stop)
 
-            # The observer starts before startup work (PR #1108), so failing
-            # closed means it is stopped and joined before watch() raises.
-            observer.return_value.start.assert_called_once_with()
-            observer.return_value.stop.assert_called()
-            observer.return_value.join.assert_called()
+            # The watch is registered before startup work (PR #1108), so failing
+            # closed means it is unregistered before watch() raises.
+            register.assert_called_once()
+            unregister.assert_called_once()
         finally:
             store.close()
 
@@ -2533,16 +2537,6 @@ class TestWatchReconciliation:
         finally:
             store.close()
 
-    def test_returns_none_when_watchdog_unavailable(self, tmp_path):
-        """start_watch_thread returns None when watchdog is not installed."""
-        db_path = tmp_path / "graph.db"
-        store = GraphStore(db_path)
-        try:
-            with patch.dict("sys.modules", {"watchdog": None}):
-                thread = start_watch_thread(tmp_path, store, daemon=True)
-            assert thread is None
-        finally:
-            store.close()
 
 
 class TestRenamePurgeParity:

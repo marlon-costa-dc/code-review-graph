@@ -29,10 +29,11 @@ import json
 import logging
 import os
 import sys
+from collections.abc import Generator
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterable, Iterator
+from typing import Any, Iterable
 
 from .constants import read_only_requested
 
@@ -77,7 +78,7 @@ def history_enabled() -> bool:
 
 
 @contextlib.contextmanager
-def recorded_as(label: str) -> Iterator[None]:
+def recorded_as(label: str) -> Generator[None, None, None]:
     """Log calls made inside this block under *label* instead of the tool name."""
     token = _label.set(label)
     try:
@@ -100,9 +101,9 @@ def record_call(call: CallInfo, *, baseline: int, returned: int, saved: int) -> 
         "v": SCHEMA_VERSION,
         "ts": datetime.now(timezone.utc).strftime(_TS_FORMAT),
         "tool": _label.get() or call.tool,
-        "baseline_tokens": int(baseline),
-        "returned_tokens": int(returned),
-        "saved_tokens": int(saved),
+        "baseline_tokens": baseline,
+        "returned_tokens": returned,
+        "saved_tokens": saved,
     }
     if call.detail_level is not None:
         entry["detail_level"] = "minimal" if call.detail_level == "minimal" else "standard"
@@ -132,7 +133,7 @@ def record_call(call: CallInfo, *, baseline: int, returned: int, saved: int) -> 
 
 
 @contextlib.contextmanager
-def _locked(lock_path: Path) -> Iterator[None]:
+def _locked(lock_path: Path) -> Generator[None, None, None]:
     """Hold an exclusive ``flock`` on *lock_path* for the block.
 
     Each call opens its own descriptor, so threads in one process wait for

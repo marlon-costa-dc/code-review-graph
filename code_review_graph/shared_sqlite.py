@@ -6,7 +6,7 @@ import hashlib
 import os
 import re
 import sqlite3
-from collections.abc import Iterable, Iterator
+from collections.abc import Generator, Iterable
 from contextlib import closing, contextmanager
 from functools import lru_cache
 from pathlib import Path
@@ -120,7 +120,7 @@ class CheckoutConnection(sqlite3.Connection):
             raise RuntimeError("No graph write step to roll back")
 
     @contextmanager
-    def refresh(self, *, bulk: bool = False) -> Iterator[None]:
+    def refresh(self, *, bulk: bool = False) -> Generator[None, None, None]:
         """Keep native graph write steps in one SQLite publication."""
         # A seed commits durably in the WAL. Let a normal writer checkpoint
         # it, and keep bulk index sorting out of the watcher's small cache.

@@ -1,21 +1,18 @@
-"""Rule refresh must update actual watch coverage, not just batch filtering."""
+"""A rule refresh changes what the watcher indexes, not only batch filtering.
+
+The shared watcher watches each root recursively and the handler applies the
+ignore rules, so relaxing a rule needs no new watch: a later edit inside the
+newly included tree is already delivered.
+"""
 
 import threading
 
 import pytest
 from watchdog.events import FileModifiedEvent
 
+from code_review_graph import watch_registry
 from code_review_graph.graph import GraphStore
-from code_review_graph.incremental import (
-    _WATCH_SPLIT_MIN_DIRS,
-    _create_watch_handler,
-    _load_ignore_patterns,
-    _sync_watch_tree,
-    _WatchSupervisor,
-    clear_nested_ignore_cache,
-    native_observer,
-)
-from tests.test_watch_robustness import FakeObserver
+from code_review_graph.incremental import _create_watch_handler, clear_nested_ignore_cache
 
 
 @pytest.fixture(autouse=True)
@@ -28,88 +25,38 @@ def fresh_cache():
 def excluded_tree(root):
     config = root / ".code-review-graphignore"
     config.write_text("generated/\n")
-    for index in range(_WATCH_SPLIT_MIN_DIRS + 1):
-        (root / "generated" / str(index)).mkdir(parents=True)
+    (root / "generated" / "0").mkdir(parents=True)
     source = root / "generated" / "0" / "user.py"
     source.write_text("def before(): return 1\n")
     return config, source
 
 
-def create_watch(root, store, observer, callback=None, *, max_schedules=128):
-    supervisor = _WatchSupervisor(
-        observer,
-        root,
-        _load_ignore_patterns(root),
-        max_schedules=max_schedules,
-    )
-    handler = _create_watch_handler(root, store, callback)
-    supervisor.schedule_initial(handler)
-    return supervisor, handler
-
-
-def test_relaxed_rule_adopts_existing_excluded_tree(tmp_path):
+def test_relaxed_rule_indexes_the_existing_excluded_tree(tmp_path):
     config, source = excluded_tree(tmp_path)
-    observer = FakeObserver()
     with GraphStore(tmp_path / "graph.db") as store:
-        supervisor, handler = create_watch(tmp_path, store, observer)
-        assert observer.scheduled == [(str(tmp_path), False)]
+        handler = _create_watch_handler(tmp_path, store, None)
         config.write_text("")
         handler.process([FileModifiedEvent(str(config))])
         handler.raise_if_failed()
         assert store.get_nodes_by_file(str(source))
-        _sync_watch_tree(supervisor, handler)
-        assert (str(tmp_path / "generated"), True) in observer.scheduled
 
 
-def test_stricter_rules_prevent_adopting_new_excluded_tree(tmp_path):
+def test_stricter_rule_keeps_a_new_tree_out_of_the_graph(tmp_path):
     config, _ = excluded_tree(tmp_path)
-    observer = FakeObserver()
     with GraphStore(tmp_path / "graph.db") as store:
-        supervisor, handler = create_watch(tmp_path, store, observer)
+        handler = _create_watch_handler(tmp_path, store, None)
         excluded = tmp_path / "newly_blocked"
         excluded.mkdir()
         (excluded / "user.py").write_text("def excluded(): return 1\n")
         config.write_text("generated/\nnewly_blocked/\n")
         handler.process([FileModifiedEvent(str(config))])
         handler.raise_if_failed()
-        _sync_watch_tree(supervisor, handler)
-        assert str(excluded) not in supervisor.watched_paths
         assert store.get_all_files() == []
 
 
-@pytest.mark.parametrize("max_schedules", [1, 128])
-def test_failed_relaxed_rule_adoption_is_explicit(tmp_path, monkeypatch, max_schedules):
-    config, _ = excluded_tree(tmp_path)
-    observer = FakeObserver()
-    with GraphStore(tmp_path / "graph.db") as store:
-        supervisor, handler = create_watch(
-            tmp_path,
-            store,
-            observer,
-            max_schedules=max_schedules,
-        )
-        before = supervisor.watched_paths
-        config.write_text("")
-        handler.process([FileModifiedEvent(str(config))])
-        handler.raise_if_failed()
-
-        def fail(*args, **kwargs):
-            raise OSError("No space left on device")
-
-        monkeypatch.setattr(observer, "schedule", fail)
-        with pytest.raises(RuntimeError, match="newly included"):
-            _sync_watch_tree(supervisor, handler)
-        assert supervisor.watched_paths == before
-
-
-def test_native_observer_delivers_subsequent_deep_edit_after_rule_relaxation(
-    tmp_path,
-    monkeypatch,
-):
+def test_deep_edit_after_rule_relaxation_reaches_the_graph(tmp_path, monkeypatch):
     config, source = excluded_tree(tmp_path)
     monkeypatch.setattr("code_review_graph.incremental._DEBOUNCE_SECONDS", 0.02)
-    observer = native_observer()
-    delivered = threading.Event()
     updated = threading.Event()
     with GraphStore(tmp_path / "graph.db") as store:
 
@@ -117,27 +64,16 @@ def test_native_observer_delivers_subsequent_deep_edit_after_rule_relaxation(
             if any(node.name == "after" for node in graph.get_nodes_by_file(str(source))):
                 updated.set()
 
-        supervisor, handler = create_watch(tmp_path, store, observer, callback)
-        original_dispatch = handler.dispatch
-
-        def record_delivery(event):
-            if event.src_path == str(source) and event.event_type == "modified":
-                delivered.set()
-            original_dispatch(event)
-
-        handler.dispatch = record_delivery
+        handler = _create_watch_handler(tmp_path, store, callback)
         config.write_text("")
         handler.process([FileModifiedEvent(str(config))])
         handler.raise_if_failed()
-        _sync_watch_tree(supervisor, handler)
         handler.start()
-        observer.start()
+        watch_registry.register("rule-test", handler.dispatch, [str(tmp_path)])
         try:
             source.write_text("def after(): return 12345\n")
-            assert delivered.wait(3), "newly included deep file has no observer coverage"
-            assert updated.wait(3), "delivered edit did not refresh the graph"
+            assert updated.wait(5), "the edit inside the newly included tree was not indexed"
             handler.raise_if_failed()
         finally:
-            observer.stop()
-            observer.join(timeout=3)
+            watch_registry.unregister("rule-test")
             handler.stop()

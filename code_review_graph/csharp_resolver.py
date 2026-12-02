@@ -9,17 +9,18 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import Generator
 from contextlib import contextmanager
 from functools import lru_cache
 from pathlib import Path
-from typing import TYPE_CHECKING, Iterator
+from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from .graph import GraphStore
 
 
 @contextmanager
-def _binding_transaction(store: GraphStore) -> Iterator[None]:
+def _binding_transaction(store: GraphStore) -> Generator[None, None, None]:
     """Commit a pass's CALLS, TESTED_BY and flow-marker writes together.
 
     The connection autocommits, so without this an interrupted pass could

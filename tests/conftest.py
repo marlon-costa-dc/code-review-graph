@@ -30,6 +30,23 @@ for _info in pkgutil.iter_modules(code_review_graph.tools.__path__):
     importlib.import_module(f"code_review_graph.tools.{_info.name}")
 
 
+@pytest.fixture(autouse=True)
+def no_leaked_watch():
+    """Fail a test that leaves a root registered with the shared watcher.
+
+    The watcher thread is process-wide. A root left registered keeps
+    dispatching into a store the test already closed, which crashes the
+    interpreter in a later test instead of failing this one.
+    """
+    from code_review_graph import watch_registry
+
+    yield
+    leaked = [owner for owner in list(watch_registry._owners)]
+    for owner in leaked:
+        watch_registry.unregister(owner)
+    assert not leaked, f"test left shared-watcher roots registered: {leaked}"
+
+
 @pytest.fixture(scope="session", autouse=True)
 def contained_tempdir(tmp_path_factory):
     """Hold every raw ``tempfile`` directory the suite makes, and delete them.
@@ -141,6 +158,14 @@ def pytest_configure(config):
     # Git invocations in test fixtures.
     for key in list(os.environ):
         if key.startswith("GIT_CONFIG_"):
+            del os.environ[key]
+    # A developer shell exports the host's CRG settings; CRG_SHARED_DB names
+    # the live shared database. Cleared before any fixture runs, because a
+    # module- or session-scoped fixture builds its graph before per-test
+    # fixtures exist, and would otherwise write into that database. Tests
+    # that need one of these set it themselves.
+    for key in list(os.environ):
+        if key.startswith("CRG_"):
             del os.environ[key]
 
 

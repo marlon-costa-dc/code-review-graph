@@ -27,7 +27,6 @@ from code_review_graph.graph import GraphStore
 from code_review_graph.incremental import (
     FOLLOW_SYMLINKS_ENV,
     _create_watch_handler,
-    _WatchSupervisor,
     collect_all_files,
     follow_symlinks_enabled,
     followed_files,
@@ -576,21 +575,22 @@ def test_watch_off_ignores_a_new_link(repo: Path, tmp_path: Path) -> None:
         store.close()
 
 
-def test_supervisor_keeps_one_watch_per_outside_folder(tmp_path: Path) -> None:
-    observer = MagicMock()
-    supervisor = _WatchSupervisor(observer, tmp_path, [])
-    supervisor._handler = object()
+def test_one_watched_root_per_outside_folder(tmp_path: Path) -> None:
+    from code_review_graph import watch_registry
+
     first, second = tmp_path / "one", tmp_path / "two"
     first.mkdir()
     second.mkdir()
+    roots = [str(tmp_path), str(first), str(second)]
 
-    supervisor.sync_extra_roots({str(first), str(second)})
-    supervisor.sync_extra_roots({str(first), str(second)})
-    assert observer.schedule.call_count == 2
-    assert all(call.kwargs["recursive"] for call in observer.schedule.call_args_list)
-
-    supervisor.sync_extra_roots({str(first)})
-    assert observer.unschedule.call_count == 1
+    watch_registry.register("outside", lambda event: None, roots)
+    watch_registry.register("outside", lambda event: None, roots)
+    try:
+        assert watch_registry.watched_roots("outside") == sorted(roots)
+        watch_registry.register("outside", lambda event: None, [str(tmp_path), str(first)])
+        assert watch_registry.watched_roots("outside") == sorted([str(tmp_path), str(first)])
+    finally:
+        watch_registry.unregister("outside")
 
 
 # -- the reporter's case (#269) ------------------------------------------

@@ -1184,18 +1184,14 @@ def clear_watch_health(repo_root: str | Path) -> None:
 
 
 def watcher_status(alive: bool, health: dict[str, Any] | None) -> str:
-    """Summarise one watcher: ``dead``, ``stalled``, ``partial``, ``unknown``, ``ok``.
-
-    ``partial`` means the watcher has reduced coverage: either an OS watch
-    registration failed, or the watch budget forced a coarser recursive watch.
-    """
+    """Summarise one watcher: ``dead``, ``stalled``, ``unknown`` or ``ok``."""
     if not alive:
         return "dead"
     if health is None:
         return "unknown"
     if health.get("stalled"):
         return "stalled"
-    return "partial" if health.get("degraded") else "ok"
+    return "ok"
 
 
 def _health_fields(repo_path: str, alive: bool) -> dict[str, Any]:
@@ -1206,7 +1202,6 @@ def _health_fields(repo_path: str, alive: bool) -> dict[str, Any]:
         "observer_alive": None if health is None else health.get("observer_alive"),
         "last_event_at": None if health is None else health.get("last_event_at"),
         "health_age": None if health is None else health.get("age"),
-        "degraded": None if health is None else bool(health.get("degraded")),
         "phase": None if health is None else health.get("phase"),
     }
 
@@ -1242,12 +1237,12 @@ class ConfigWatcher:
             RuntimeError: if watchdog only offers its polling observer.
         """
         from watchdog.events import FileSystemEventHandler
-
-        from .incremental import native_observer
+        from watchdog.observers import Observer
+        from watchdog.observers.polling import PollingObserver
 
         watcher = self
 
-        class _Handler(FileSystemEventHandler):  # type: ignore[misc]
+        class _Handler(FileSystemEventHandler):
             def on_modified(self, event: Any) -> None:
                 if Path(event.src_path).resolve() == watcher._config_path.resolve():
                     watcher._on_config_changed()
@@ -1261,7 +1256,13 @@ class ConfigWatcher:
                 ):
                     watcher._on_config_changed()
 
-        observer = native_observer()
+        observer = Observer()
+        if isinstance(observer, PollingObserver):
+            raise RuntimeError(
+                "watchdog has no kernel notification backend on this host and "
+                "polling is not supported: install a watchdog build whose native "
+                "observer loads here and run on a filesystem that emits native events"
+            )
         observer.schedule(_Handler(), str(self._config_path.parent), recursive=False)
         observer.daemon = True
         observer.start()

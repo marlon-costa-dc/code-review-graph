@@ -18,10 +18,11 @@ import io
 import os
 import shutil
 import stat
+from collections.abc import Generator
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable, Iterator, Union
+from typing import Iterable, Union
 
 PathLike = Union[str, "os.PathLike[str]"]
 
@@ -285,7 +286,7 @@ def active() -> Plan | None:
 
 
 @contextlib.contextmanager
-def planning() -> Iterator[Plan]:
+def planning() -> Generator[Plan, None, None]:
     """Hold every write made through this module until ``Plan.apply``."""
     plan = Plan()
     token = _ACTIVE.set(plan)
