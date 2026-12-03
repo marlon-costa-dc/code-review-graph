@@ -573,6 +573,26 @@ main()
         assert failures == []
         assert started == [cold, lane, cold]
 
+    def test_batches_defer_while_a_startup_waits_for_the_writer(self, tmp_path):
+        """A waiting admission is not starved by another checkout's edit stream."""
+        repo, data_dir = _repo(tmp_path, "busy")
+        manifest = tmp_path / "watch.json"
+        _write_manifest(manifest, [(repo, data_dir)])
+        stop = threading.Event()
+        thread = threading.Thread(target=watch_set, args=(manifest, None, stop), daemon=True)
+        thread.start()
+        try:
+            _until(lambda: _watching(repo), "the busy checkout")
+            with incremental._ADMISSIONS:
+                (repo / "app.py").write_text("def deferred():\n    return 2\n", encoding="utf-8")
+                time.sleep(4 * incremental._DEBOUNCE_SECONDS + 1)
+                assert not _has_function(data_dir, "deferred")
+            _until(lambda: _has_function(data_dir, "deferred"), "the deferred batch")
+        finally:
+            stop.set()
+            thread.join(timeout=_DEADLINE_SECONDS)
+        assert not thread.is_alive()
+
     def test_unbuilt_graph_is_refused_before_watching(self, tmp_path):
         repo = tmp_path / "unbuilt"
         repo.mkdir()
