@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +27,8 @@ _SEED_METADATA = (
     _CPP_IDENTITY_METADATA_KEY, _CSHARP_IDENTITY_METADATA_KEY, _NESTED_SCOPE_METADATA_KEY,
     "last_updated", "last_build_type", "postprocess_level",
 )
+logger = logging.getLogger(__name__)
+
 SEED_PROFILE_KEY = "generation_seed_profile"
 SEEDED_FROM_KEY = "generation_seeded_from"
 
@@ -56,37 +60,62 @@ def seed_checkout(
         peers = [peer]
 
     seed: tuple[Path, str, str, dict[str, str]] | None = None
-    for peer in peers:
+    # Every peer ends in exactly one bucket, so the counts always sum to len(peers).
+    outcomes: Counter[str] = Counter()
+    for index, peer in enumerate(peers):
         try:
             candidate = GraphStore(store.db_path, checkout=peer, read_only=True)
         except UnbuiltCheckoutError:
+            outcomes["unbuilt"] += 1
             continue
         with candidate:
-            if (
-                candidate.get_metadata(BUILD_STATE_KEY) != BUILD_COMPLETE
-                or candidate.get_metadata("postprocess_level") != "full"
-                or candidate.get_metadata(SEED_PROFILE_KEY) != profile
-            ):
+            if candidate.get_metadata(BUILD_STATE_KEY) != BUILD_COMPLETE:
+                outcomes["incomplete"] += 1
+                continue
+            if candidate.get_metadata("postprocess_level") != "full":
+                outcomes["partial_postprocess"] += 1
+                continue
+            if candidate.get_metadata(SEED_PROFILE_KEY) != profile:
+                outcomes["profile_mismatch"] += 1
                 continue
             base_head = candidate.get_metadata("git_head_sha")
             if not base_head:
+                outcomes["no_git_head"] += 1
                 continue
             base_branch = candidate.get_metadata("git_branch") or ""
             ref = git_ref(base_branch, base_head)
             base_manifest = manifest_at(candidate._conn, peer, ref, base_head)
             if base_manifest is None:
+                outcomes["no_manifest"] += 1
                 continue
             metadata = {key: value for key in _SEED_METADATA
                         if (value := candidate.get_metadata(key)) is not None}
             exact = base_manifest == manifest
             if seed is None or exact:
+                if seed is not None:
+                    outcomes["compatible_unused"] += 1
                 seed = peer, ref, base_head, metadata
+            else:
+                outcomes["compatible_unused"] += 1
             if exact:
+                outcomes["unvisited"] += len(peers) - index - 1
                 break
+    if seed is not None:
+        outcomes["selected"] += 1
     if seed is None:
         if source != "auto":
-            raise GraphStoreError(f"Seed checkout {source} has no compatible complete generation")
+            raise GraphStoreError(
+                f"Seed checkout {source} has no compatible complete generation "
+                f"({_describe(outcomes)})"
+            )
+        if peers:
+            logger.warning(
+                "No compatible seed for %s among %d peer checkouts (%s); building from source",
+                root, len(peers), _describe(outcomes),
+            )
         return None
+    logger.info("Seeding %s from %s (%d peers: %s)", root, seed[0], len(peers),
+                _describe(outcomes))
 
     peer, ref, base_head, metadata = seed
     generation = store.seed_generation(peer, ref, base_head)
@@ -106,4 +135,10 @@ def seed_checkout(
     else:
         result["seeded_generation"] = (generation, peer, ref)
     _store_vcs_metadata(root, store)
-    return {**result, "seeded_from": str(peer), "seed_base_commit": base_head}
+    return {**result, "seeded_from": str(peer), "seed_base_commit": base_head,
+            "seed_peers": dict(sorted(outcomes.items()))}
+
+
+def _describe(outcomes: Counter[str]) -> str:
+    """Name every peer bucket with its count, for logs and errors."""
+    return ", ".join(f"{reason}={count}" for reason, count in sorted(outcomes.items()))
