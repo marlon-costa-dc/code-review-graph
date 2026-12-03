@@ -76,3 +76,26 @@ def test_deleted_directory_reaches_the_owner(tmp_path: Path) -> None:
         assert event is not None and event.event_type == "deleted"
     finally:
         watch_registry.unregister("repo")
+
+
+def test_an_unreadable_directory_does_not_stop_the_shared_watcher(tmp_path: Path) -> None:
+    import os
+
+    import pytest
+
+    if os.geteuid() == 0:
+        pytest.skip("root reads every directory")
+    root = tmp_path / "repo"
+    sealed = root / "data" / "postgres"
+    sealed.mkdir(parents=True)
+    sealed.chmod(0)
+    events, dispatch = _collector()
+    watch_registry.register("sealed", dispatch, [str(root)])
+    try:
+        time.sleep(0.3)
+        (root / "a.py").write_text("x = 1\n")
+        assert _wait_for(events, "a.py") is not None
+        assert watch_registry.alive()
+    finally:
+        watch_registry.unregister("sealed")
+        sealed.chmod(0o700)
