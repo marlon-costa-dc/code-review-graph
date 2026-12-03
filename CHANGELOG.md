@@ -1,5 +1,14 @@
 # Changelog
 
+## [2.4.0-dc.14] - 2026-12-03
+
+### Fixed
+
+- In shared-database mode, a checkout added to the watch manifest cancels a
+  cold start still running from an earlier load. That checkout rolls back
+  and queues again behind the new one, so a new lane no longer waits out
+  another checkout's full build.
+
 ## [2.4.0-dc.13] - 2026-12-03
 
 ### Fixed
