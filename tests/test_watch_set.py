@@ -511,6 +511,68 @@ main()
         assert started == [holder, lane[0], *waiting]
         assert waiting == [repo for repo, _ in cold[1:]]
 
+    def test_added_lane_preempts_a_running_shared_cold_start(self, tmp_path, monkeypatch):
+        """A new lane does not wait for another checkout's cold build to finish."""
+        from code_review_graph.tools import build as build_module
+
+        monkeypatch.setenv("CRG_SHARED_DB", str(tmp_path / "shared.db"))
+
+        def git_repo(name: str) -> Path:
+            repo = tmp_path / name
+            repo.mkdir()
+            (repo / "app.py").write_text(f"def {name}():\n    return 1\n", encoding="utf-8")
+            for args in (("init", "-q"), ("add", "app.py"), ("commit", "-qm", "init")):
+                subprocess.run(
+                    ["git", "-c", "user.name=CRG", "-c", "user.email=crg@example.org", *args],
+                    cwd=repo, check=True, capture_output=True,
+                )
+            return repo
+
+        cold, lane = git_repo("cold"), git_repo("lane")
+        manifest = tmp_path / "watch.json"
+        _write_manifest(manifest, [(cold, tmp_path / "unused")])
+        started: list[Path] = []
+        first_started = threading.Event()
+        release_cold = threading.Event()
+        real_full_build = build_module.full_build
+
+        def slow_cold_build(repo_root, store, **kwargs):
+            started.append(Path(repo_root))
+            if Path(repo_root) == cold and not release_cold.is_set():
+                first_started.set()
+                # A long build that, like the real one, honours cancellation.
+                while not release_cold.is_set():
+                    incremental._check_watch_cancelled()
+                    time.sleep(0.05)
+            return real_full_build(repo_root, store, **kwargs)
+
+        monkeypatch.setattr(build_module, "full_build", slow_cold_build)
+        stop = threading.Event()
+        failures: list[BaseException] = []
+
+        def run() -> None:
+            try:
+                watch_set(manifest, stop_event=stop)
+            except BaseException as failure:  # surfaced to the test thread
+                failures.append(failure)
+
+        thread = threading.Thread(target=run, daemon=True)
+        thread.start()
+        try:
+            assert first_started.wait(_DEADLINE_SECONDS)
+            _write_manifest(manifest, [(cold, tmp_path / "unused"), (lane, tmp_path / "unused")])
+            _until(lambda: _watching(lane), "the lane while the cold build is still held")
+            assert not release_cold.is_set()
+            release_cold.set()
+            _until(lambda: _watching(cold), "the preempted checkout to start again")
+        finally:
+            release_cold.set()
+            stop.set()
+            thread.join(timeout=_DEADLINE_SECONDS)
+        assert not thread.is_alive()
+        assert failures == []
+        assert started == [cold, lane, cold]
+
     def test_unbuilt_graph_is_refused_before_watching(self, tmp_path):
         repo = tmp_path / "unbuilt"
         repo.mkdir()
