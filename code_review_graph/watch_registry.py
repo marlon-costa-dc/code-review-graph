@@ -128,8 +128,14 @@ def unregister(owner: str) -> None:
 
 
 def alive() -> bool:
-    """True while the shared watcher thread runs and has not failed."""
-    return _thread is not None and _thread.is_alive() and _failure is None
+    """True while the shared watcher thread runs and has not failed.
+
+    A root-set change replaces the thread; between stopping the old one and
+    starting the new one there is no thread. The answer waits for the
+    replacement, so a watcher never reads that gap as a dead watcher.
+    """
+    with _restart_lock:
+        return _thread is not None and _thread.is_alive() and _failure is None
 
 
 def watched_roots(owner: str) -> list[str]:

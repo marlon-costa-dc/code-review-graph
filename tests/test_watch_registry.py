@@ -99,3 +99,29 @@ def test_an_unreadable_directory_does_not_stop_the_shared_watcher(tmp_path: Path
     finally:
         watch_registry.unregister("sealed")
         sealed.chmod(0o700)
+
+
+def test_alive_never_reports_the_gap_of_a_root_set_change(tmp_path: Path) -> None:
+    first, second = tmp_path / "a", tmp_path / "b"
+    first.mkdir()
+    second.mkdir()
+    watch_registry.register("first", lambda event: None, [str(first)])
+    dead: list[bool] = []
+    done = threading.Event()
+
+    def observe() -> None:
+        while not done.is_set():
+            if not watch_registry.alive():
+                dead.append(True)
+
+    observer = threading.Thread(target=observe)
+    observer.start()
+    try:
+        for index in range(10):
+            watch_registry.register(f"churn{index}", lambda event: None, [str(second)])
+            watch_registry.unregister(f"churn{index}")
+    finally:
+        done.set()
+        observer.join()
+        watch_registry.unregister("first")
+    assert not dead
