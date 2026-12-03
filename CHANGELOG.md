@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.4.0-dc.10] - 2026-12-03
+
+### Fixed
+
+- A seeded shared checkout keeps reporting `seeded_from` after later
+  incremental refreshes; a full build clears it.
+
 ## [2.4.0-dc.9] - 2026-11-22
 
 ### Added
