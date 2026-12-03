@@ -459,6 +459,58 @@ main()
         assert not thread.is_alive()
         assert not failures
 
+    def test_added_repository_starts_ahead_of_the_cold_queue(self, tmp_path, monkeypatch):
+        """A lane admitted during a cold start waits for one startup, not the queue."""
+        cold = [_repo(tmp_path, f"cold{index}") for index in range(6)]
+        lane = _repo(tmp_path, "lane")
+        manifest = tmp_path / "watch.json"
+        _write_manifest(manifest, cold)
+        stop = threading.Event()
+        failures: list[BaseException] = []
+        started: list[Path] = []
+        first_started = threading.Event()
+        release_first = threading.Event()
+        reconcile = incremental.incremental_update
+
+        def startup_reconciliation(repo_root, store, **kwargs):
+            started.append(Path(repo_root))
+            if len(started) == 1:
+                first_started.set()
+                release_first.wait(_DEADLINE_SECONDS)
+            return reconcile(repo_root, store, **kwargs)
+
+        monkeypatch.setattr(incremental, "incremental_update", startup_reconciliation)
+
+        def run() -> None:
+            try:
+                watch_set(manifest, stop_event=stop)
+            except BaseException as failure:  # surfaced to the test thread
+                failures.append(failure)
+
+        def queued(repo: Path) -> bool:
+            return (read_watch_health(repo) or {}).get("phase") == "queued"
+
+        thread = threading.Thread(target=run, daemon=True)
+        thread.start()
+        try:
+            assert first_started.wait(_DEADLINE_SECONDS)
+            holder = started[0]
+            waiting = [repo for repo, _ in cold if repo != holder]
+            _until(lambda: all(queued(repo) for repo in waiting), "the cold queue")
+            _write_manifest(manifest, [*cold, lane])
+            _until(lambda: queued(lane[0]), "the added lane to queue")
+            release_first.set()
+            _until(lambda: _watching(lane[0]), "the added lane")
+            _until(lambda: all(_watching(repo) for repo, _ in cold), "the cold queue")
+        finally:
+            release_first.set()
+            stop.set()
+            thread.join(timeout=_DEADLINE_SECONDS)
+        assert not thread.is_alive()
+        assert failures == []
+        assert started == [holder, lane[0], *waiting]
+        assert waiting == [repo for repo, _ in cold[1:]]
+
     def test_unbuilt_graph_is_refused_before_watching(self, tmp_path):
         repo = tmp_path / "unbuilt"
         repo.mkdir()

@@ -27,7 +27,7 @@ from datetime import datetime
 from functools import lru_cache, partial
 from itertools import islice
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING, Any, Callable, Iterable, NamedTuple, Optional
+from typing import TYPE_CHECKING, Any, Callable, Iterable, NamedTuple, Optional, Protocol
 
 from . import install_plan
 from .build_state import (
@@ -4643,13 +4643,21 @@ def _install_sigterm_interrupt() -> Callable[[], None]:
     return _restore
 
 
+class StartupSlot(Protocol):
+    """The one startup slot watchers share; ``threading.Lock`` is one."""
+
+    def acquire(self, blocking: bool = True, timeout: float = -1) -> bool: ...
+
+    def release(self) -> None: ...
+
+
 def watch(
     repo_root: Path,
     store: GraphStore,
     on_files_updated: Optional[Callable] = None,
     stop_event: threading.Event | None = None,
     follow_symlinks: bool | None = None,
-    startup_lock: threading.Lock | None = None,
+    startup_lock: StartupSlot | None = None,
     *,
     initialize_embeddings: bool = False,
 ) -> None:
@@ -4682,7 +4690,7 @@ def _watch(
     on_files_updated: Optional[Callable],
     stop_event: threading.Event | None,
     follow_symlinks: bool | None,
-    startup_lock: threading.Lock | None,
+    startup_lock: StartupSlot | None,
     *,
     initialize_embeddings: bool = False,
 ) -> None:
