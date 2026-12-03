@@ -62,9 +62,13 @@ def _route(path: str) -> Dispatch | None:
 def _run(roots: list[str], stop: threading.Event) -> None:
     global _failure
     try:
+        # One unreadable directory anywhere under any root (a container's data
+        # directory, say) would otherwise stop the watcher for every root. It
+        # holds no file this graph can parse, so it is left unwatched.
         for changes in watchfiles.watch(
             *roots, stop_event=stop, recursive=True, debounce=0, step=50,
             yield_on_timeout=False, raise_interrupt=False,
+            ignore_permission_denied=True,
         ):
             for change, path in changes:
                 with _lock:
