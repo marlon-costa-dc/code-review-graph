@@ -181,14 +181,18 @@ class _StartupQueue:
     Startup stays one checkout at a time, but the order is not left to an
     unfair lock: checkouts admitted by a later manifest load go ahead of every
     one still queued from an earlier load, and each load starts in manifest
-    order. A lane added while the host cold-starts its whole manifest waits
-    for the one startup in progress, not for the queue behind it.
+    order. A checkout admitted by a later load also cancels a startup still
+    running from an earlier load, which rolls back and queues again behind
+    it, so a new lane never waits out another checkout's cold build.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, *, preempt: bool) -> None:
+        # Only a shared refresh rolls back as a unit when cancelled; a
+        # standalone startup would finish anyway and then run again.
+        self._preempt = preempt
         self._changed = threading.Condition()
         self._queued: list[tuple[int, int]] = []
-        self._held = False
+        self._holder: tuple[tuple[int, int], threading.Event] | None = None
         self._sequence = itertools.count()
 
     def ticket(self, generation: int) -> _StartupTicket:
@@ -196,22 +200,24 @@ class _StartupQueue:
         key = (-generation, next(self._sequence))
         with self._changed:
             bisect.insort(self._queued, key)
+            if self._preempt and self._holder is not None and key[0] < self._holder[0][0]:
+                self._holder[1].set()
         return _StartupTicket(self, key)
 
-    def _acquire(self, key: tuple[int, int], timeout: float) -> bool:
+    def _acquire(self, key: tuple[int, int], timeout: float, cancel: threading.Event) -> bool:
         with self._changed:
             if not self._changed.wait_for(
-                lambda: not self._held and self._queued[0] == key,
+                lambda: self._holder is None and self._queued[0] == key,
                 None if timeout < 0 else timeout,
             ):
                 return False
             self._queued.pop(0)
-            self._held = True
+            self._holder = key, cancel
             return True
 
     def _release(self) -> None:
         with self._changed:
-            self._held = False
+            self._holder = None
             self._changed.notify_all()
 
     def _withdraw(self, key: tuple[int, int]) -> None:
@@ -227,9 +233,16 @@ class _StartupTicket:
 
     queue: _StartupQueue
     key: tuple[int, int]
+    # Set to stop this checkout's watch: by its owner, or by the queue when a
+    # newer admission preempts this startup.
+    cancel: threading.Event = field(default_factory=threading.Event)
+
+    @property
+    def generation(self) -> int:
+        return -self.key[0]
 
     def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
-        return self.queue._acquire(self.key, timeout if blocking else 0)
+        return self.queue._acquire(self.key, timeout if blocking else 0, self.cancel)
 
     def release(self) -> None:
         self.queue._release()
@@ -248,6 +261,10 @@ class _Watcher:
     stop: threading.Event = field(default_factory=threading.Event)
     thread: threading.Thread | None = None
     failure: BaseException | None = None
+
+    def halt(self) -> None:
+        self.stop.set()
+        self.slot.cancel.set()
 
 
 def watch_set(
@@ -271,7 +288,8 @@ def watch_set(
     """
     manifest = manifest.resolve(strict=True)
     stopping = stop_event if stop_event is not None else threading.Event()
-    startup = _StartupQueue()
+    shared = shared_database()
+    startup = _StartupQueue(preempt=shared is not None)
     generation = 0
     watchers: dict[Path, _Watcher] = {}
     # Removed from the manifest but still unwinding. Reap on a later tick so
@@ -280,20 +298,26 @@ def watch_set(
     desired: dict[Path, WatchTarget] = {}
     changed = threading.Event()
     observer = ConfigWatcher(manifest, changed.set)
-    shared = shared_database()
 
     def run(watcher: _Watcher, store: GraphStore | None) -> None:
         try:
             if store is None:
                 store = GraphStore(watcher.target.data_dir / _DATABASE_NAME)
-            watch(
-                watcher.target.repo,
-                store,
-                on_files_updated=on_files_updated,
-                stop_event=watcher.stop,
-                startup_lock=watcher.slot,
-                initialize_embeddings=initialize_embeddings,
-            )
+            while True:
+                watch(
+                    watcher.target.repo,
+                    store,
+                    on_files_updated=on_files_updated,
+                    stop_event=watcher.slot.cancel,
+                    startup_lock=watcher.slot,
+                    initialize_embeddings=initialize_embeddings,
+                )
+                if watcher.stop.is_set() or not watcher.slot.cancel.is_set():
+                    break
+                # A newer admission preempted this startup; its refresh rolled
+                # back. Queue again behind it, in this checkout's own load.
+                logger.info("Startup of %s yielded to a newer checkout", watcher.target.repo)
+                watcher.slot = startup.ticket(watcher.slot.generation)
         except BaseException as failure:  # recorded for the main loop to raise
             if not (isinstance(failure, KeyboardInterrupt) and watcher.stop.is_set()):
                 watcher.failure = failure
@@ -370,7 +394,7 @@ def watch_set(
     def reconcile() -> None:
         for repo in [repo for repo in watchers if desired.get(repo) != watchers[repo].target]:
             watcher = watchers.pop(repo)
-            watcher.stop.set()
+            watcher.halt()
             retiring.append(watcher)
         reap()
         unwinding = {watcher.target.repo for watcher in retiring}
@@ -391,7 +415,7 @@ def watch_set(
         """
         everyone = [*watchers.values(), *retiring]
         for watcher in everyone:
-            watcher.stop.set()
+            watcher.halt()
         deadline = time.monotonic() + _WATCH_STOP_TIMEOUT * 2
         timed_out = []
         for watcher in everyone:
