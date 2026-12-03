@@ -3988,6 +3988,34 @@ _WATCH_TICK_SECONDS = 1.0
 _WATCH_LOCK_POLL_SECONDS = 0.25
 
 
+class _AdmissionGate:
+    """Counts startups in this process that wait for the graph write lock.
+
+    Batches and community passes poll the same lock with a non-blocking
+    acquire and retry, so without a gate a steady stream of them can keep a
+    waiting startup out indefinitely. While a startup waits, they defer.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._waiting = 0
+
+    def __enter__(self) -> None:
+        with self._lock:
+            self._waiting += 1
+
+    def __exit__(self, *_exc: object) -> None:
+        with self._lock:
+            self._waiting -= 1
+
+    @property
+    def waiting(self) -> bool:
+        return self._waiting > 0
+
+
+_ADMISSIONS = _AdmissionGate()
+
+
 def _watch_health_path(repo_root: Path) -> Path | None:
     """Where this watcher publishes its health, or None if that is unavailable."""
     try:
@@ -4383,6 +4411,10 @@ def _create_watch_handler(
             with self.lock:
                 if cancellation is not None and cancellation.is_set():
                     return
+                if _ADMISSIONS.waiting:
+                    # A checkout's startup waits for the writer; let it in first.
+                    debouncer.requeue(events)
+                    return
                 if not self.write_lock.acquire():
                     # Another process is writing this graph. Never wait for it
                     # here: the debouncer calls this with its condition held,
@@ -4497,7 +4529,7 @@ def _create_watch_handler(
                     or (cancellation is not None and cancellation.is_set())
                 ):
                     return True
-                if not self.write_lock.acquire():
+                if _ADMISSIONS.waiting or not self.write_lock.acquire():
                     return False
                 try:
                     anchor = _git_branch_info(repo_root) if store.checkout is not None else None
@@ -4607,15 +4639,19 @@ def _wait_for_watch_write_lock(
     waits rather than stands down, and the daemon does not see it die. It polls:
     a blocking lock could not notice *stop_event* and would hold up an MCP
     server's shutdown, and the heartbeat has to keep going or a healthy watcher
-    reads as stalled. Returns False if told to stop first.
+    reads as stalled. Returns False if told to stop first. While it waits,
+    other checkouts' batches in this process defer (``_ADMISSIONS``).
     """
-    while not lock.acquire():
-        if on_wait is not None:
-            on_wait()
-        if stop_event is None:
-            time.sleep(_WATCH_LOCK_POLL_SECONDS)
-        elif stop_event.wait(_WATCH_LOCK_POLL_SECONDS):
-            return False
+    if lock.acquire():
+        return True
+    with _ADMISSIONS:
+        while not lock.acquire():
+            if on_wait is not None:
+                on_wait()
+            if stop_event is None:
+                time.sleep(_WATCH_LOCK_POLL_SECONDS)
+            elif stop_event.wait(_WATCH_LOCK_POLL_SECONDS):
+                return False
     return True
 
 

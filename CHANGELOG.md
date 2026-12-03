@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.4.0-dc.15] - 2026-12-03
+
+### Fixed
+
+- While a checkout's startup waits for the graph write lock, other
+  checkouts' edit batches and community passes in the same watcher defer, so
+  a steady stream of them can no longer keep a new lane out.
+
 ## [2.4.0-dc.14] - 2026-12-03
 
 ### Fixed
