@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.4.0-dc.11] - 2026-12-03
+
+### Fixed
+
+- A shared seed accounts for every peer checkout: the result's `seed_peers`
+  counts the selected peer and each rejected peer by reason, and a build that
+  finds no compatible peer logs why before building from source.
+
 ## [2.4.0-dc.10] - 2026-12-03
 
 ### Fixed
