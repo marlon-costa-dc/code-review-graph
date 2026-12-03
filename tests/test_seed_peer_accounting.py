@@ -60,6 +60,24 @@ def test_cold_build_names_why_no_peer_was_usable(tmp_path, monkeypatch, caplog):
     assert "among 2 peer checkouts (unbuilt=2)" in caplog.text
 
 
+def test_seed_profile_ignores_settings_that_do_not_change_the_index(tmp_path, monkeypatch):
+    from code_review_graph.tools.build import _refresh_profile, _refresh_request
+
+    _peer, _idle, child = _repo_with_worktrees(tmp_path)
+
+    def profile() -> str:
+        inputs = _refresh_profile(False, None, "full", None, None, None)
+        return _refresh_request(child, None, None, inputs).seed_profile
+
+    before = profile()
+    monkeypatch.setenv("CRG_OPENAI_API_KEY", "rotated")
+    monkeypatch.setenv("CRG_MAX_WATCH_SCHEDULES", "128")
+    monkeypatch.setenv("CRG_GIT_TIMEOUT", "99")
+    assert profile() == before
+    monkeypatch.setenv("CRG_LEIDEN_SEED", "7")
+    assert profile() != before
+
+
 def test_plain_build_of_empty_checkout_seeds_without_seed_from(tmp_path, monkeypatch):
     monkeypatch.setenv("CRG_SHARED_DB", str(tmp_path / "shared.db"))
     peer, _idle, child = _repo_with_worktrees(tmp_path)
