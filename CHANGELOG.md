@@ -1,5 +1,14 @@
 # Changelog
 
+## [2.4.0-dc.12] - 2026-12-03
+
+### Fixed
+
+- `build` of an empty shared checkout tries a compatible peer without
+  `--seed-from`, and the watcher seeds whether or not it has a
+  post-processing callback. Both build from source only when no peer
+  qualifies, and report why.
+
 ## [2.4.0-dc.11] - 2026-12-03
 
 ### Fixed

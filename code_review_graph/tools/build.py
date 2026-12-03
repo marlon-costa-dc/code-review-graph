@@ -137,11 +137,10 @@ def refresh_shared_watch(
         store.invalidate_refresh()
         seeded = None
         if cold:
-            if callback is not None:
-                seeded = seed_checkout(
-                    store, profile=request.seed_profile, files=request.files,
-                    head=request.anchor[1], manifest=request.manifest_sha256,
-                )
+            seeded = seed_checkout(
+                store, profile=request.seed_profile, files=request.files,
+                head=request.anchor[1], manifest=request.manifest_sha256,
+            )
             result = seeded if seeded is not None else full_build(
                 root, store, follow_symlinks=follow,
             )
@@ -838,13 +837,18 @@ def build_or_update_graph(
             ):
                 raise RuntimeError(_UPDATE_REQUIRES_GRAPH)
 
-            if seed_from is not None:
+            # Every build of an empty shared checkout tries a peer first;
+            # seed_checkout leaves a non-empty checkout to the build below.
+            seed_source = seed_from if seed_from is not None else (
+                "auto" if store.checkout is not None and request is not None else None
+            )
+            if seed_source is not None:
                 if store.checkout is None or request is None:
                     raise GraphStoreError("A shared checkout seed requires CRG_SHARED_DB")
                 seeded = seed_checkout(
                     store, profile=request.seed_profile, files=request.files,
                     head=request.anchor[1], manifest=request.manifest_sha256,
-                    source=seed_from, enrich=enrich,
+                    source=seed_source, enrich=enrich,
                 )
                 if seeded is not None:
                     _raise_watch_update_errors(seeded, "seed refresh")
