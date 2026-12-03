@@ -402,9 +402,15 @@ shared database.
 generation from a peer checkout in the shared file. The target uses its own
 paths and links. It parses only changed files and affected dependents, then
 publishes the target generation in one transaction. An explicit base must
-match the repository identity and the indexing profile. The watcher discovers
-eligible linked worktrees for this operation and builds directly from source
-when none has a complete generation. Outside shared mode, `--seed-from`
+match the repository identity and the indexing profile. Without `--seed-from`,
+`build` of an empty shared checkout and the watcher both try the eligible
+linked worktrees first, and build from source only when none has a compatible
+complete generation. The result's `seed_peers` counts every peer considered:
+the selected one, compatible ones left unused, ones skipped after an exact
+match, and each rejected one by reason (`unbuilt`, `incomplete`,
+`partial_postprocess`, `profile_mismatch`, `no_git_head`, `no_manifest`). A build
+from source logs the same counts. Later refreshes keep reporting `seeded_from`
+until a full build replaces the graph. Outside shared mode, `--seed-from`
 continues to select a vstore bundle.
 
 Use `code-review-graph query file_summary path.py --generation-ref refs/heads/main`

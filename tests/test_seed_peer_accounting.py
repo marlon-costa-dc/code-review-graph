@@ -58,3 +58,35 @@ def test_cold_build_names_why_no_peer_was_usable(tmp_path, monkeypatch, caplog):
     assert result["build_type"] == "full"
     assert "seeded_from" not in result
     assert "among 2 peer checkouts (unbuilt=2)" in caplog.text
+
+
+def test_plain_build_of_empty_checkout_seeds_without_seed_from(tmp_path, monkeypatch):
+    monkeypatch.setenv("CRG_SHARED_DB", str(tmp_path / "shared.db"))
+    peer, _idle, child = _repo_with_worktrees(tmp_path)
+    assert build_or_update_graph(full_rebuild=True, repo_root=str(peer))["status"] == "ok"
+
+    seeded = build_or_update_graph(full_rebuild=True, repo_root=str(child))
+
+    assert seeded["build_type"] == "seed"
+    assert seeded["seeded_from"] == str(peer.resolve())
+    assert sum(seeded["seed_peers"].values()) == 2
+
+
+def test_watch_refresh_seeds_without_a_postprocess_callback(tmp_path, monkeypatch):
+    from code_review_graph.graph import GraphStore
+    from code_review_graph.tools import build as build_module
+    from code_review_graph.tools.build import refresh_shared_watch
+
+    def refuse_full_build(*_args, **_kwargs):
+        raise AssertionError("an empty checkout with a compatible peer must seed")
+
+    db = tmp_path / "shared.db"
+    monkeypatch.setenv("CRG_SHARED_DB", str(db))
+    peer, _idle, child = _repo_with_worktrees(tmp_path)
+    assert build_or_update_graph(full_rebuild=True, repo_root=str(peer))["status"] == "ok"
+
+    monkeypatch.setattr(build_module, "full_build", refuse_full_build)
+    with GraphStore(db, checkout=child.resolve()) as store:
+        refresh_shared_watch(child.resolve(), store, None, None)
+        assert store.get_metadata("git_head_sha")
+        assert store.has_nodes()
