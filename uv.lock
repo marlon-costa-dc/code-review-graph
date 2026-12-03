@@ -614,7 +614,7 @@ wheels = [
 
 [[package]]
 name = "code-review-graph"
-version = "2.4.0+dc.14"
+version = "2.4.0+dc.15"
 source = { editable = "." }
 dependencies = [
     { name = "anyio" },
