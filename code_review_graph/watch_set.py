@@ -5,7 +5,8 @@ each listed repository on its own thread inside a single process, instead of
 one ``watch`` process per repository.  Manifest changes wake reconciliation:
 a repository added to it starts watching, a removed one stops, and the others
 keep their observers.  Initial builds run one at a time, so a host with many
-repositories never parses all of them at once.
+repositories never parses all of them at once; a repository added by a later
+manifest change starts ahead of those still queued from an earlier one.
 
 A watcher failure stops every watcher and exits non-zero, exactly as the
 single-repository ``watch`` does: the supervisor restarts the process instead
@@ -18,6 +19,8 @@ Manifest format (JSON, written atomically by its owner)::
 
 from __future__ import annotations
 
+import bisect
+import itertools
 import json
 import logging
 import signal
@@ -172,11 +175,76 @@ def wait_ready(repo: Path, timeout: int) -> dict[str, str]:
         observer.stop()
 
 
+class _StartupQueue:
+    """Hand the single startup slot to the newest manifest admission first.
+
+    Startup stays one checkout at a time, but the order is not left to an
+    unfair lock: checkouts admitted by a later manifest load go ahead of every
+    one still queued from an earlier load, and each load starts in manifest
+    order. A lane added while the host cold-starts its whole manifest waits
+    for the one startup in progress, not for the queue behind it.
+    """
+
+    def __init__(self) -> None:
+        self._changed = threading.Condition()
+        self._queued: list[tuple[int, int]] = []
+        self._held = False
+        self._sequence = itertools.count()
+
+    def ticket(self, generation: int) -> _StartupTicket:
+        """Queue one checkout's startup; later generations are served first."""
+        key = (-generation, next(self._sequence))
+        with self._changed:
+            bisect.insort(self._queued, key)
+        return _StartupTicket(self, key)
+
+    def _acquire(self, key: tuple[int, int], timeout: float) -> bool:
+        with self._changed:
+            if not self._changed.wait_for(
+                lambda: not self._held and self._queued[0] == key,
+                None if timeout < 0 else timeout,
+            ):
+                return False
+            self._queued.pop(0)
+            self._held = True
+            return True
+
+    def _release(self) -> None:
+        with self._changed:
+            self._held = False
+            self._changed.notify_all()
+
+    def _withdraw(self, key: tuple[int, int]) -> None:
+        with self._changed:
+            if key in self._queued:
+                self._queued.remove(key)
+                self._changed.notify_all()
+
+
+@dataclass(frozen=True)
+class _StartupTicket:
+    """One checkout's place in the startup queue, used as its startup slot."""
+
+    queue: _StartupQueue
+    key: tuple[int, int]
+
+    def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
+        return self.queue._acquire(self.key, timeout if blocking else 0)
+
+    def release(self) -> None:
+        self.queue._release()
+
+    def withdraw(self) -> None:
+        """Leave the queue without starting; a no-op once the slot was taken."""
+        self.queue._withdraw(self.key)
+
+
 @dataclass
 class _Watcher:
     """One repository's watch thread and the event that stops it."""
 
     target: WatchTarget
+    slot: _StartupTicket
     stop: threading.Event = field(default_factory=threading.Event)
     thread: threading.Thread | None = None
     failure: BaseException | None = None
@@ -203,7 +271,8 @@ def watch_set(
     """
     manifest = manifest.resolve(strict=True)
     stopping = stop_event if stop_event is not None else threading.Event()
-    startup_lock = threading.Lock()
+    startup = _StartupQueue()
+    generation = 0
     watchers: dict[Path, _Watcher] = {}
     # Removed from the manifest but still unwinding. Reap on a later tick so
     # waiting for a parser batch cannot stall or tear down the other watches.
@@ -222,18 +291,20 @@ def watch_set(
                 store,
                 on_files_updated=on_files_updated,
                 stop_event=watcher.stop,
-                startup_lock=startup_lock,
+                startup_lock=watcher.slot,
                 initialize_embeddings=initialize_embeddings,
             )
         except BaseException as failure:  # recorded for the main loop to raise
             if not (isinstance(failure, KeyboardInterrupt) and watcher.stop.is_set()):
                 watcher.failure = failure
         finally:
+            # A watcher stopped or failed while queued must not block the rest.
+            watcher.slot.withdraw()
             if store is not None:
                 store.close()
 
     def start(target: WatchTarget, store: GraphStore | None = None) -> None:
-        watcher = _Watcher(target=target)
+        watcher = _Watcher(target=target, slot=startup.ticket(generation))
         watcher.thread = threading.Thread(
             target=run,
             args=(watcher, store),
@@ -248,23 +319,35 @@ def watch_set(
         # Opening a writable store can migrate both the file and its checkout
         # schema. Finish every open under the native writer lock before any
         # of these observers can queue a write or spawn parser workers.
+        # Queued startups hand that lock to each other back to back, so polling
+        # it alone would wait out the whole queue: take the startup slot first.
         opened: dict[WatchTarget, GraphStore] = {}
-        lock = WriteLock(path)
-        if not _wait_for_watch_write_lock(lock, stopping):
-            return
+        slot = startup.ticket(generation)
         try:
             try:
-                for target in targets:
+                while not slot.acquire(timeout=_WATCH_TICK_SECONDS):
                     if stopping.is_set():
                         return
+                try:
+                    lock = WriteLock(path)
+                    if not _wait_for_watch_write_lock(lock, stopping):
+                        return
                     try:
-                        opened[target] = GraphStore(path, checkout=target.repo)
-                    except Exception as exc:
-                        raise RuntimeError(
-                            f"watch for {target.repo} failed to open {path}",
-                        ) from exc
+                        for target in targets:
+                            if stopping.is_set():
+                                return
+                            try:
+                                opened[target] = GraphStore(path, checkout=target.repo)
+                            except Exception as exc:
+                                raise RuntimeError(
+                                    f"watch for {target.repo} failed to open {path}",
+                                ) from exc
+                    finally:
+                        lock.release()
+                finally:
+                    slot.release()
             finally:
-                lock.release()
+                slot.withdraw()
             for target in targets:
                 if stopping.is_set():
                     return
@@ -352,6 +435,7 @@ def watch_set(
                 if current != version:
                     version = current
                     desired = {target.repo: target for target in load_manifest(manifest)}
+                    generation += 1
                     logger.info("Manifest reloaded: %d repositories", len(desired))
             reconcile()
     except KeyboardInterrupt:
