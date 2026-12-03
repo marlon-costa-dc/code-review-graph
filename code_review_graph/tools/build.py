@@ -46,7 +46,7 @@ from ..incremental import (
 )
 from ..locking import WriteLock, write_lock_path
 from ..postprocessing import populate_signatures
-from ..shared_seed import SEED_PROFILE_KEY, seed_checkout
+from ..shared_seed import SEED_PROFILE_KEY, SEEDED_FROM_KEY, seed_checkout
 from ..shared_sqlite import CheckoutConnection, shared_database
 from ._common import _get_store, _resolve_root
 
@@ -90,6 +90,13 @@ def _publish_refresh(
         store.record_graph_inputs(inputs.manifest_sha256, inputs.paths, *inputs.anchor)
         result["input_manifest_sha256"] = inputs.manifest_sha256
         store.set_metadata(SEED_PROFILE_KEY, inputs.seed_profile)
+        # Later refreshes replace the record, so the seed peer lives with the graph.
+        if result.get("seeded_from"):
+            store.set_metadata(SEEDED_FROM_KEY, result["seeded_from"])
+        elif result.get("build_type") == "full":
+            store.set_metadata(SEEDED_FROM_KEY, "")
+        elif seeded_from := store.get_metadata(SEEDED_FROM_KEY):
+            result["seeded_from"] = seeded_from
     store.set_metadata(REFRESH_REQUEST_KEY, json.dumps({
         "request": inputs.request, "result": result, "finished": time.time_ns(),
     }))

@@ -26,6 +26,7 @@ _SEED_METADATA = (
     "last_updated", "last_build_type", "postprocess_level",
 )
 SEED_PROFILE_KEY = "generation_seed_profile"
+SEEDED_FROM_KEY = "generation_seeded_from"
 
 
 def seed_checkout(
