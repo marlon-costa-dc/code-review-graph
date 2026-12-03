@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.4.0-dc.13] - 2026-12-03
+
+### Fixed
+
+- The refresh and seed profiles hash only the `CRG_*` settings that change
+  what a build stores. Rotating an API key, changing a timeout or adding a
+  host's own variable no longer makes every peer incompatible.
+
 ## [2.4.0-dc.12] - 2026-12-03
 
 ### Fixed

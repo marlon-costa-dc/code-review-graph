@@ -56,19 +56,27 @@ _UPDATE_REQUIRES_GRAPH = "incremental update requires an existing graph; run bui
 logger = logging.getLogger(__name__)
 
 
+# The settings that change what a build stores. Anything else (timeouts,
+# credentials, paths, a host's own variables) leaves the index identical, so
+# it must not split refresh cooperation or seed compatibility.
+_INDEX_ENVIRONMENT = (
+    "CRG_RECURSE_SUBMODULES", "CRG_MAX_FOLLOWED_FILES",
+    "CRG_DISABLE_ENRICHMENT", "CRG_ENABLE_ENRICHMENT",
+    "CRG_MODULE_SCAN_DEPTH", "CRG_MODULE_SCAN_MAX_DIRS", "CRG_NESTED_OUTPUT_SCAN",
+    "CRG_DEPENDENT_HOPS", "CRG_LEIDEN_SEED", "CRG_EMBEDDING_MODEL",
+    "CRG_OPENAI_BASE_URL", "CRG_OPENAI_MODEL", "CRG_OPENAI_DIMENSION",
+    "CRG_OPENAI_DOCUMENT_PREFIX", "CRG_VOYAGE_BASE_URL", "CRG_VOYAGE_MODEL",
+    "CRG_VOYAGE_OUTPUT_DIMENSION", "CRG_VOYAGE_OUTPUT_DTYPE",
+)
+
+
 def _refresh_profile(
     full: bool, base: str | None, postprocess: str, recurse: bool | None,
     enrich: bool | None, follow: bool | None,
 ) -> tuple[Any, ...]:
     return (
         full, base, postprocess, recurse, enrich, follow_symlinks_enabled(follow),
-        tuple(sorted((key, value) for key, value in os.environ.items()
-                     if key.startswith("CRG_") and key not in {
-                         "CRG_REPO_ROOT", "CRG_PARSE_EXECUTOR", "CRG_SERIAL_PARSE",
-                         "CRG_PARSE_WORKERS", "CRG_FOLLOW_SYMLINKS",
-                         "CRG_DATA_DIR", "CRG_HOME", "CRG_WATCH_HEALTH_INTERVAL",
-                         "CRG_WATCH_HEALTH_STALE",
-                     })),
+        tuple((key, os.environ[key]) for key in _INDEX_ENVIRONMENT if key in os.environ),
     )
 
 
