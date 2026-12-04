@@ -294,6 +294,52 @@ def test_seed_from_a_pending_peer_recomputes_derived_data(tmp_path, monkeypatch)
     assert communities > 0
 
 
+def _published_flows(db: Path) -> list[int]:
+    import json
+    import sqlite3
+
+    with sqlite3.connect(db) as conn:
+        return [len(json.loads(data)["flows"]) for (data,) in conn.execute(
+            "SELECT data FROM crg_generation_projections ORDER BY ref",
+        )]
+
+
+def test_callbackless_watch_with_no_change_keeps_a_full_build(tmp_path, monkeypatch):
+    db = tmp_path / "shared.db"
+    monkeypatch.setenv("CRG_SHARED_DB", str(db))
+    peer, _child = _chain_repo(tmp_path)
+    assert build_or_update_graph(full_rebuild=True, repo_root=str(peer))["status"] == "ok"
+    derived = _derived(db, peer)
+    published = _published_flows(db)
+    assert derived[0] > 0
+    assert published and all(published)
+
+    _watch(db, peer)
+
+    assert _metadata(db, peer, "build_state", "postprocess_level") == ["complete", "full"]
+    assert _derived(db, peer) == derived
+    assert _published_flows(db) == published
+
+
+def test_callbackless_watch_seed_from_a_complete_peer_keeps_its_full_level(
+    tmp_path, monkeypatch,
+):
+    db = tmp_path / "shared.db"
+    monkeypatch.setenv("CRG_SHARED_DB", str(db))
+    peer, child = _chain_repo(tmp_path)
+    assert build_or_update_graph(full_rebuild=True, repo_root=str(peer))["status"] == "ok"
+
+    _watch(db, child)
+
+    assert _metadata(db, child, "build_state", "postprocess_level", "generation_seeded_from") == [
+        "complete", "full", str(peer.resolve()),
+    ]
+    assert _derived(db, child)[0] > 0
+    published = _published_flows(db)
+    assert len(published) == 2
+    assert all(published)
+
+
 def test_callbackless_watch_event_does_not_keep_a_full_claim(tmp_path, monkeypatch):
     import threading
     import time
@@ -316,8 +362,6 @@ def test_callbackless_watch_event_does_not_keep_a_full_claim(tmp_path, monkeypat
     monkeypatch.setenv("CRG_SHARED_DB", str(db))
     peer, _idle, _child = _repo_with_worktrees(tmp_path)
     assert build_or_update_graph(full_rebuild=True, repo_root=str(peer))["status"] == "ok"
-    # An update records the request the watcher's startup refresh reuses as is.
-    assert build_or_update_graph(repo_root=str(peer))["status"] == "ok"
     stop = threading.Event()
     with GraphStore(db, checkout=peer.resolve()) as store:
         watcher = start_watch_thread(peer.resolve(), store, stop_event=stop)

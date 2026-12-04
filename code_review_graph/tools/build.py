@@ -167,6 +167,12 @@ def refresh_shared_watch(
         _raise_watch_update_errors(result, "shared refresh")
         _check_watch_cancelled()
         seeded_pending = result.pop("postprocess_pending", False)
+        if seeded is not None:
+            rows_changed = seeded_pending or bool(seeded["changed_files"])
+        else:
+            rows_changed = cold or bool(
+                result["files_updated"] or result.get("stale_files_removed")
+            )
         if callback is not None:
             if seeded is None or seeded_pending:
                 _raise_watch_postprocess_warnings(callback(store))
@@ -185,7 +191,7 @@ def refresh_shared_watch(
             store.set_metadata("postprocess_level", "full")
             store.set_metadata(BUILD_STATE_KEY, BUILD_COMPLETE)
             result.update(status="ok", build_type="incremental", base_resolved=base)
-        else:
+        elif rows_changed:
             # The stored rows are whole and still publishable, but nothing
             # derived from them ran: record that, so no reader takes it as full.
             store.set_metadata("postprocess_level", "none")
@@ -193,6 +199,15 @@ def refresh_shared_watch(
             result.update(
                 status="ok", build_type="incremental", base_resolved=base,
                 postprocess_level="none",
+            )
+        else:
+            # No row changed, so the derived data stored with them still
+            # holds: keep its level, and a seed keeps its complete peer's.
+            if seeded is not None:
+                store.set_metadata(BUILD_STATE_KEY, BUILD_COMPLETE)
+            result.update(
+                status="ok", build_type="incremental", base_resolved=base,
+                postprocess_level=store.get_metadata("postprocess_level"),
             )
         if request != _refresh_request(root, None, follow, profile):
             raise _WatchPublicationSupersededError(
