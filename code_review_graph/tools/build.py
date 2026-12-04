@@ -149,6 +149,10 @@ def refresh_shared_watch(
                 store, profile=request.seed_profile, files=request.files,
                 head=request.anchor[1], manifest=request.manifest_sha256,
             )
+            if seeded is not None:
+                # Lineage is a fact of the stored graph, recorded even when no
+                # callback publishes this refresh; later refreshes report it.
+                store.set_metadata(SEEDED_FROM_KEY, seeded["seeded_from"])
             result = seeded if seeded is not None else full_build(
                 root, store, follow_symlinks=follow,
             )

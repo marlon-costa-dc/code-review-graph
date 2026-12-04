@@ -108,3 +108,21 @@ def test_watch_refresh_seeds_without_a_postprocess_callback(tmp_path, monkeypatc
         refresh_shared_watch(child.resolve(), store, None, None)
         assert store.get_metadata("git_head_sha")
         assert store.has_nodes()
+
+
+def test_watch_seed_without_a_callback_keeps_seeded_from(tmp_path, monkeypatch):
+    from code_review_graph.graph import GraphStore
+    from code_review_graph.tools.build import refresh_shared_watch
+
+    db = tmp_path / "shared.db"
+    monkeypatch.setenv("CRG_SHARED_DB", str(db))
+    peer, _idle, child = _repo_with_worktrees(tmp_path)
+    assert build_or_update_graph(full_rebuild=True, repo_root=str(peer))["status"] == "ok"
+
+    with GraphStore(db, checkout=child.resolve()) as store:
+        refresh_shared_watch(child.resolve(), store, None, None)
+
+    updated = build_or_update_graph(repo_root=str(child))
+
+    assert updated["status"] == "ok"
+    assert updated["seeded_from"] == str(peer.resolve())
