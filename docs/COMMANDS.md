@@ -447,7 +447,7 @@ code-review-graph prune --apply --compact
 
 The first command previews unbound graph generations, parser facts, input
 manifests, and vectors. A generation stays live while a branch or worktree
-binds it. Live file hashes protect parser facts, and verified input manifests
+binds it; the build that moves its last binding retires it. Live file hashes protect parser facts, and verified input manifests
 follow their checkout and ref. The orphan age for facts and manifests starts
 when an applied maintenance pass first sees them unbound.
 

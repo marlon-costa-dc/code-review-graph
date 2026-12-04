@@ -994,17 +994,54 @@ main()
     assert symbols() == {"replacement_symbol"}
     current = publication()
     assert len(current[0] - previous[0]) == 1
-    assert current[1] != previous[1] and current[2] == 2
+    # The update retired the generation it replaced; prune finds none left.
+    assert current[1] != previous[1] and current[2] == 1
     gc_env = {**env, "CRG_RETENTION_DAYS": "0"}
-    for flags, expected in (((), 2), (("--apply", "--compact"), 1)):
+    for flags in ((), ("--apply", "--compact")):
         report = subprocess.check_output(
             [*cli, "prune", *flags], env=gc_env, text=True, timeout=30,
         )
-        assert "orphan generations -1" in report
+        assert "orphan generations -0" in report
         assert "orphan parser facts -2, orphan manifests -1" in report
-        assert publication()[1:] == (current[1], expected)
+        assert publication()[1:] == (current[1], 1)
     assert symbols() == {"replacement_symbol"}
     assert list(tmp_path.rglob("*.db")) == [tmp_path / "shared.db"]
+
+
+def test_shared_build_retires_the_generation_it_replaces(tmp_path):
+    repo = _make_fixture_repo(tmp_path)
+    database = tmp_path / "shared.db"
+    env = {**_server_env(tmp_path / "home"), "CRG_SERIAL_PARSE": "1",
+           "CRG_SHARED_DB": str(database)}
+
+    def run(*args):
+        subprocess.check_output(
+            [sys.executable, "-m", "code_review_graph", *args, "--repo", str(repo)],
+            env=env, text=True, timeout=20,
+        )
+
+    def generations():
+        with sqlite3.connect(database) as db:
+            return (
+                db.execute("SELECT generation_id FROM crg_generation_bindings").fetchall(),
+                db.execute("SELECT id FROM crg_graph_generations").fetchall(),
+                db.execute("SELECT COUNT(*) FROM crg_generation_unbound").fetchone()[0],
+                db.execute(
+                    "SELECT COUNT(*) FROM crg_generation_payloads p WHERE NOT EXISTS "
+                    "(SELECT 1 FROM crg_generation_members m WHERE m.payload_id=p.id)",
+                ).fetchone()[0],
+            )
+
+    source = repo / "pkg" / "view.py"
+    source.write_text("def previous_symbol(): return 1\n", encoding="utf-8")
+    run("build")
+    first = generations()
+    assert first[0] == first[1] and first[2:] == (0, 0)
+    source.write_text("def replacement_symbol(): return 2\n", encoding="utf-8")
+    run("update")
+    bound, stored, unbound, loose = generations()
+    assert bound != first[0]
+    assert bound == stored and (unbound, loose) == (0, 0)
 
 
 @pytest.mark.parametrize("outcome", ["reused", "crash", "different-profile", "new-edit"])
