@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 import code_review_graph.embeddings as embeddings_module
+from code_review_graph import shared_vectors
 from code_review_graph.graph import GraphStore, node_to_dict
 from code_review_graph.incremental import full_build, get_db_path, incremental_update
 from code_review_graph.parser import CodeParser, NodeInfo
@@ -314,12 +315,9 @@ def test_embedding_search_filters_before_its_limit(
 
     monkeypatch.setattr(embeddings_module, "get_provider", lambda *args, **kwargs: None)
     with embeddings_module.EmbeddingStore(store.db_path) as index:
-        index._conn.executemany(
-            "INSERT INTO embeddings (qualified_name, vector, text_hash, provider) "
-            "VALUES (?, ?, ?, ?)",
-            [(qn, b"\x00" * 4, "h", "test") for qn, _ in ranked],
+        shared_vectors.link(
+            index._conn, [(qn, b"\x00" * 4, "h", "test") for qn, _ in ranked], (), set(),
         )
-        index._conn.commit()
 
     class FakeEmbeddingStore:
         available = True
