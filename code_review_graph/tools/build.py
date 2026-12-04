@@ -127,7 +127,10 @@ def refresh_shared_watch(
             missing = [
                 path for path in request.files if normalize_file_path(root / path) not in indexed
             ]
-        if not missing and (completed := store.get_metadata(REFRESH_REQUEST_KEY)) and (
+        # A refresh published without post-processing completes a callback-less
+        # watch only; a watch that post-processes must not reuse it.
+        reusable = callback is None or read_build_state(store) != POSTPROCESS_PENDING
+        if reusable and not missing and (completed := store.get_metadata(REFRESH_REQUEST_KEY)) and (
             json.loads(completed)["request"] == request.request
             and store.get_metadata(SEED_PROFILE_KEY) == request.seed_profile
         ):
@@ -163,8 +166,9 @@ def refresh_shared_watch(
             )
         _raise_watch_update_errors(result, "shared refresh")
         _check_watch_cancelled()
+        seeded_pending = result.pop("postprocess_pending", False)
         if callback is not None:
-            if seeded is None:
+            if seeded is None or seeded_pending:
                 _raise_watch_postprocess_warnings(callback(store))
             elif seeded["changed_files"]:
                 affected = seeded["changed_files"] + seeded["dependent_files"]
@@ -180,16 +184,21 @@ def refresh_shared_watch(
                     _raise_watch_postprocess_warnings(callback(store, embeddings_only=True))
             store.set_metadata("postprocess_level", "full")
             store.set_metadata(BUILD_STATE_KEY, BUILD_COMPLETE)
-            if request != _refresh_request(root, None, follow, profile):
-                raise _WatchPublicationSupersededError(
-                    f"Checkout changed during shared watch refresh: {root}"
-                )
             result.update(status="ok", build_type="incremental", base_resolved=base)
-            _publish_refresh(store, request, result)
-        elif request.anchor != _git_branch_info(root):
-            raise _WatchPublicationSupersededError(
-                f"Git reference changed during shared watch refresh: {root}"
+        else:
+            # The stored rows are whole and still publishable, but nothing
+            # derived from them ran: record that, so no reader takes it as full.
+            store.set_metadata("postprocess_level", "none")
+            store.set_metadata(BUILD_STATE_KEY, POSTPROCESS_PENDING)
+            result.update(
+                status="ok", build_type="incremental", base_resolved=base,
+                postprocess_level="none",
             )
+        if request != _refresh_request(root, None, follow, profile):
+            raise _WatchPublicationSupersededError(
+                f"Checkout changed during shared watch refresh: {root}"
+            )
+        _publish_refresh(store, request, result)
         _check_watch_cancelled()
 
 
@@ -812,6 +821,7 @@ def build_or_update_graph(
                 )
                 if (
                     same_seed and prior["request"] == request.request
+                    and (postprocess == "none" or read_build_state(store) != POSTPROCESS_PENDING)
                     and (store.checkout is None
                          or store.get_metadata(SEED_PROFILE_KEY) == request.seed_profile)
                     and request == _refresh_request(
@@ -869,14 +879,18 @@ def build_or_update_graph(
                         summary=(f"Seeded from {seeded['seeded_from']}; "
                                  f"re-parsed {seeded['files_parsed']} files."),
                     )
-                    if seeded["changed_files"]:
+                    pending = seeded.pop("postprocess_pending", False)
+                    if seeded["changed_files"] or pending:
                         warnings = _run_postprocess(
                             store, seeded, postprocess, full_rebuild=False,
-                            changed_files=seeded["changed_files"] + seeded["dependent_files"],
+                            changed_files=None if pending else (
+                                seeded["changed_files"] + seeded["dependent_files"]
+                            ),
                             repo_root=str(root), embedding_provider=embedding_provider,
                             embedding_model=embedding_model,
                             entry_point_qns=seeded.pop("flow_entry_point_qns", None),
-                            communities_were_affected=seeded["communities_were_affected"],
+                            communities_were_affected=pending
+                            or seeded["communities_were_affected"],
                         )
                         _raise_watch_postprocess_warnings({"warnings": warnings})
                     store.set_metadata(BUILD_STATE_KEY, BUILD_COMPLETE)

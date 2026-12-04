@@ -126,3 +126,80 @@ def test_watch_seed_without_a_callback_keeps_seeded_from(tmp_path, monkeypatch):
 
     assert updated["status"] == "ok"
     assert updated["seeded_from"] == str(peer.resolve())
+
+
+def _watch(db: Path, checkout: Path, callback=None) -> None:
+    from code_review_graph.graph import GraphStore
+    from code_review_graph.tools.build import refresh_shared_watch
+
+    with GraphStore(db, checkout=checkout.resolve()) as store:
+        refresh_shared_watch(checkout.resolve(), store, None, callback)
+
+
+def _metadata(db: Path, checkout: Path, *keys: str) -> list[str | None]:
+    from code_review_graph.graph import GraphStore
+
+    with GraphStore(db, checkout=checkout.resolve(), read_only=True) as store:
+        return [store.get_metadata(key) for key in keys]
+
+
+def test_callbackless_watch_publishes_a_pending_seed_peer(tmp_path, monkeypatch):
+    import json
+
+    from code_review_graph.build_state import REFRESH_REQUEST_KEY
+
+    db = tmp_path / "shared.db"
+    monkeypatch.setenv("CRG_SHARED_DB", str(db))
+    peer, _idle, child = _repo_with_worktrees(tmp_path)
+
+    _watch(db, peer)
+
+    state, level, record = _metadata(
+        db, peer, "build_state", "postprocess_level", REFRESH_REQUEST_KEY,
+    )
+    assert (state, level) == ("postprocess-pending", "none")
+    published = json.loads(record)["result"]
+    assert published["generation_sha256"]
+    assert published["postprocess_level"] == "none"
+
+    seeded = build_or_update_graph(full_rebuild=True, repo_root=str(child))
+
+    assert seeded["build_type"] == "seed"
+    assert seeded["seeded_from"] == str(peer.resolve())
+    assert seeded["postprocess_level"] == "full"
+    assert _metadata(db, child, "build_state", "postprocess_level") == ["complete", "full"]
+
+
+def test_watch_with_callback_does_not_reuse_a_pending_refresh(tmp_path, monkeypatch):
+    db = tmp_path / "shared.db"
+    monkeypatch.setenv("CRG_SHARED_DB", str(db))
+    peer, _idle, _child = _repo_with_worktrees(tmp_path)
+    _watch(db, peer)
+    calls: list[dict] = []
+
+    def postprocess(_store, **kwargs):
+        calls.append(kwargs)
+        return {}
+
+    _watch(db, peer, postprocess)
+
+    assert calls == [{}]
+    assert _metadata(db, peer, "build_state", "postprocess_level") == ["complete", "full"]
+
+
+def test_seed_that_reparses_files_does_not_claim_full_postprocessing(tmp_path, monkeypatch):
+    db = tmp_path / "shared.db"
+    monkeypatch.setenv("CRG_SHARED_DB", str(db))
+    peer, _idle, child = _repo_with_worktrees(tmp_path)
+    assert build_or_update_graph(full_rebuild=True, repo_root=str(peer))["status"] == "ok"
+    (child / "a.py").write_text("def a():\n    return 2\n", encoding="utf-8")
+    seen: list[tuple[str | None, str | None]] = []
+
+    def postprocess(store, **_kwargs):
+        seen.append((store.get_metadata("build_state"), store.get_metadata("postprocess_level")))
+        return {}
+
+    _watch(db, child, postprocess)
+
+    assert seen == [("postprocess-pending", "none")]
+    assert _metadata(db, child, "generation_seeded_from") == [str(peer.resolve())]
