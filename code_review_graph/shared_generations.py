@@ -198,13 +198,31 @@ def publish(
                 "DELETE FROM crg_graph_input_bindings WHERE checkout=? AND ref=?",
                 (checkout, ref),
             )
-        conn.execute(
-            "INSERT OR IGNORE INTO crg_generation_unbound "
-            "SELECT ?, ? WHERE NOT EXISTS "
-            "(SELECT 1 FROM crg_generation_bindings WHERE generation_id=?)",
-            (previous[0], time.time(), previous[0]),
-        )
+        _retire(conn, previous[0])
     return key.hex()
+
+
+def _retire(conn: Connection, generation: int) -> None:
+    """Collect a replaced generation once no branch or worktree binds it."""
+    if conn.execute(
+        "SELECT 1 FROM crg_generation_bindings WHERE generation_id=?", (generation,),
+    ).fetchone():
+        return
+    payloads = [row[0] for row in conn.execute(
+        "SELECT payload_id FROM crg_generation_members WHERE generation_id=?", (generation,),
+    )]
+    for table, column in (
+        ("crg_generation_members", "generation_id"),
+        ("crg_generation_unbound", "generation_id"),
+        ("crg_graph_generations", "id"),
+    ):
+        conn.execute(f"DELETE FROM {table} WHERE {column}=?", (generation,))
+    # Payloads shared with any other generation stay interned.
+    conn.executemany(
+        "DELETE FROM crg_generation_payloads WHERE id=? AND NOT EXISTS "
+        "(SELECT 1 FROM crg_generation_members WHERE payload_id=?)",
+        ((payload, payload) for payload in payloads),
+    )
 
 
 def _binding(conn: Connection, root: Path, ref: str) -> tuple[int, str, str]:
