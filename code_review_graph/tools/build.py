@@ -880,7 +880,10 @@ def build_or_update_graph(
                                  f"re-parsed {seeded['files_parsed']} files."),
                     )
                     pending = seeded.pop("postprocess_pending", False)
+                    flow_entries = seeded.pop("flow_entry_point_qns", None)
                     if seeded["changed_files"] or pending:
+                        # A pending peer owes derived data across the whole graph,
+                        # so nothing incremental may stand in for the full pass.
                         warnings = _run_postprocess(
                             store, seeded, postprocess, full_rebuild=False,
                             changed_files=None if pending else (
@@ -888,9 +891,9 @@ def build_or_update_graph(
                             ),
                             repo_root=str(root), embedding_provider=embedding_provider,
                             embedding_model=embedding_model,
-                            entry_point_qns=seeded.pop("flow_entry_point_qns", None),
-                            communities_were_affected=pending
-                            or seeded["communities_were_affected"],
+                            entry_point_qns=None if pending else flow_entries,
+                            communities_were_affected=not pending
+                            and seeded["communities_were_affected"],
                         )
                         _raise_watch_postprocess_warnings({"warnings": warnings})
                     store.set_metadata(BUILD_STATE_KEY, BUILD_COMPLETE)

@@ -33,6 +33,7 @@ from . import install_plan
 from .build_state import (
     BUILD_COMPLETE,
     BUILD_STATE_KEY,
+    POSTPROCESS_PENDING,
     advance_to_postprocess_pending,
 )
 from .constants import GIT_TIMEOUT as _GIT_TIMEOUT
@@ -4496,6 +4497,10 @@ def _create_watch_handler(
                                 if store.checkout is not None:
                                     store.set_metadata("postprocess_level", "full")
                                     store.set_metadata(BUILD_STATE_KEY, BUILD_COMPLETE)
+                            elif store.checkout is not None:
+                                # Nothing derived these rows: no peer may seed them as full.
+                                store.set_metadata("postprocess_level", "none")
+                                store.set_metadata(BUILD_STATE_KEY, POSTPROCESS_PENDING)
                             if anchor is not None:
                                 if _git_branch_info(repo_root) != anchor:
                                     raise _WatchPublicationSupersededError(
