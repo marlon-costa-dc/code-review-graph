@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import sqlite3
 import subprocess
 from contextlib import ExitStack
@@ -178,13 +179,23 @@ def _not_built_response(root: Path | None = None) -> dict[str, Any]:
 
         health = read_watch_health(root) or {}
         phase = health.get("phase")
-        if (health.get("repo") == str(root) and not health.get("stalled")
-                and phase in ("queued", "initial-build", "waiting-for-seed")
-                and isinstance(health.get("pid"), int) and health["pid"] > 0
-                and pid_alive(health["pid"])):
-            message = health.get("detail") or f"Preparing graph for {root} ({phase})."
-            return {"status": "pending", "repo": str(root), "phase": phase,
-                    "message": message, "summary": message}
+        managed = os.environ.get("CRG_WATCH_MANAGED") == "1"
+        if not health and managed:
+            message = f"Awaiting the first watcher publication for {root}."
+            return {"status": "pending", "repo": str(root), "phase": "awaiting-admission",
+                    "summary": message, "message": message}
+        pid = health.get("pid")
+        if health and health.get("repo") == str(root):
+            alive = type(pid) is int and pid > 0 and pid_alive(pid) and not health.get("stalled")
+            if alive and phase in ("queued", "initial-build", "waiting-for-seed"):
+                message = health.get("detail") or f"Preparing graph for {root} ({phase})."
+                return {"status": "pending", "repo": str(root), "phase": phase,
+                        "message": message, "summary": message}
+            if managed:
+                return _error_response(
+                    f"Watcher for {root} has no published graph (phase={phase}, alive={alive}).",
+                    repo=str(root),
+                )
     return {
         "status": "not_built",
         "message": "Graph not built — run build_or_update_graph_tool first.",

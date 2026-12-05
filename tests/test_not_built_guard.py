@@ -295,6 +295,9 @@ def test_shared_read_reports_checkout_being_prepared(tmp_path, monkeypatch):
     root = _make_unbuilt_repo(tmp_path)
     monkeypatch.setenv("CRG_SHARED_DB", str(tmp_path / "shared.db"))
     monkeypatch.setenv("CRG_HOME", str(tmp_path / "state"))
+    monkeypatch.setenv("CRG_WATCH_MANAGED", "1")
+    queued = query_graph(pattern="callers_of", target="anything", repo_root=str(root))
+    assert queued["phase"] == "awaiting-admission"
     supervisor = _WatchSupervisor(root, watch_health_path(root))
     supervisor.report_health(
         observer_alive=True, phase="waiting-for-seed", detail="profile_mismatch",
