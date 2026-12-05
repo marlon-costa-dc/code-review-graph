@@ -47,7 +47,7 @@ from ..incremental import (
 )
 from ..locking import WriteLock, write_lock_path
 from ..postprocessing import populate_signatures
-from ..shared_seed import SEED_PROFILE_KEY, SEEDED_FROM_KEY, seed_checkout
+from ..shared_seed import SEED_PROFILE_KEY, SEEDED_FROM_KEY, record_seed_origin, seed_checkout
 from ..shared_sqlite import CheckoutConnection, shared_database
 from ._common import _get_store, _resolve_root
 
@@ -96,6 +96,7 @@ def _publish_refresh(
         result["generation_sha256"] = store.publish_generation(
             *inputs.anchor, seeded_generation=result.pop("seeded_generation", None),
         )
+        record_seed_origin(store, store.checkout)
         store.record_graph_inputs(inputs.manifest_sha256, inputs.paths, *inputs.anchor)
         result["input_manifest_sha256"] = inputs.manifest_sha256
         store.set_metadata(SEED_PROFILE_KEY, inputs.seed_profile)
@@ -113,7 +114,7 @@ def _publish_refresh(
 
 def refresh_shared_watch(
     root: Path, store: GraphStore, follow: bool | None, callback,
-    *, initialize_embeddings: bool = False,
+    *, initialize_embeddings: bool = False, preferred: Path | None = None,
 ) -> None:
     """Publish a watcher update while the caller holds the shared writer lock."""
     profile = _refresh_profile(False, None, "full", None, None, follow)
@@ -147,7 +148,7 @@ def refresh_shared_watch(
         if cold:
             seeded = seed_checkout(
                 store, profile=request.seed_profile, files=request.files,
-                head=request.anchor[1], manifest=request.manifest_sha256,
+                head=request.anchor[1], manifest=request.manifest_sha256, preferred=preferred,
             )
             if seeded is not None:
                 # Lineage is a fact of the stored graph, recorded even when no

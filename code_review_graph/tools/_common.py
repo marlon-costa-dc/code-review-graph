@@ -166,13 +166,25 @@ def _graph_is_built(store: GraphStore) -> bool:
     metadata row is present. The marker check ensures a legitimately empty repo
     that was actually built is not mistaken for a never-built repo.
     """
-    if store.get_stats().total_nodes > 0:
+    if store.has_nodes():
         return True
     return any(store.get_metadata(key) for key in _BUILD_MARKER_KEYS)
 
 
-def _not_built_response() -> dict[str, Any]:
+def _not_built_response(root: Path | None = None) -> dict[str, Any]:
     """Standard response returned by read tools when the graph is not built."""
+    if root is not None and shared_database() is not None:
+        from ..daemon import pid_alive, read_watch_health
+
+        health = read_watch_health(root) or {}
+        phase = health.get("phase")
+        if (health.get("repo") == str(root) and not health.get("stalled")
+                and phase in ("queued", "initial-build", "waiting-for-seed")
+                and isinstance(health.get("pid"), int) and health["pid"] > 0
+                and pid_alive(health["pid"])):
+            message = health.get("detail") or f"Preparing graph for {root} ({phase})."
+            return {"status": "pending", "repo": str(root), "phase": phase,
+                    "message": message, "summary": message}
     return {
         "status": "not_built",
         "message": "Graph not built — run build_or_update_graph_tool first.",
@@ -196,12 +208,12 @@ def _get_store_for_read(
     # A missing db file means the graph was never built. Opening GraphStore
     # would silently create an empty db, so short-circuit before that happens.
     if not Path(db_path).exists():
-        return None, None, _not_built_response()
+        return None, None, _not_built_response(root)
     if db_path == shared_database():
         try:
             store = GraphStore(db_path, checkout=root, read_only=True)
         except UnbuiltCheckoutError:
-            return None, None, _not_built_response()
+            return None, None, _not_built_response(root)
     else:
         store, root = _get_store(str(root), db_path=db_path)
     try:
@@ -211,7 +223,7 @@ def _get_store_for_read(
         store.close()
         raise
     store.close()
-    return None, None, _not_built_response()
+    return None, None, _not_built_response(root)
 
 
 def _select_generation(

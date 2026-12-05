@@ -49,6 +49,7 @@ class WatchTarget:
 
     repo: Path
     data_dir: Path
+    seed_from: Path | None = None
 
 
 def load_manifest(path: Path) -> tuple[WatchTarget, ...]:
@@ -68,14 +69,18 @@ def load_manifest(path: Path) -> tuple[WatchTarget, ...]:
     shared = shared_database()
     targets: list[WatchTarget] = []
     for entry in entries:
-        if not isinstance(entry, dict) or set(entry) != {"repo", "data_dir"}:
+        if not isinstance(entry, dict) or set(entry) - {"seed_from"} != {"repo", "data_dir"}:
             raise ValueError(
                 f"watch manifest {path}: every entry needs exactly 'repo' and 'data_dir'"
             )
         repo, data_dir = Path(entry["repo"]), Path(entry["data_dir"])
         if not repo.is_absolute() or not data_dir.is_absolute():
             raise ValueError(f"watch manifest {path}: paths must be absolute: {entry}")
-        target = WatchTarget(repo=repo.resolve(strict=True), data_dir=data_dir.resolve())
+        origin = entry.get("seed_from")
+        if origin is not None and (not isinstance(origin, str) or not Path(origin).is_absolute()):
+            raise ValueError(f"watch manifest {path}: seed_from must be an absolute checkout path")
+        target = WatchTarget(repo.resolve(strict=True), data_dir.resolve(),
+                             Path(origin).resolve() if origin else None)
         if shared is None and not (target.data_dir / _DATABASE_NAME).is_file():
             raise ValueError(
                 f"watch manifest {path}: no graph at {target.data_dir / _DATABASE_NAME}; "
@@ -299,19 +304,35 @@ def watch_set(
     changed = threading.Event()
     observer = ConfigWatcher(manifest, changed.set)
 
+    from .incremental import _watch_health_path, _WatchSupervisor
+    from .shared_seed import SeedUnavailableError
+
     def run(watcher: _Watcher, store: GraphStore | None) -> None:
         try:
             if store is None:
                 store = GraphStore(watcher.target.data_dir / _DATABASE_NAME)
             while True:
-                watch(
-                    watcher.target.repo,
-                    store,
-                    on_files_updated=on_files_updated,
-                    stop_event=watcher.slot.cancel,
-                    startup_lock=watcher.slot,
-                    initialize_embeddings=initialize_embeddings,
-                )
+                try:
+                    watch(
+                        watcher.target.repo,
+                        store,
+                        on_files_updated=on_files_updated,
+                        stop_event=watcher.slot.cancel,
+                        startup_lock=watcher.slot,
+                        initialize_embeddings=initialize_embeddings,
+                        seed_from=watcher.target.seed_from,
+                    )
+                except SeedUnavailableError as exc:
+                    logger.warning("%s", exc)
+                    supervisor = _WatchSupervisor(
+                        watcher.target.repo, health_path=_watch_health_path(watcher.target.repo),
+                    )
+                    supervisor.report_health(observer_alive=True, phase="waiting-for-seed",
+                                             detail=str(exc), force=True)
+                    if watcher.stop.wait(30):
+                        break
+                    watcher.slot = startup.ticket(watcher.slot.generation)
+                    continue
                 if watcher.stop.is_set() or not watcher.slot.cancel.is_set():
                     break
                 # A newer admission preempted this startup; its refresh rolled

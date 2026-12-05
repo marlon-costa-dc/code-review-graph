@@ -126,3 +126,34 @@ def test_watch_seed_without_a_callback_keeps_seeded_from(tmp_path, monkeypatch):
 
     assert updated["status"] == "ok"
     assert updated["seeded_from"] == str(peer.resolve())
+
+
+def test_watch_waits_for_published_compatible_peer(tmp_path, monkeypatch):
+    import pytest
+
+    from code_review_graph.graph import GraphStore
+    from code_review_graph.shared_seed import SeedUnavailableError
+    from code_review_graph.tools.build import refresh_shared_watch
+
+    db = tmp_path / "shared.db"
+    monkeypatch.setenv("CRG_SHARED_DB", str(db))
+    primary, _, child = _repo_with_worktrees(tmp_path)
+    assert build_or_update_graph(full_rebuild=True, repo_root=str(primary))["status"] == "ok"
+    with GraphStore(db, checkout=child) as store:
+        with monkeypatch.context() as settings:
+            settings.setenv("CRG_LEIDEN_SEED", "789")
+            with pytest.raises(SeedUnavailableError, match="profile_mismatch"):
+                refresh_shared_watch(child, store, None, None, preferred=primary)
+        assert not store.has_nodes()
+        refresh_shared_watch(child, store, None, None, preferred=primary)
+        assert store.get_metadata("generation_seeded_from") == str(primary)
+
+
+def test_seed_survives_removing_the_only_indexed_worktree(tmp_path, monkeypatch):
+    monkeypatch.setenv("CRG_SHARED_DB", str(tmp_path / "shared.db"))
+    primary, origin, child = _repo_with_worktrees(tmp_path)
+    assert build_or_update_graph(full_rebuild=True, repo_root=str(origin))["status"] == "ok"
+    _git(primary, "worktree", "remove", str(origin))
+    result = build_or_update_graph(full_rebuild=True, repo_root=str(child))
+    assert result["seeded_from"] == str(origin)
+    assert result["files_parsed"] == 0

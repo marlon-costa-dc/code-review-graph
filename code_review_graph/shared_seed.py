@@ -33,9 +33,25 @@ SEED_PROFILE_KEY = "generation_seed_profile"
 SEEDED_FROM_KEY = "generation_seeded_from"
 
 
+class SeedUnavailableError(GraphStoreError):
+    """An indexed project currently has no compatible seed generation."""
+
+
+def record_seed_origin(store: GraphStore, root: Path) -> None:
+    """Retain published project identity when a linked checkout is retired."""
+    store._conn.execute(
+        "CREATE TABLE IF NOT EXISTS crg_seed_origins "
+        "(scope TEXT, root TEXT, PRIMARY KEY(scope, root)) WITHOUT ROWID"
+    )
+    store._conn.executemany(
+        "INSERT OR IGNORE INTO crg_seed_origins VALUES (?, ?)",
+        [(scope, str(root)) for scope in repository_scopes(root)],
+    )
+
+
 def seed_checkout(
     store: GraphStore, *, profile: str, manifest: str, files: dict[str, str], head: str,
-    source: str = "auto", enrich: bool | None = None,
+    source: str = "auto", enrich: bool | None = None, preferred: Path | None = None,
 ) -> dict[str, Any] | None:
     """Restore a complete peer graph and update only divergent file inputs."""
     root = store.checkout
@@ -43,13 +59,33 @@ def seed_checkout(
         if source != "auto":
             raise GraphStoreError("An explicit seed requires an empty shared checkout")
         return None
-    if not head or not profile:
-        if source != "auto":
-            raise GraphStoreError("Seeding requires Git and a portable full indexing profile")
+    if (not head or not profile) and source != "auto":
+        raise GraphStoreError("Seeding requires Git and a portable full indexing profile")
+
+    if not head:
         return None
 
+    known_project = False
     if source == "auto":
         peers = [checkout.root for checkout in discover_worktrees(root) if checkout.root != root]
+        if store._conn.execute(
+            "SELECT 1 FROM sqlite_schema WHERE name='crg_seed_origins'"
+        ).fetchone():
+            scopes = repository_scopes(root)
+            marks = ", ".join("?" for _ in scopes)
+            published = store._conn.execute(
+                f"SELECT DISTINCT root FROM crg_seed_origins WHERE scope IN ({marks})", scopes,
+            )
+            for (path,) in published:
+                known_project = True
+                origin = Path(path)
+                if origin != root and origin not in peers and (
+                    not origin.exists() or not set(scopes).isdisjoint(repository_scopes(origin))
+                ):
+                    peers.append(origin)
+        if preferred in peers:
+            peers.remove(preferred)
+            peers.insert(0, preferred)
     else:
         peer = Path(source).expanduser()
         if not peer.is_absolute() or not peer.is_dir() or peer.resolve() == root:
@@ -59,7 +95,7 @@ def seed_checkout(
             raise GraphStoreError(f"Seed checkout {peer} does not share a Git identity with {root}")
         peers = [peer]
 
-    seed: tuple[Path, str, str, dict[str, str]] | None = None
+    seed: tuple[Path, str, str, dict[str, str], bool] | None = None
     # Every peer ends in exactly one bucket, so the counts always sum to len(peers).
     outcomes: Counter[str] = Counter()
     for index, peer in enumerate(peers):
@@ -69,13 +105,17 @@ def seed_checkout(
             outcomes["unbuilt"] += 1
             continue
         with candidate:
+            if not (candidate.get_metadata("last_build_type") or candidate.has_nodes()
+                    or candidate.get_metadata(BUILD_STATE_KEY)):
+                outcomes["unbuilt"] += 1
+                continue
             if candidate.get_metadata(BUILD_STATE_KEY) != BUILD_COMPLETE:
                 outcomes["incomplete"] += 1
                 continue
             if candidate.get_metadata("postprocess_level") != "full":
                 outcomes["partial_postprocess"] += 1
                 continue
-            if candidate.get_metadata(SEED_PROFILE_KEY) != profile:
+            if not profile or candidate.get_metadata(SEED_PROFILE_KEY) != profile:
                 outcomes["profile_mismatch"] += 1
                 continue
             base_head = candidate.get_metadata("git_head_sha")
@@ -94,10 +134,10 @@ def seed_checkout(
             if seed is None or exact:
                 if seed is not None:
                     outcomes["compatible_unused"] += 1
-                seed = peer, ref, base_head, metadata
+                seed = peer, ref, base_head, metadata, exact
             else:
                 outcomes["compatible_unused"] += 1
-            if exact:
+            if exact or peer == preferred:
                 outcomes["unvisited"] += len(peers) - index - 1
                 break
     if seed is not None:
@@ -108,6 +148,10 @@ def seed_checkout(
                 f"Seed checkout {source} has no compatible complete generation "
                 f"({_describe(outcomes)})"
             )
+        if known_project or any(reason != "unbuilt" for reason in outcomes):
+            raise SeedUnavailableError(
+                f"No compatible published graph for {root} ({_describe(outcomes)})"
+            )
         if peers:
             logger.warning(
                 "No compatible seed for %s among %d peer checkouts (%s); building from source",
@@ -117,16 +161,18 @@ def seed_checkout(
     logger.info("Seeding %s from %s (%d peers: %s)", root, seed[0], len(peers),
                 _describe(outcomes))
 
-    peer, ref, base_head, metadata = seed
+    peer, ref, base_head, metadata, exact = seed
     generation = store.seed_generation(peer, ref, base_head)
     for key, value in metadata.items():
         store.set_metadata(key, value)
 
-    prefix = normalize_file_path(root).rstrip("/") + "/"
-    previous = {path.removeprefix(prefix): digest
-                for path, digest in store.get_file_hashes().items()}
-    changed = sorted(path for path in previous.keys() | files.keys()
-                     if previous.get(path) != files.get(path))
+    changed = []
+    if not exact:
+        prefix = normalize_file_path(root).rstrip("/") + "/"
+        previous = {path.removeprefix(prefix): digest
+                    for path, digest in store.get_file_hashes().items()}
+        changed = sorted(path for path in previous.keys() | files.keys()
+                         if previous.get(path) != files.get(path))
     result: dict[str, Any] = {
         "files_parsed": 0, "files_updated": 0, "changed_files": [], "errors": [],
     }
