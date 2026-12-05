@@ -148,7 +148,8 @@ def refresh_shared_watch(
         if cold:
             seeded = seed_checkout(
                 store, profile=request.seed_profile, files=request.files,
-                head=request.anchor[1], manifest=request.manifest_sha256, preferred=preferred,
+                head=request.anchor[1], manifest=request.manifest_sha256,
+                preferred=preferred, admission=True,
             )
             if seeded is not None:
                 # Lineage is a fact of the stored graph, recorded even when no

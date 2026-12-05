@@ -52,6 +52,7 @@ def record_seed_origin(store: GraphStore, root: Path) -> None:
 def seed_checkout(
     store: GraphStore, *, profile: str, manifest: str, files: dict[str, str], head: str,
     source: str = "auto", enrich: bool | None = None, preferred: Path | None = None,
+    admission: bool = False,
 ) -> dict[str, Any] | None:
     """Restore a complete peer graph and update only divergent file inputs."""
     root = store.checkout
@@ -62,7 +63,7 @@ def seed_checkout(
     if (not head or not profile) and source != "auto":
         raise GraphStoreError("Seeding requires Git and a portable full indexing profile")
 
-    if not head:
+    if not head or (not profile and not admission):
         return None
 
     known_project = False
@@ -148,7 +149,7 @@ def seed_checkout(
                 f"Seed checkout {source} has no compatible complete generation "
                 f"({_describe(outcomes)})"
             )
-        if known_project or any(reason != "unbuilt" for reason in outcomes):
+        if admission and (known_project or any(reason != "unbuilt" for reason in outcomes)):
             raise SeedUnavailableError(
                 f"No compatible published graph for {root} ({_describe(outcomes)})"
             )
