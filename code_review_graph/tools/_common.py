@@ -14,6 +14,7 @@ from typing import Any, TypedDict
 
 from pydantic_core import to_json
 
+from ..build_state import BUILD_COMPLETE, BUILD_STATE_KEY
 from ..graph import GraphStore, _sanitize_name
 from ..incremental import find_project_root, get_db_path
 from ..parser import normalize_file_path
@@ -205,7 +206,7 @@ def _not_built_response(root: Path | None = None) -> dict[str, Any]:
 
 
 def _get_store_for_read(
-    repo_root: str | None = None,
+    repo_root: str | None = None, *, generation_ref: str | None = None,
 ) -> tuple[GraphStore | None, Path | None, dict[str, Any] | None]:
     """Open the store for a read tool, guarding against an unbuilt graph.
 
@@ -229,6 +230,15 @@ def _get_store_for_read(
         store, root = _get_store(str(root), db_path=db_path)
     try:
         if _graph_is_built(store):
+            if store.checkout and not generation_ref and os.environ.get("CRG_WATCH_MANAGED") == "1":
+                head = _read_live_git_head(root)
+                indexed = store.get_metadata("git_head_sha")
+                state = store.get_metadata(BUILD_STATE_KEY)
+                if not head or head != indexed or state != BUILD_COMPLETE:
+                    store.close()
+                    message = f"Awaiting the complete graph for {root} at {head or 'unborn HEAD'}."
+                    return None, None, {"status": "pending", "repo": str(root),
+                                        "head": head, "indexed_head": indexed, "summary": message}
             return store, root, None
     except BaseException:
         store.close()

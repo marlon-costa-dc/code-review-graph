@@ -1072,7 +1072,7 @@ def query_graph(
     if pattern == "path_to" and not to:
         return _error_response("path_to needs to: the node or file to reach.")
 
-    store, root, not_built = _get_store_for_read(repo_root)
+    store, root, not_built = _get_store_for_read(repo_root, generation_ref=generation_ref)
     if not_built is not None:
         return not_built
     assert store is not None and root is not None
