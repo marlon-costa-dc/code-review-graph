@@ -1394,3 +1394,35 @@ def test_cli_daemon_status_reports_no_daemon(tmp_path: Path) -> None:
     assert "No repositories configured." in stdout, stdout
     # The isolated home is what the status came from, not the real one.
     assert _posix(str(crg_home)) in _posix(stdout), stdout
+
+
+@pytest.mark.e2e
+async def test_managed_session_reads_lane_only_after_publication(tmp_path, monkeypatch):
+    from code_review_graph.postprocessing import run_post_processing
+    from code_review_graph.tools.build import build_or_update_graph, refresh_shared_watch
+
+    origin = _make_fixture_repo(tmp_path)
+    lane = tmp_path / "lane"
+    _git(origin, "worktree", "add", "-q", "-b", "lane", str(lane))
+    db = tmp_path / "shared.db"
+    monkeypatch.setenv("CRG_SHARED_DB", str(db))
+    params = _server_params(lane, tmp_path / "crg-home")
+    params.env["CRG_WATCH_MANAGED"] = "1"
+    with GraphStore(db, checkout=lane) as store:
+        assert build_or_update_graph(full_rebuild=True, repo_root=str(origin))["status"] == "ok"
+        async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
+            await session.initialize()
+            assert any(t.name == "query_graph_tool" for t in (await session.list_tools()).tools)
+            args = {"pattern": "file_summary", "target": "pkg/core.py", "repo_root": str(lane)}
+            pending = _payload(await _call(session, "query_graph_tool", args))
+            assert pending["status"] == "pending" and pending["repo"] == str(lane)
+            for name in ("first_lane_symbol", "second_lane_symbol"):
+                (lane / "pkg/core.py").write_text(f"def {name}(): return 42\n")
+                _git(lane, "add", "pkg/core.py")
+                _git(lane, "commit", "-qm", name)
+                pending = _payload(await _call(session, "query_graph_tool", args))
+                assert pending["status"] == "pending"
+                refresh_shared_watch(lane, store, None, run_post_processing, preferred=origin)
+                result = _payload(await _call(session, "query_graph_tool", args))
+                assert result["_graph"]["head_matches_build"] is True
+                assert any(row["name"] == name for row in result["results"])

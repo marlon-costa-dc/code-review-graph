@@ -275,8 +275,12 @@ def seed_rows(
     prefix = normalize_file_path(destination).rstrip("/") + "/"
     for kind, columns in (("nodes", _NODE_COLUMNS), ("edges", _EDGE_COLUMNS)):
         fields = []
+        path_fields = _path_fields(kind, "File")
         for index in range(len(columns)):
             value = f"$[1][{index}]"
+            if index not in path_fields:
+                fields.append(f"json_extract(p.data, '{value}')")
+                continue
             # Only checkout-relative path markers are encoded as JSON arrays.
             fields.append(
                 f"CASE json_type(p.data, '{value}') WHEN 'array' "

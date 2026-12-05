@@ -286,3 +286,23 @@ def test_built_but_empty_graph_is_not_guarded(tmp_path):
     result = list_graph_stats(repo_root=str(tmp_path))
     assert result["status"] == "ok"
     assert result["total_nodes"] == 0
+
+
+def test_shared_read_reports_checkout_being_prepared(tmp_path, monkeypatch):
+    from code_review_graph.daemon import watch_health_path
+    from code_review_graph.incremental import _WatchSupervisor
+
+    root = _make_unbuilt_repo(tmp_path)
+    monkeypatch.setenv("CRG_SHARED_DB", str(tmp_path / "shared.db"))
+    monkeypatch.setenv("CRG_HOME", str(tmp_path / "state"))
+    monkeypatch.setenv("CRG_WATCH_MANAGED", "1")
+    queued = query_graph(pattern="callers_of", target="anything", repo_root=str(root))
+    assert queued["phase"] == "awaiting-admission"
+    supervisor = _WatchSupervisor(root, watch_health_path(root))
+    supervisor.report_health(
+        observer_alive=True, phase="waiting-for-seed", detail="profile_mismatch",
+    )
+    result = query_graph(pattern="callers_of", target="anything", repo_root=str(root))
+    assert result["status"] == "pending"
+    assert result["repo"] == str(root)
+    assert result["message"] == "profile_mismatch"

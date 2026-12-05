@@ -4048,6 +4048,7 @@ class _WatchSupervisor:
         watched_paths: int = 0,
         dead_threads: tuple[str, ...] = (),
         phase: str = "watching",
+        detail: str | None = None,
         force: bool = False,
     ) -> None:
         """Publish watcher health, rate-limited to one write per interval."""
@@ -4072,6 +4073,7 @@ class _WatchSupervisor:
             "watched_paths": watched_paths,
             "dead_threads": list(dead_threads),
             "phase": phase,
+            **({"detail": detail} if detail else {}),
         }
         try:
             self._health_path.parent.mkdir(parents=True, exist_ok=True)
@@ -4696,6 +4698,7 @@ def watch(
     startup_lock: StartupSlot | None = None,
     *,
     initialize_embeddings: bool = False,
+    seed_from: Path | None = None,
 ) -> None:
     """Run a filesystem observer with exclusive checkout ownership."""
     from .daemon import watch_health_path
@@ -4711,6 +4714,8 @@ def watch(
     cancellation = _WATCH_CANCELLATION.set(manifest_stop)
     try:
         run = partial(_watch, initialize_embeddings=True) if initialize_embeddings else _watch
+        if seed_from is not None:
+            run = partial(run, seed_from=seed_from)
         run(repo_root, store, on_files_updated, stop_event, follow_symlinks, startup_lock)
     except KeyboardInterrupt:
         if manifest_stop is None or not manifest_stop.is_set():
@@ -4729,6 +4734,7 @@ def _watch(
     startup_lock: StartupSlot | None,
     *,
     initialize_embeddings: bool = False,
+    seed_from: Path | None = None,
 ) -> None:
     """Watch for file changes and auto-update the graph.
 
@@ -4807,6 +4813,7 @@ def _watch(
                                     refresh_shared_watch(
                                         repo_root, store, follow_symlinks, on_files_updated,
                                         initialize_embeddings=initialize_embeddings,
+                                        **({"preferred": seed_from} if seed_from else {}),
                                     )
                                     break
                                 except _WatchPublicationSupersededError:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import sqlite3
 import subprocess
 from contextlib import ExitStack
@@ -13,6 +14,7 @@ from typing import Any, TypedDict
 
 from pydantic_core import to_json
 
+from ..build_state import BUILD_COMPLETE, BUILD_STATE_KEY
 from ..graph import GraphStore, _sanitize_name
 from ..incremental import find_project_root, get_db_path
 from ..parser import normalize_file_path
@@ -166,13 +168,35 @@ def _graph_is_built(store: GraphStore) -> bool:
     metadata row is present. The marker check ensures a legitimately empty repo
     that was actually built is not mistaken for a never-built repo.
     """
-    if store.get_stats().total_nodes > 0:
+    if store.has_nodes():
         return True
     return any(store.get_metadata(key) for key in _BUILD_MARKER_KEYS)
 
 
-def _not_built_response() -> dict[str, Any]:
+def _not_built_response(root: Path | None = None) -> dict[str, Any]:
     """Standard response returned by read tools when the graph is not built."""
+    if root is not None and shared_database() is not None:
+        from ..daemon import pid_alive, read_watch_health
+
+        health = read_watch_health(root) or {}
+        phase = health.get("phase")
+        managed = os.environ.get("CRG_WATCH_MANAGED") == "1"
+        if not health and managed:
+            message = f"Awaiting the first watcher publication for {root}."
+            return {"status": "pending", "repo": str(root), "phase": "awaiting-admission",
+                    "summary": message, "message": message}
+        pid = health.get("pid")
+        if health and health.get("repo") == str(root):
+            alive = type(pid) is int and pid > 0 and pid_alive(pid) and not health.get("stalled")
+            if alive and phase in ("queued", "initial-build", "waiting-for-seed"):
+                message = health.get("detail") or f"Preparing graph for {root} ({phase})."
+                return {"status": "pending", "repo": str(root), "phase": phase,
+                        "message": message, "summary": message}
+            if managed:
+                return _error_response(
+                    f"Watcher for {root} has no published graph (phase={phase}, alive={alive}).",
+                    repo=str(root),
+                )
     return {
         "status": "not_built",
         "message": "Graph not built — run build_or_update_graph_tool first.",
@@ -182,7 +206,7 @@ def _not_built_response() -> dict[str, Any]:
 
 
 def _get_store_for_read(
-    repo_root: str | None = None,
+    repo_root: str | None = None, *, generation_ref: str | None = None,
 ) -> tuple[GraphStore | None, Path | None, dict[str, Any] | None]:
     """Open the store for a read tool, guarding against an unbuilt graph.
 
@@ -196,22 +220,31 @@ def _get_store_for_read(
     # A missing db file means the graph was never built. Opening GraphStore
     # would silently create an empty db, so short-circuit before that happens.
     if not Path(db_path).exists():
-        return None, None, _not_built_response()
+        return None, None, _not_built_response(root)
     if db_path == shared_database():
         try:
             store = GraphStore(db_path, checkout=root, read_only=True)
         except UnbuiltCheckoutError:
-            return None, None, _not_built_response()
+            return None, None, _not_built_response(root)
     else:
         store, root = _get_store(str(root), db_path=db_path)
     try:
         if _graph_is_built(store):
+            if store.checkout and not generation_ref and os.environ.get("CRG_WATCH_MANAGED") == "1":
+                head = _read_live_git_head(root)
+                indexed = store.get_metadata("git_head_sha")
+                state = store.get_metadata(BUILD_STATE_KEY)
+                if not head or head != indexed or state != BUILD_COMPLETE:
+                    store.close()
+                    message = f"Awaiting the complete graph for {root} at {head or 'unborn HEAD'}."
+                    return None, None, {"status": "pending", "repo": str(root),
+                                        "head": head, "indexed_head": indexed, "summary": message}
             return store, root, None
     except BaseException:
         store.close()
         raise
     store.close()
-    return None, None, _not_built_response()
+    return None, None, _not_built_response(root)
 
 
 def _select_generation(

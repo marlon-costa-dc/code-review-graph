@@ -62,9 +62,13 @@ class CheckoutConnection(sqlite3.Connection):
     _atomic = False
     _step = False
 
-    def bind(self, root: Path) -> None:
+    @staticmethod
+    def checkout_prefix(root: Path) -> str:
         checkout = os.path.normcase(str(root.resolve()))
-        self._prefix = "crg_" + hashlib.sha256(os.fsencode(checkout)).hexdigest() + "_"
+        return "crg_" + hashlib.sha256(os.fsencode(checkout)).hexdigest() + "_"
+
+    def bind(self, root: Path) -> None:
+        self._prefix = self.checkout_prefix(root)
 
     def table(self, name: str) -> str:
         return self._prefix + name
