@@ -555,7 +555,7 @@ class TestChanges:
         # Patch _get_store to use our test store, and change discovery to
         # come back empty.
         with (
-            patch("code_review_graph.tools.review._get_store") as mock_get_store,
+            patch("code_review_graph.tools.review._get_store_for_read") as mock_get_store,
             patch(
                 "code_review_graph.tools.review.discover_review_changes",
                 return_value=([], "HEAD~1"),
@@ -564,7 +564,7 @@ class TestChanges:
             # real method so teardown releases the database handle on Windows.
             patch.object(self.store, "close"),
         ):
-            mock_get_store.return_value = (self.store, Path("/fake/repo"))
+            mock_get_store.return_value = (self.store, Path("/fake/repo"), None)
 
             result = detect_changes_func(base="HEAD~1", repo_root="/fake/repo")
             assert result["status"] == "ok"
@@ -585,7 +585,7 @@ class TestChanges:
         from code_review_graph.tools import detect_changes_func
 
         with (
-            patch("code_review_graph.tools.review._get_store") as mock_get_store,
+            patch("code_review_graph.tools.review._get_store_for_read") as mock_get_store,
             patch(
                 "code_review_graph.tools.review.discover_review_changes",
                 side_effect=ChangeDiscoveryError(
@@ -594,7 +594,7 @@ class TestChanges:
             ),
             patch.object(self.store, "close"),
         ):
-            mock_get_store.return_value = (self.store, Path("/fake/repo"))
+            mock_get_store.return_value = (self.store, Path("/fake/repo"), None)
 
             result = detect_changes_func(base="HEAD~1", repo_root="/fake/repo")
 
@@ -614,7 +614,7 @@ class TestChanges:
         from code_review_graph.tools import detect_changes_func
 
         with (
-            patch("code_review_graph.tools.review._get_store") as mock_get_store,
+            patch("code_review_graph.tools.review._get_store_for_read") as mock_get_store,
             patch(
                 "code_review_graph.tools.review.discover_review_changes",
                 return_value=([], "HEAD~1"),
@@ -625,7 +625,7 @@ class TestChanges:
             ) as raw_changed,
             patch.object(self.store, "close"),
         ):
-            mock_get_store.return_value = (self.store, Path("/fake/repo"))
+            mock_get_store.return_value = (self.store, Path("/fake/repo"), None)
             detect_changes_func(base="HEAD~1", repo_root="/fake/repo")
 
         discover.assert_called_once_with(Path("/fake/repo"), "HEAD~1", notes=[])
@@ -679,7 +679,7 @@ class TestChanges:
         self._add_func("my_func", path="/fake/repo/app.py", line_start=1, line_end=10)
 
         with (
-            patch("code_review_graph.tools.review._get_store") as mock_get_store,
+            patch("code_review_graph.tools.review._get_store_for_read") as mock_get_store,
             patch(
                 "code_review_graph.tools.review.discover_review_changes",
                 return_value=(["app.py"], "HEAD~1"),
@@ -690,7 +690,7 @@ class TestChanges:
             ),
             patch.object(self.store, "close"),
         ):
-            mock_get_store.return_value = (self.store, Path("/fake/repo"))
+            mock_get_store.return_value = (self.store, Path("/fake/repo"), None)
 
             result = detect_changes_func(base="HEAD~1", repo_root="/fake/repo")
             assert result["status"] == "ok"
@@ -714,7 +714,7 @@ class TestChanges:
         self._add_func("my_func", path="/fake/repo/app.py", line_start=1, line_end=10)
 
         with (
-            patch("code_review_graph.tools.review._get_store") as mock_get_store,
+            patch("code_review_graph.tools.review._get_store_for_read") as mock_get_store,
             patch(
                 "code_review_graph.tools.review.discover_review_changes",
                 return_value=(["app.py"], "merge-base-sha"),
@@ -729,7 +729,7 @@ class TestChanges:
             patch.object(self.store, "close"),
         ):
             root = Path("/fake/repo")
-            mock_get_store.return_value = (self.store, root)
+            mock_get_store.return_value = (self.store, root, None)
 
             result = detect_changes_func(base="origin/main", repo_root=str(root))
 
@@ -741,6 +741,34 @@ class TestChanges:
         resolve.assert_not_called()
         parse_ranges.assert_called_once_with(str(root), "merge-base-sha")
         assert getattr(self.store.close, "__func__", None) is GraphStore.close
+
+
+def test_detect_changes_without_graph_keeps_git_diff_for_unmanaged_checkout(
+    tmp_path, monkeypatch,
+):
+    from code_review_graph.tools import detect_changes_func
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    monkeypatch.setenv("CRG_DATA_DIR", str(tmp_path / "graph-data"))
+
+    def git(*args: str) -> None:
+        subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
+
+    git("init", "-q", "-b", "main")
+    git("config", "user.name", "CRG")
+    git("config", "user.email", "crg@example.org")
+    source = repo / "app.py"
+    source.write_text("def before(): return 1\n", encoding="utf-8")
+    git("add", "app.py")
+    git("commit", "-q", "-m", "base")
+    source.write_text("def after(): return 2\n", encoding="utf-8")
+    git("commit", "-qam", "change")
+
+    result = detect_changes_func(base="HEAD~1", repo_root=str(repo))
+
+    assert result["status"] == "ok"
+    assert result["changed_files"] == ["app.py"]
 
 
 class TestAnalyzeChangesFunctionCap:
