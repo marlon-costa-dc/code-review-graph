@@ -60,7 +60,7 @@ def get_hub_nodes_func(
     """
     _validate_positive_int(top_n, "top_n")
 
-    store, _root, not_built = _get_store_for_read(repo_root or None)
+    store, _root, not_built = _get_store_for_read(repo_root or None, managed_only=True)
     if not_built is not None:
         return not_built
     assert store is not None
@@ -113,7 +113,7 @@ def get_bridge_nodes_func(
     """
     _validate_positive_int(top_n, "top_n")
 
-    store, _root, not_built = _get_store_for_read(repo_root or None)
+    store, _root, not_built = _get_store_for_read(repo_root or None, managed_only=True)
     if not_built is not None:
         return not_built
     assert store is not None
@@ -169,7 +169,7 @@ def get_knowledge_gaps_func(
     """
     _validate_positive_int(max_per_category, "max_per_category")
 
-    store, root, not_built = _get_store_for_read(repo_root or None)
+    store, root, not_built = _get_store_for_read(repo_root or None, managed_only=True)
     if not_built is not None:
         return not_built
     assert store is not None and root is not None
@@ -229,7 +229,7 @@ def get_surprising_connections_func(
     """
     _validate_positive_int(top_n, "top_n")
 
-    store, _root, not_built = _get_store_for_read(repo_root or None)
+    store, _root, not_built = _get_store_for_read(repo_root or None, managed_only=True)
     if not_built is not None:
         return not_built
     assert store is not None
@@ -277,7 +277,7 @@ def get_suggested_questions_func(
     Args:
         repo_root: Repository root (auto-detected if omitted).
     """
-    store, _root, not_built = _get_store_for_read(repo_root or None)
+    store, _root, not_built = _get_store_for_read(repo_root or None, managed_only=True)
     if not_built is not None:
         return not_built
     assert store is not None

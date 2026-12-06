@@ -474,7 +474,7 @@ def get_review_context(
     if type(max_tokens) is not int or max_tokens < 0:
         raise ValueError("max_tokens must be a non-negative integer")
 
-    store, root, not_built = _get_store_for_read(repo_root)
+    store, root, not_built = _get_store_for_read(repo_root, managed_only=True)
     if not_built is not None:
         return not_built
     assert store is not None and root is not None
@@ -939,7 +939,7 @@ def get_affected_flows_func(
         ``max_flows``, the per-detail-level ceiling, or the step budget cut
         the response.
     """
-    store, root, not_built = _get_store_for_read(repo_root)
+    store, root, not_built = _get_store_for_read(repo_root, managed_only=True)
     if not_built is not None:
         return not_built
     assert store is not None and root is not None
@@ -1133,7 +1133,7 @@ def detect_changes_func(
     if type(max_tokens) is not int or max_tokens < 0:
         raise ValueError("max_tokens must be a non-negative integer")
 
-    store, root, not_built = _get_store_for_read(repo_root)
+    store, root, not_built = _get_store_for_read(repo_root, managed_only=True)
     if not_built is not None:
         return not_built
     assert store is not None and root is not None

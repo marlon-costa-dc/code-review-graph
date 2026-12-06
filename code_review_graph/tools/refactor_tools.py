@@ -85,7 +85,7 @@ def refactor_func(
         }
     _validate_positive_int(max_results, "max_results")
 
-    store, root, not_built = _get_store_for_read(repo_root)
+    store, root, not_built = _get_store_for_read(repo_root, managed_only=True)
     if not_built is not None:
         return not_built
     assert store is not None and root is not None
