@@ -1422,7 +1422,9 @@ async def test_managed_session_reads_lane_only_after_publication(tmp_path, monke
                 _git(lane, "commit", "-qm", name)
                 pending = _payload(await _call(session, "query_graph_tool", args))
                 assert pending["status"] == "pending"
-                hubs = _payload(await _call(session, "get_hub_nodes_tool", {"repo_root": str(lane)}))
+                hubs = _payload(
+                    await _call(session, "get_hub_nodes_tool", {"repo_root": str(lane)})
+                )
                 assert hubs["status"] == "pending", hubs
                 for tool_name in (
                     "get_bridge_nodes_tool",

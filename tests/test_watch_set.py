@@ -112,7 +112,8 @@ def test_record_seed_origin_does_not_hide_identity_error_for_existing_root(
 def test_repository_identity_distinguishes_missing_leaf_from_invalid_paths(tmp_path):
     from code_review_graph.errors import GraphStoreError
     from code_review_graph.repository_identity import (
-        RepositoryRootRemovedError, repository_scopes,
+        RepositoryRootRemovedError,
+        repository_scopes,
     )
 
     removed = tmp_path / "removed"
@@ -252,7 +253,9 @@ class TestWatchSet:
                 assert str(removed) in manifest.read_text(encoding="utf-8")
                 with GraphStore(database, checkout=removed, read_only=True) as store:
                     assert store.get_metadata("git_head_sha") == initial_head
-                    assert not any(node.name == "removed_lane_update" for node in store.get_all_nodes())
+                    assert not any(
+                        node.name == "removed_lane_update" for node in store.get_all_nodes()
+                    )
             finally:
                 resume_publication.set()
                 assert publication_completed.wait(_DEADLINE_SECONDS)
@@ -549,6 +552,92 @@ main()
         assert failures == []
         assert not watch_health_path(first).exists()
 
+    @pytest.mark.parametrize("readmit", [False, True])
+    def test_removed_checkout_open_does_not_block_manifest_reload(
+        self, tmp_path, monkeypatch, readmit,
+    ):
+        database = tmp_path / "shared.db"
+        monkeypatch.setenv("CRG_SHARED_DB", str(database))
+        first, blocked, added = (tmp_path / name for name in ("first", "blocked", "added"))
+        for repo in (first, blocked, added):
+            repo.mkdir()
+        manifest = tmp_path / "watch.json"
+        def entries(*repos):
+            return [(repo, tmp_path / "unused") for repo in repos]
+
+        _write_manifest(manifest, entries(first))
+        entered = threading.Event()
+        release = threading.Event()
+        first_watching = threading.Event()
+        added_started = threading.Event()
+        blocked_watched = threading.Event()
+        closed = []
+        opens = []
+        failures = []
+        stop = threading.Event()
+
+        class Store:
+            def __init__(self, path, *, checkout):
+                assert not WriteLock(path).acquire()
+                self.checkout = checkout
+                opens.append(checkout)
+                if checkout == blocked and opens.count(blocked) == 1:
+                    entered.set()
+                    assert release.wait(10)
+                elif checkout == blocked:
+                    assert blocked in closed
+
+            def close(self):
+                closed.append(self.checkout)
+
+        def fake_watch(repo, store, *, stop_event, startup_lock, **kwargs):
+            assert startup_lock.acquire(timeout=10)
+            startup_lock.release()
+            if repo == first:
+                first_watching.set()
+            elif repo == blocked:
+                blocked_watched.set()
+                added_started.set()
+            else:
+                assert blocked in closed
+                added_started.set()
+            stop_event.wait(10)
+
+        monkeypatch.setattr(watch_set_module, "GraphStore", Store)
+        monkeypatch.setattr(watch_set_module, "watch", fake_watch)
+
+        def run():
+            try:
+                watch_set(manifest, stop_event=stop)
+            except BaseException as exc:
+                failures.append(exc)
+
+        thread = threading.Thread(target=run, daemon=True)
+        thread.start()
+        try:
+            assert first_watching.wait(10)
+            _write_manifest(manifest, entries(first, blocked))
+            assert entered.wait(10)
+            # Removing B is processed while its indivisible open is still running.
+            _write_manifest(manifest, entries(first, added))
+            _until(lambda: any(t.name == "crg-watch:added" for t in threading.enumerate()),
+                   "new checkout admitted while old open is blocked")
+            if readmit:
+                _write_manifest(manifest, entries(first, blocked))
+                _until(lambda: not any(t.name == "crg-watch:added" for t in threading.enumerate()),
+                       "replacement retired before B is readmitted")
+                assert opens.count(blocked) == 1
+            assert not added_started.is_set()
+            release.set()
+            assert added_started.wait(10)
+            assert blocked_watched.is_set() == readmit
+        finally:
+            release.set()
+            stop.set()
+            thread.join(timeout=10)
+        assert not thread.is_alive()
+        assert failures == []
+
     def test_shared_manifest_routes_edits_to_the_selected_checkout(self, tmp_path, monkeypatch):
         database = tmp_path / "shared.db"
         monkeypatch.setenv("CRG_SHARED_DB", str(database))
@@ -574,7 +663,7 @@ main()
             return store
 
         def watch_after_migration(repo, store, **kwargs):
-            assert opened == [target for target, _ in entries]
+            assert repo in opened
             watch(repo, store, **kwargs)
 
         monkeypatch.setattr(watch_set_module, "GraphStore", open_store)
