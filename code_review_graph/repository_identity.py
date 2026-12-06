@@ -13,6 +13,15 @@ from .constants import GIT_TIMEOUT
 from .errors import GraphStoreError
 
 
+class RepositoryRootRemovedError(GraphStoreError):
+    """A previously addressable repository root disappeared during a read."""
+
+
+def repository_root_is_removed(root: Path) -> bool:
+    """Identify a missing leaf with an intact parent, excluding dangling links."""
+    return not root.exists() and not root.is_symlink() and root.parent.is_dir()
+
+
 def _remote_identity(root: Path, url: str) -> str | None:
     """Return a credential-free identity for a supported Git transport."""
     if "://" not in url:
@@ -70,12 +79,20 @@ def repository_scopes(root: Path) -> tuple[str, ...]:
     def read(*args: str) -> str:
         result = git(*args)
         if result.returncode:
+            if repository_root_is_removed(root):
+                raise RepositoryRootRemovedError(f"Repository root was removed: {root}")
             # The URL may contain credentials; never include Git's raw output.
             raise GraphStoreError(f"Cannot read Git repository identity for {root}")
         return result.stdout
 
+    if root.is_symlink() and not root.exists():
+        raise GraphStoreError(f"Cannot read Git common directory for {root}")
+    if repository_root_is_removed(root):
+        raise RepositoryRootRemovedError(f"Repository root was removed: {root}")
     common = git("rev-parse", "--path-format=absolute", "--git-common-dir")
     if common.returncode:
+        if repository_root_is_removed(root):
+            raise RepositoryRootRemovedError(f"Repository root was removed: {root}")
         if "not a git repository" not in common.stderr:
             raise GraphStoreError(f"Cannot read Git common directory for {root}")
         peers = {f"path:{os.path.normcase(str(root.resolve()))}"}
