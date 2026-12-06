@@ -110,40 +110,57 @@ def graph_provenance(repo_root: str | None = None) -> dict[str, Any] | None:
         finally:
             connection.close()
 
-        provenance: dict[str, Any] = {}
-        updated_at = rows.get("last_updated")
-        if isinstance(updated_at, str) and updated_at:
-            provenance["updated_at"] = updated_at
-            try:
-                built_at = datetime.fromisoformat(updated_at)
-                # Match aware timestamps with an aware ``now`` in the same
-                # timezone; None preserves the stored naive/local format.
-                now = datetime.now(tz=built_at.tzinfo)
-                provenance["age_seconds"] = max(
-                    0,
-                    int((now - built_at).total_seconds()),
-                )
-            except (OverflowError, TypeError, ValueError):
-                # A malformed timestamp only removes the derived age. The raw
-                # timestamp and independently valid branch/SHA remain useful.
-                pass
-
-        head_sha = rows.get("git_head_sha")
-        if isinstance(head_sha, str) and head_sha:
-            provenance["built_at_sha"] = head_sha
-        if provenance:
-            branch = rows.get("git_branch")
-            if isinstance(branch, str) and branch:
-                provenance["built_on_branch"] = branch
-            live_head_sha = _read_live_git_head(root)
-            if live_head_sha:
-                provenance["head_sha"] = live_head_sha
-                if isinstance(head_sha, str) and head_sha:
-                    provenance["head_matches_build"] = live_head_sha == head_sha
-        return provenance or None
+        return _format_graph_provenance(rows, root)
     except Exception:
         return None
 
+
+def graph_provenance_from_store(
+    store: GraphStore, root: Path,
+) -> dict[str, Any] | None:
+    """Format provenance from the exact graph view used by a tool response."""
+    try:
+        rows = {
+            key: store.get_metadata(key)
+            for key in ("last_updated", "git_branch", "git_head_sha")
+        }
+        return _format_graph_provenance(rows, root)
+    except Exception:
+        return None
+
+
+def _format_graph_provenance(rows: dict[str, Any], root: Path) -> dict[str, Any] | None:
+    provenance: dict[str, Any] = {}
+    updated_at = rows.get("last_updated")
+    if isinstance(updated_at, str) and updated_at:
+        provenance["updated_at"] = updated_at
+        try:
+            built_at = datetime.fromisoformat(updated_at)
+            # Match aware timestamps with an aware ``now`` in the same
+            # timezone; None preserves the stored naive/local format.
+            now = datetime.now(tz=built_at.tzinfo)
+            provenance["age_seconds"] = max(
+                0,
+                int((now - built_at).total_seconds()),
+            )
+        except (OverflowError, TypeError, ValueError):
+            # A malformed timestamp only removes the derived age. The raw
+            # timestamp and independently valid branch/SHA remain useful.
+            pass
+
+    head_sha = rows.get("git_head_sha")
+    if isinstance(head_sha, str) and head_sha:
+        provenance["built_at_sha"] = head_sha
+    if provenance:
+        branch = rows.get("git_branch")
+        if isinstance(branch, str) and branch:
+            provenance["built_on_branch"] = branch
+        live_head_sha = _read_live_git_head(root)
+        if live_head_sha:
+            provenance["head_sha"] = live_head_sha
+            if isinstance(head_sha, str) and head_sha:
+                provenance["head_matches_build"] = live_head_sha == head_sha
+    return provenance or None
 
 def with_provenance(result: Any, repo_root: str | None = None) -> Any:
     """Attach a ``_graph`` envelope without changing existing fields."""
