@@ -8,6 +8,7 @@ A read tool run against a repo whose graph was never built must return a
 from __future__ import annotations
 
 import builtins
+import json
 import sqlite3
 from pathlib import Path
 
@@ -306,3 +307,125 @@ def test_shared_read_reports_checkout_being_prepared(tmp_path, monkeypatch):
     assert result["status"] == "pending"
     assert result["repo"] == str(root)
     assert result["message"] == "profile_mismatch"
+
+
+def _make_managed_shared_graph(tmp_path, monkeypatch):
+    from code_review_graph.build_state import BUILD_COMPLETE, BUILD_STATE_KEY
+
+    repo_path = tmp_path / "repo"
+    repo_path.mkdir()
+    root = _make_unbuilt_repo(repo_path)
+    database = tmp_path / "shared.db"
+    monkeypatch.setenv("CRG_SHARED_DB", str(database))
+    monkeypatch.setenv("CRG_WATCH_MANAGED", "1")
+    monkeypatch.setenv("CRG_HOME", str(tmp_path / "state"))
+    with GraphStore(database, checkout=root) as store:
+        store.set_metadata("last_build_type", "full")
+        store.set_metadata("git_head_sha", "indexed-head")
+        store.set_metadata(BUILD_STATE_KEY, BUILD_COMPLETE)
+    return root
+
+
+def test_managed_stale_graph_waits_without_health_evidence(tmp_path, monkeypatch):
+    root = _make_managed_shared_graph(tmp_path, monkeypatch)
+    monkeypatch.setattr(
+        "code_review_graph.tools._common._read_live_git_head", lambda _root: "current-head",
+    )
+
+    store, resolved, result = _get_store_for_read(str(root))
+
+    assert store is None
+    assert resolved is None
+    assert result["status"] == "pending"
+    assert result["phase"] == "awaiting-admission"
+    assert result["head"] == "current-head"
+    assert result["indexed_head"] == "indexed-head"
+
+
+def test_managed_stale_graph_waits_for_a_live_watcher(tmp_path, monkeypatch):
+    from code_review_graph.daemon import watch_health_path
+    from code_review_graph.incremental import _WatchSupervisor
+
+    root = _make_managed_shared_graph(tmp_path, monkeypatch)
+    monkeypatch.setattr(
+        "code_review_graph.tools._common._read_live_git_head", lambda _root: "current-head",
+    )
+    _WatchSupervisor(root, watch_health_path(root)).report_health(
+        observer_alive=True, phase="watching", watched_paths=1, force=True,
+    )
+
+    store, resolved, result = _get_store_for_read(str(root))
+
+    assert store is None
+    assert resolved is None
+    assert result["status"] == "pending"
+    assert result["phase"] == "watching"
+
+
+def test_managed_stale_graph_reports_a_dead_watcher(tmp_path, monkeypatch):
+    from code_review_graph.daemon import watch_health_path
+    from code_review_graph.incremental import _WatchSupervisor
+
+    root = _make_managed_shared_graph(tmp_path, monkeypatch)
+    monkeypatch.setattr(
+        "code_review_graph.tools._common._read_live_git_head", lambda _root: "current-head",
+    )
+    _WatchSupervisor(root, watch_health_path(root)).report_health(
+        observer_alive=True, phase="watching", watched_paths=1, force=True,
+    )
+    monkeypatch.setattr("code_review_graph.daemon.pid_alive", lambda _pid: False)
+
+    store, resolved, result = _get_store_for_read(str(root))
+
+    assert store is None
+    assert resolved is None
+    assert result["status"] == "error"
+    assert "stopped" in result["error"]
+
+
+def test_managed_stale_graph_reports_health_for_another_root(tmp_path, monkeypatch):
+    from code_review_graph.daemon import watch_health_path
+    from code_review_graph.incremental import _WatchSupervisor
+
+    root = _make_managed_shared_graph(tmp_path, monkeypatch)
+    monkeypatch.setattr(
+        "code_review_graph.tools._common._read_live_git_head", lambda _root: "current-head",
+    )
+    other = tmp_path / "other"
+    other.mkdir()
+    _WatchSupervisor(other, watch_health_path(other)).report_health(
+        observer_alive=True, phase="watching", watched_paths=1, force=True,
+    )
+    health_file = watch_health_path(other).read_text(encoding="utf-8")
+    watch_health_path(root).parent.mkdir(parents=True, exist_ok=True)
+    watch_health_path(root).write_text(health_file, encoding="utf-8")
+
+    store, resolved, result = _get_store_for_read(str(root))
+
+    assert store is None
+    assert resolved is None
+    assert result["status"] == "error"
+    assert "different checkout" in result["error"]
+
+
+def test_managed_stale_graph_reports_stale_health(tmp_path, monkeypatch):
+    from code_review_graph.daemon import watch_health_path
+    from code_review_graph.incremental import _WatchSupervisor
+
+    root = _make_managed_shared_graph(tmp_path, monkeypatch)
+    monkeypatch.setattr(
+        "code_review_graph.tools._common._read_live_git_head", lambda _root: "current-head",
+    )
+    _WatchSupervisor(root, watch_health_path(root)).report_health(
+        observer_alive=True, phase="watching", watched_paths=1, force=True,
+    )
+    health = json.loads(watch_health_path(root).read_text(encoding="utf-8"))
+    health["updated_at"] = 0
+    watch_health_path(root).write_text(json.dumps(health), encoding="utf-8")
+
+    store, resolved, result = _get_store_for_read(str(root))
+
+    assert store is None
+    assert resolved is None
+    assert result["status"] == "error"
+    assert "stale" in result["error"]
