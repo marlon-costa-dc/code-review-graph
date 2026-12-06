@@ -6,6 +6,7 @@ told apart from a missing peer (flext-s2ugf.2.4).
 
 from __future__ import annotations
 
+import json
 import logging
 import subprocess
 from pathlib import Path
@@ -157,3 +158,85 @@ def test_seed_survives_removing_the_only_indexed_worktree(tmp_path, monkeypatch)
     result = build_or_update_graph(full_rebuild=True, repo_root=str(child))
     assert result["seeded_from"] == str(origin)
     assert result["files_parsed"] == 0
+
+
+def test_orphan_checkout_bootstraps_when_discovered_peer_namespace_is_empty(
+    tmp_path, monkeypatch,
+):
+    from code_review_graph.graph import GraphStore
+    from code_review_graph.tools.build import refresh_shared_watch
+
+    db = tmp_path / "shared.db"
+    monkeypatch.setenv("CRG_SHARED_DB", str(db))
+    primary, _idle, peer = _repo_with_worktrees(tmp_path)
+    orphan = tmp_path / "orphan"
+    _git(primary, "worktree", "add", "--detach", str(orphan))
+    _git(orphan, "switch", "--orphan", "new-project")
+    (orphan / "fresh.py").write_text("def fresh(): return 1\n", encoding="utf-8")
+    assert subprocess.run(["git", "rev-parse", "HEAD"], cwd=orphan,
+                          capture_output=True).returncode != 0
+
+    with GraphStore(db, checkout=peer) as empty_peer:
+        assert not empty_peer.has_nodes()
+        with GraphStore(db, checkout=orphan) as store:
+            refresh_shared_watch(orphan, store, None, None)
+            assert store.has_nodes()
+
+
+def test_watch_admission_without_head_bootstraps_when_every_peer_is_unbuilt(
+    tmp_path, monkeypatch,
+):
+    db = tmp_path / "shared.db"
+    monkeypatch.setenv("CRG_SHARED_DB", str(db))
+    _peer, _indexed, child = _repo_with_worktrees(tmp_path)
+    from code_review_graph.graph import GraphStore
+    from code_review_graph.tools.build import refresh_shared_watch
+
+    with GraphStore(db, checkout=child) as store:
+        refresh_shared_watch(child, store, None, None)
+        assert store.has_nodes()
+
+
+def test_watch_set_admits_new_project_without_head_when_peers_are_unbuilt(
+    tmp_path, monkeypatch,
+):
+    import threading
+    import time
+
+    from code_review_graph.daemon import read_watch_health
+    from code_review_graph.watch_set import watch_set
+
+    monkeypatch.setenv("CRG_SHARED_DB", str(tmp_path / "shared.db"))
+    repo = tmp_path / "new-project"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "fresh")
+    (repo / "app.py").write_text("def newly_admitted(): return 1\n", encoding="utf-8")
+    manifest = tmp_path / "watch.json"
+    manifest.write_text(json.dumps({"repos": [{"repo": str(repo), "data_dir": str(tmp_path)}]}))
+    stopping = threading.Event()
+    failures: list[BaseException] = []
+
+    def run():
+        try:
+            watch_set(manifest, stop_event=stopping)
+        except BaseException as exc:
+            failures.append(exc)
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    try:
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            health = read_watch_health(repo)
+            if health and health.get("phase") == "watching":
+                break
+            if failures:
+                raise failures[0]
+            time.sleep(0.05)
+        else:
+            raise AssertionError("watcher did not admit new project")
+        assert thread.is_alive()
+    finally:
+        stopping.set()
+        thread.join(timeout=10)
+    assert failures == []
