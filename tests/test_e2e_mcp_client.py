@@ -1422,6 +1422,22 @@ async def test_managed_session_reads_lane_only_after_publication(tmp_path, monke
                 _git(lane, "commit", "-qm", name)
                 pending = _payload(await _call(session, "query_graph_tool", args))
                 assert pending["status"] == "pending"
+                hubs = _payload(await _call(session, "get_hub_nodes_tool", {"repo_root": str(lane)}))
+                assert hubs["status"] == "pending", hubs
+                for tool_name in (
+                    "get_bridge_nodes_tool",
+                    "get_knowledge_gaps_tool",
+                    "get_surprising_connections_tool",
+                    "get_suggested_questions_tool",
+                    "get_review_context_tool",
+                    "get_affected_flows_tool",
+                    "detect_changes_tool",
+                    "refactor_tool",
+                ):
+                    response = _payload(
+                        await _call(session, tool_name, {"repo_root": str(lane)})
+                    )
+                    assert response["status"] == "pending", (tool_name, response)
                 refresh_shared_watch(lane, store, None, run_post_processing, preferred=origin)
                 result = _payload(await _call(session, "query_graph_tool", args))
                 assert result["_graph"]["head_matches_build"] is True

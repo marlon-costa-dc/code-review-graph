@@ -207,6 +207,7 @@ def _not_built_response(root: Path | None = None) -> dict[str, Any]:
 
 def _get_store_for_read(
     repo_root: str | None = None, *, generation_ref: str | None = None,
+    managed_only: bool = False,
 ) -> tuple[GraphStore | None, Path | None, dict[str, Any] | None]:
     """Open the store for a read tool, guarding against an unbuilt graph.
 
@@ -216,6 +217,11 @@ def _get_store_for_read(
     the ``not_built`` dict immediately (no store to close).
     """
     root = _resolve_root(repo_root)
+    if managed_only and not (
+        shared_database() is not None and os.environ.get("CRG_WATCH_MANAGED") == "1"
+    ):
+        store, root = _get_store(repo_root)
+        return store, root, None
     db_path = get_db_path(root, read_only=True)
     # A missing db file means the graph was never built. Opening GraphStore
     # would silently create an empty db, so short-circuit before that happens.
