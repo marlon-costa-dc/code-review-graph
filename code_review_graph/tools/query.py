@@ -60,6 +60,7 @@ from ._common import (
     _shown_of,
     _unmatched_file_warning,
     _validate_positive_int,
+    graph_provenance_from_store,
 )
 
 logger = logging.getLogger(__name__)
@@ -1028,6 +1029,7 @@ def query_graph(
     resolution: str = RESOLUTION_ALL,
     to: str | None = None,
     generation_ref: str | None = None,
+    _mcp_provenance: bool = False,
 ) -> dict[str, Any]:
     """Run a predefined graph query.
 
@@ -1079,9 +1081,17 @@ def query_graph(
     stack = ExitStack()
     try:
         store = _select_generation(stack, store, ref=generation_ref)
+
+        def finish(response: dict[str, Any]) -> dict[str, Any]:
+            if _mcp_provenance:
+                provenance = graph_provenance_from_store(store, root)
+                if provenance:
+                    response["_graph"] = provenance
+            return response
+
         minimal = detail_level == "minimal"
         if pattern == "path_to" and to:
-            return _query_route(store, root, target, to, minimal)
+            return finish(_query_route(store, root, target, to, minimal))
         response_limit = min(max_results, 5) if minimal else max_results
         results: list[dict[str, Any]] = []
         edges_out: list[dict[str, Any]] = []
@@ -1133,7 +1143,7 @@ def query_graph(
             and target in _BUILTIN_CALL_NAMES
             and "::" not in target
         ):
-            return {
+            return finish({
                 "status": "ok", "pattern": pattern, "target": target,
                 "description": _QUERY_PATTERNS[pattern],
                 "summary": (
@@ -1143,7 +1153,7 @@ def query_graph(
                 "result_count": 0,
                 "results_omitted": 0,
                 "results": [], "edges": [],
-            }
+            })
 
         # Resolve target - try as-is, then as absolute path, then search.
         # file_summary targets are paths, so skip broad node search.
@@ -1233,7 +1243,7 @@ def query_graph(
                             for row in ranked[:response_limit]
                         ]
                         truncated = candidate_count > len(shortlist)
-                        return {
+                        return finish({
                             "status": "ambiguous",
                             "summary": (
                                 f"'{target}' matches {candidate_count} node(s). "
@@ -1251,8 +1261,8 @@ def query_graph(
                                     else ""
                                 )
                             ),
-                        }
-                    return {
+                        })
+                    return finish({
                         "status": "ambiguous",
                         "summary": (
                             f"'{target}' matches {candidate_count} node(s). "
@@ -1268,7 +1278,7 @@ def query_graph(
                             "Use a qualified_name from disambiguation as the "
                             "target parameter."
                         ),
-                    }
+                    })
 
         if not node and pattern not in ("consumers_of", "file_summary"):
             # This branch, not the empty-result path below, is where an
@@ -1281,7 +1291,7 @@ def query_graph(
             unresolved_note = empty_query_confidence(store, root, pattern, target, None)
             if unresolved_note:
                 unresolved["confidence"] = unresolved_note
-            return unresolved
+            return finish(unresolved)
 
         qn = node.qualified_name if node else target
 
@@ -1786,7 +1796,7 @@ def query_graph(
                 minimal_response["resolution_split"] = resolution_split
             if confidence:
                 minimal_response["confidence"] = confidence
-            return minimal_response
+            return finish(minimal_response)
 
         response: dict[str, Any] = {
             "status": "ok",
@@ -1804,7 +1814,7 @@ def query_graph(
             response["resolution_split"] = resolution_split
         if confidence:
             response["confidence"] = confidence
-        return response
+        return finish(response)
     finally:
         stack.close()
 

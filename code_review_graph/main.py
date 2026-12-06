@@ -252,6 +252,7 @@ async def _offload(
     root: str | None,
     *,
     provenance: bool = True,
+    provenance_in_result: bool = False,
     bounded: bool = True,
     timeout_hint: str = _TIMEOUT_HINT,
 ) -> dict:
@@ -284,6 +285,8 @@ async def _offload(
         provenance: Whether to stamp the result with graph provenance. The
             stamp reads SQLite and spawns ``git rev-parse``, so it runs on the
             worker thread too, never on the event loop.
+        provenance_in_result: The work callable stamps from its own graph
+            view; skip a second connection for successful results.
         bounded: Whether ``CRG_TOOL_TIMEOUT`` applies. **Default True, and the
             four long-running tools plus ``apply_refactor_tool`` pass False.**
 
@@ -314,7 +317,7 @@ async def _offload(
         for name in getattr(getattr(work, "__code__", None), "co_names", ()):
             if name in _LAZY_TOOL_NAMES and name not in globals():
                 _resolve_attr(name)
-        if provenance:
+        if provenance and not provenance_in_result:
             return _resolve_attr("with_provenance")(work(), root)
         return work()
 
@@ -642,8 +645,10 @@ async def query_graph_tool(
             pattern=pattern, target=target, repo_root=root,
             detail_level=detail_level, max_results=max_results,
             resolution=resolution, to=to, generation_ref=generation_ref,
+            _mcp_provenance=True,
         ),
         root,
+        provenance_in_result=True,
     )
 
 
