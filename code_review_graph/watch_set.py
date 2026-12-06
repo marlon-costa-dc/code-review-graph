@@ -321,11 +321,40 @@ def watch_set(
     from .incremental import _watch_health_path, _WatchSupervisor
     from .shared_seed import SeedUnavailableError
 
-    def run(watcher: _Watcher, store: GraphStore | None) -> None:
+    def run(watcher: _Watcher) -> None:
+        store: GraphStore | None = None
         try:
-            if store is None:
+            if shared is not None:
+                # Opening can migrate a checkout. Keep it off the manifest
+                # thread, under the same startup and writer locks as refresh.
+                while store is None and not watcher.stop.is_set():
+                    slot = watcher.slot
+                    while not slot.acquire(timeout=_WATCH_TICK_SECONDS):
+                        if watcher.stop.is_set() or slot.cancel.is_set():
+                            break
+                    else:
+                        try:
+                            lock = WriteLock(shared)
+                            if not slot.cancel.is_set() and _wait_for_watch_write_lock(
+                                lock, slot.cancel,
+                            ):
+                                try:
+                                    if not slot.cancel.is_set():
+                                        store = GraphStore(shared, checkout=watcher.target.repo)
+                                        if watcher.stop.is_set():
+                                            retired, store = store, None
+                                            retired.close()
+                                finally:
+                                    lock.release()
+                        finally:
+                            slot.release()
+                    slot.withdraw()
+                    if watcher.stop.is_set():
+                        return
+                    watcher.slot = startup.ticket(slot.generation)
+            else:
                 store = GraphStore(watcher.target.data_dir / _DATABASE_NAME)
-            while True:
+            while not watcher.stop.is_set():
                 try:
                     watch(
                         watcher.target.repo,
@@ -372,59 +401,17 @@ def watch_set(
             if store is not None:
                 store.close()
 
-    def start(target: WatchTarget, store: GraphStore | None = None) -> None:
+    def start(target: WatchTarget) -> None:
         watcher = _Watcher(target=target, slot=startup.ticket(generation))
         watcher.thread = threading.Thread(
             target=run,
-            args=(watcher, store),
+            args=(watcher,),
             name=f"crg-watch:{target.repo.name}",
             daemon=True,
         )
         watcher.thread.start()
         watchers[target.repo] = watcher
         logger.info("Watching %s (graph %s)", target.repo, target.data_dir)
-
-    def start_shared(targets: list[WatchTarget], path: Path) -> None:
-        # Opening a writable store can migrate both the file and its checkout
-        # schema. Finish every open under the native writer lock before any
-        # of these observers can queue a write or spawn parser workers.
-        # Queued startups hand that lock to each other back to back, so polling
-        # it alone would wait out the whole queue: take the startup slot first.
-        opened: dict[WatchTarget, GraphStore] = {}
-        slot = startup.ticket(generation)
-        try:
-            try:
-                while not slot.acquire(timeout=_WATCH_TICK_SECONDS):
-                    if stopping.is_set():
-                        return
-                try:
-                    lock = WriteLock(path)
-                    if not _wait_for_watch_write_lock(lock, stopping):
-                        return
-                    try:
-                        for target in targets:
-                            if stopping.is_set():
-                                return
-                            try:
-                                opened[target] = GraphStore(path, checkout=target.repo)
-                            except Exception as exc:
-                                raise RuntimeError(
-                                    f"watch for {target.repo} failed to open {path}",
-                                ) from exc
-                    finally:
-                        lock.release()
-                finally:
-                    slot.release()
-            finally:
-                slot.withdraw()
-            for target in targets:
-                if stopping.is_set():
-                    return
-                start(target, opened[target])
-                del opened[target]
-        finally:
-            for store in opened.values():
-                store.close()
 
     def raise_failure(watcher: _Watcher) -> None:
         if watcher.failure is not None:
@@ -449,11 +436,8 @@ def watch_set(
         # A repository still unwinding keeps its graph until it is reaped.
         pending = [target for repo, target in desired.items()
                    if repo not in watchers and repo not in unwinding]
-        if pending and shared is not None:
-            start_shared(pending, shared)
-        else:
-            for target in pending:
-                start(target)
+        for target in pending:
+            start(target)
 
     def stop_all(*, report_failures: bool) -> BaseException | None:
         """Stop and join every watcher; return the first problem found.
