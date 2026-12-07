@@ -157,3 +157,119 @@ def test_seed_survives_removing_the_only_indexed_worktree(tmp_path, monkeypatch)
     result = build_or_update_graph(full_rebuild=True, repo_root=str(child))
     assert result["seeded_from"] == str(origin)
     assert result["files_parsed"] == 0
+
+
+def test_watch_admission_without_head_refuses_known_legacy_project(
+    tmp_path, monkeypatch,
+):
+    import pytest
+
+    from code_review_graph.graph import GraphStore
+    from code_review_graph.shared_seed import SeedUnavailableError, record_seed_origin, seed_checkout
+
+    root = tmp_path / "root"
+    root.mkdir()
+    _git(root, "init", "-q", "-b", "main")
+    db = tmp_path / "shared.db"
+    monkeypatch.setenv("CRG_SHARED_DB", str(db))
+    monkeypatch.setattr("code_review_graph.shared_seed.discover_worktrees", lambda _root: [])
+    monkeypatch.setattr(
+        "code_review_graph.shared_seed.repository_scopes",
+        lambda _root: ("known-project",),
+    )
+    with GraphStore(db, checkout=root) as store:
+        record_seed_origin(store, root)
+        with pytest.raises(SeedUnavailableError, match="No compatible published graph"):
+            seed_checkout(
+                store, profile="", manifest="", files={}, head="", admission=True,
+            )
+
+
+def test_watch_admission_without_head_allows_proven_new_project(
+    tmp_path, monkeypatch,
+):
+    from code_review_graph.graph import GraphStore
+    from code_review_graph.shared_seed import seed_checkout
+
+    root = tmp_path / "root"
+    root.mkdir()
+    _git(root, "init", "-q", "-b", "main")
+    db = tmp_path / "shared.db"
+    monkeypatch.setenv("CRG_SHARED_DB", str(db))
+    monkeypatch.setattr("code_review_graph.shared_seed.discover_worktrees", lambda _root: [])
+    with GraphStore(db, checkout=root) as store:
+        assert seed_checkout(
+            store, profile="", manifest="", files={}, head="", admission=True,
+        ) is None
+
+
+def test_legacy_shared_namespace_migration_restores_seed_origin(
+    tmp_path, monkeypatch,
+):
+    import sqlite3
+
+    from code_review_graph.shared_sqlite import migrate_selected_database
+
+    db = tmp_path / "shared.db"
+    monkeypatch.setenv("CRG_SHARED_DB", str(db))
+    root, _idle, _child = _repo_with_worktrees(tmp_path)
+    assert build_or_update_graph(full_rebuild=True, repo_root=str(root))["status"] == "ok"
+    with sqlite3.connect(db) as conn:
+        conn.execute("DROP TABLE crg_seed_origins")
+        conn.execute("UPDATE _crg_shared SET version=3")
+
+    previous, current, issues = migrate_selected_database()
+
+    assert (previous, current, issues) == (3, 4, 0)
+    with sqlite3.connect(db) as conn:
+        rows = conn.execute(
+            "SELECT root FROM crg_seed_origins WHERE root=?", (str(root.resolve()),),
+        ).fetchall()
+    assert rows == [(str(root.resolve()),)]
+
+    from code_review_graph.graph import GraphStore
+    from code_review_graph.tools.build import refresh_shared_watch
+
+    monkeypatch.setattr("code_review_graph.shared_seed.discover_worktrees", lambda _root: [])
+    with GraphStore(db, checkout=_child.resolve()) as store:
+        refresh_shared_watch(_child.resolve(), store, None, None)
+        assert store.get_metadata("generation_seeded_from") == str(root.resolve())
+
+
+def test_legacy_removed_worktree_blocks_full_only_for_descendant_history(
+    tmp_path, monkeypatch,
+):
+    import sqlite3
+    import pytest
+
+    from code_review_graph.graph import GraphStore
+    from code_review_graph.shared_seed import SeedUnavailableError, seed_checkout
+    from code_review_graph.shared_sqlite import migrate_selected_database
+
+    primary, origin, child = _repo_with_worktrees(tmp_path)
+    db = tmp_path / "shared.db"
+    monkeypatch.setenv("CRG_SHARED_DB", str(db))
+    assert build_or_update_graph(full_rebuild=True, repo_root=str(origin))["status"] == "ok"
+    _git(primary, "worktree", "remove", str(origin))
+    with sqlite3.connect(db) as conn:
+        conn.execute("DROP TABLE crg_seed_origins")
+        conn.execute("UPDATE _crg_shared SET version=3")
+    assert migrate_selected_database() == (3, 4, 1)
+
+    monkeypatch.setattr("code_review_graph.shared_seed.discover_worktrees", lambda _root: [])
+    with GraphStore(db, checkout=child) as store:
+        with pytest.raises(SeedUnavailableError, match="No compatible published graph"):
+            seed_checkout(store, profile="", manifest="", files={}, head="", admission=True)
+
+    independent = tmp_path / "independent"
+    independent.mkdir()
+    _git(independent, "init", "-q", "-b", "main")
+    _git(independent, "config", "user.email", "t@example.com")
+    _git(independent, "config", "user.name", "t")
+    (independent / "b.py").write_text("def b():\n    return 2\n", encoding="utf-8")
+    _git(independent, "add", "b.py")
+    _git(independent, "commit", "-q", "-m", "independent")
+    with GraphStore(db, checkout=independent) as store:
+        assert seed_checkout(
+            store, profile="", manifest="", files={}, head="", admission=True,
+        ) is None

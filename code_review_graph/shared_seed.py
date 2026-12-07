@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import logging
+import os
+import sqlite3
+import subprocess
 from collections import Counter
 from pathlib import Path
 from typing import Any
@@ -32,6 +35,49 @@ logger = logging.getLogger(__name__)
 
 SEED_PROFILE_KEY = "generation_seed_profile"
 SEEDED_FROM_KEY = "generation_seeded_from"
+
+
+def _legacy_head_is_ancestor(root: Path, head: str) -> bool | None:
+    """Return ancestry evidence; None means Git cannot prove either outcome."""
+    env = {
+        key: value for key, value in os.environ.items()
+        if key not in {"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE",
+                       "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"}
+    }
+    exists = subprocess.run(
+        ("git", "-C", str(root), "cat-file", "-e", f"{head}^{{commit}}"),
+        env=env, text=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        stdin=subprocess.DEVNULL, timeout=10, check=False,
+    )
+    if exists.returncode:
+        shallow = subprocess.run(
+            ("git", "-C", str(root), "rev-parse", "--is-shallow-repository"),
+            env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            stdin=subprocess.DEVNULL, timeout=10, check=False,
+        )
+        head = subprocess.run(
+            ("git", "-C", str(root), "rev-parse", "--verify", "HEAD^{commit}"),
+            env=env, text=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            stdin=subprocess.DEVNULL, timeout=10, check=False,
+        )
+        if head.returncode:
+            return None
+        return False if shallow.returncode == 0 and shallow.stdout.strip() == "false" else None
+    result = subprocess.run(
+        ("git", "-C", str(root), "merge-base", "--is-ancestor", head, "HEAD"),
+        env=env, text=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        stdin=subprocess.DEVNULL, timeout=10, check=False,
+    )
+    if result.returncode == 0:
+        return True
+    if result.returncode != 1:
+        return None
+    shallow = subprocess.run(
+        ("git", "-C", str(root), "rev-parse", "--is-shallow-repository"),
+        env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        stdin=subprocess.DEVNULL, timeout=10, check=False,
+    )
+    return False if shallow.returncode == 0 and shallow.stdout.strip() == "false" else None
 
 
 class SeedUnavailableError(GraphStoreError):
@@ -64,10 +110,11 @@ def seed_checkout(
     if (not head or not profile) and source != "auto":
         raise GraphStoreError("Seeding requires Git and a portable full indexing profile")
 
-    if not head or (not profile and not admission):
+    if not admission and (not head or not profile):
         return None
 
     known_project = False
+    unresolved_related = False
     if source == "auto":
         peers = [checkout.root for checkout in discover_worktrees(root) if checkout.root != root]
         if store._conn.execute(
@@ -85,6 +132,30 @@ def seed_checkout(
                     not origin.exists() or not set(scopes).isdisjoint(repository_scopes(origin))
                 ):
                     peers.append(origin)
+            # A legacy namespace can lack a recoverable remote/common-dir.
+            # Its HEAD is useful only as one-way evidence: ancestry blocks a
+            # cold full build, but never authorizes copying its graph rows.
+            has_issues = store._conn.execute(
+                "SELECT 1 FROM sqlite_schema WHERE name='crg_shared_migration_issues'",
+            ).fetchone()
+            issues = store._conn.execute(
+                "SELECT namespace FROM crg_shared_migration_issues "
+                "WHERE reason='unresolved legacy origin'",
+            ).fetchall() if has_issues else ()
+            for (namespace,) in issues:
+                facts = dict(sqlite3.Connection.execute(
+                    store._conn,
+                    f"SELECT key, value FROM {namespace}metadata "
+                    "WHERE key IN ('git_head_sha', 'last_build_type')",
+                ))
+                legacy_head = facts.get("git_head_sha", "")
+                if facts.get("last_build_type") and legacy_head:
+                    related = _legacy_head_is_ancestor(root, legacy_head)
+                    if related is True:
+                        unresolved_related = True
+                        known_project = True
+                    elif related is None:
+                        unresolved_related = True
         if preferred in peers:
             peers.remove(preferred)
             peers.insert(0, preferred)
@@ -159,7 +230,8 @@ def seed_checkout(
                 f"Seed checkout {source} has no compatible complete generation "
                 f"({_describe(outcomes)})"
             )
-        if admission and (known_project or any(reason != "unbuilt" for reason in outcomes)):
+        if admission and (known_project or unresolved_related
+                          or any(reason != "unbuilt" for reason in outcomes)):
             raise SeedUnavailableError(
                 f"No compatible published graph for {root} ({_describe(outcomes)})"
             )
