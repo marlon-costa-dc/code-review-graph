@@ -17,7 +17,7 @@ from .errors import GraphStoreError
 from .migrations import RETIRED_TABLES
 
 SHARED_DB_ENV = "CRG_SHARED_DB"
-_SHARED_VERSION = 3
+_SHARED_VERSION = 4
 
 
 class UnbuiltCheckoutError(GraphStoreError):
@@ -153,6 +153,11 @@ def _migrate_namespaces(conn: CheckoutConnection, tables: set[str], version: int
     """Preserve the native checkout tables and seed confirmed current bindings."""
     prefix = conn._prefix
     conn.execute("""
+        CREATE TABLE IF NOT EXISTS crg_seed_origins (
+            scope TEXT, root TEXT, PRIMARY KEY(scope, root)
+        ) WITHOUT ROWID
+    """)
+    conn.execute("""
         CREATE TABLE IF NOT EXISTS crg_shared_migration_issues (
             namespace TEXT PRIMARY KEY, reason TEXT NOT NULL
         ) WITHOUT ROWID
@@ -184,6 +189,22 @@ def _migrate_namespaces(conn: CheckoutConnection, tables: set[str], version: int
                     conn, root, ref, head, metadata.get("last_updated", ""),
                 )
                 shared_generations.publish_projections(conn, root, ref)
+                from .repository_identity import repository_scopes
+
+                try:
+                    scopes = repository_scopes(root)
+                except GraphStoreError:
+                    # Old graph metadata has no trustworthy Git identity. Keep
+                    # its published HEAD for conservative ancestry checks.
+                    conn.execute(
+                        "INSERT OR REPLACE INTO crg_shared_migration_issues VALUES (?, ?)",
+                        (namespace, "unresolved legacy origin"),
+                    )
+                    continue
+                conn.executemany(
+                    "INSERT OR IGNORE INTO crg_seed_origins VALUES (?, ?)",
+                    [(scope, str(root)) for scope in scopes],
+                )
                 continue
             conn.execute(
                 "INSERT OR REPLACE INTO crg_shared_migration_issues VALUES (?, ?)",
@@ -205,7 +226,7 @@ def verify_shared_file(
         ).fetchone()
         if marker is not None:
             versions = [row[0] for row in conn.execute("SELECT version FROM _crg_shared")]
-            if versions not in ([1], [2], [_SHARED_VERSION]):
+            if versions not in ([1], [2], [3], [_SHARED_VERSION]):
                 raise GraphStoreError(f"Unsupported CRG shared schema in {path}")
             version = versions[0]
             if version < _SHARED_VERSION and initialize:
