@@ -1061,16 +1061,6 @@ def _check_available() -> bool:
 # SQLite vector storage
 # ---------------------------------------------------------------------------
 
-_EMBEDDINGS_SCHEMA = """
-CREATE TABLE IF NOT EXISTS embeddings (
-    qualified_name TEXT PRIMARY KEY,
-    vector BLOB NOT NULL,
-    text_hash TEXT NOT NULL,
-    provider TEXT NOT NULL DEFAULT 'unknown'
-);
-"""
-
-
 def _encode_vector(vec: list[float]) -> bytes:
     """Encode a float vector as a compact binary blob."""
     return struct.pack(f"{len(vec)}f", *vec)
@@ -1241,22 +1231,13 @@ class EmbeddingStore:
         # The file this connection holds open. If graph.db is later replaced,
         # the connection keeps reading the old file; see _cached_vectors().
         self._conn_file_id = self._file_identity(self.db_path)
-        self._normalized = False
-        if self._shared:
-            if graph_store is not None and graph_store.read_only:
-                self._normalized = "payload_id" in shared_vectors.columns(self._conn)
-                return
-            shared_vectors.initialize(self._conn)
-            self._normalized = True
-        else:
+        if self._shared and graph_store is not None and graph_store.read_only:
+            return
+        if not self._shared:
             self._conn.execute("PRAGMA cache_size=-2000")
-            self._conn.execute(_EMBEDDINGS_SCHEMA)
-            if "provider" not in shared_vectors.columns(self._conn):
-                self._conn.execute(
-                    "ALTER TABLE embeddings ADD COLUMN provider "
-                    "TEXT NOT NULL DEFAULT 'unknown'"
-                )
-
+        # Every store keeps vectors as content-addressed payloads; a legacy
+        # table with inline vectors is migrated before its first use.
+        shared_vectors.initialize(self._conn)
         self._conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_embeddings_provider_hash "
             "ON embeddings (provider, text_hash)"
@@ -1302,17 +1283,7 @@ class EmbeddingStore:
         scopes = repository_scopes(self._checkout) if hashes and self._checkout else ()
         for start in range(0, len(hashes), batch_size):
             batch = hashes[start:start + batch_size]
-            if self._normalized:
-                vectors = shared_vectors.reusable(self._conn, provider_name, batch, scopes)
-            else:
-                marks = ",".join("?" for _ in batch)
-                # Conflicting legacy rows do not establish a reusable vector.
-                vectors = dict(self._conn.execute(
-                    "SELECT text_hash, vector FROM embeddings WHERE provider = ? "
-                    f"AND text_hash IN ({marks}) GROUP BY text_hash "
-                    "HAVING COUNT(DISTINCT vector)=1",
-                    (provider_name, *batch),
-                ))
+            vectors = shared_vectors.reusable(self._conn, provider_name, batch, scopes)
             missing = [key for key in batch if key not in vectors]
             if missing:
                 computed = self.provider.embed([by_hash[key][0] for key in missing])
@@ -1322,29 +1293,16 @@ class EmbeddingStore:
                 (name, vectors[key], key, provider_name)
                 for key in batch for name in by_hash[key][1]
             ]
-            if self._normalized:
-                shared_vectors.link(self._conn, rows, scopes, set(missing))
-            else:
-                self._conn.executemany(
-                    "INSERT OR REPLACE INTO embeddings "
-                    "(qualified_name, vector, text_hash, provider) "
-                    "VALUES (?, ?, ?, ?)",
-                    rows,
-                )
-                self._conn.commit()
+            shared_vectors.link(self._conn, rows, scopes, set(missing))
             embedded += len(rows)
 
         return embedded
 
     def _vector_rows(self, provider_name: str) -> sqlite3.Cursor:
-        if self._normalized:
-            return self._conn.execute(
-                "SELECT e.qualified_name, p.vector FROM embeddings e "
-                "JOIN crg_vector_payloads p ON p.id=e.payload_id WHERE e.provider=?",
-                (provider_name,),
-            )
         return self._conn.execute(
-            "SELECT qualified_name, vector FROM embeddings WHERE provider=?", (provider_name,)
+            "SELECT e.qualified_name, p.vector FROM embeddings e "
+            "JOIN crg_vector_payloads p ON p.id=e.payload_id WHERE e.provider=?",
+            (provider_name,),
         )
 
     @staticmethod

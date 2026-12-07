@@ -25,7 +25,7 @@ from unittest.mock import patch
 
 import pytest
 
-from code_review_graph import incremental
+from code_review_graph import incremental, shared_vectors
 from code_review_graph.build_state import BUILD_IN_PROGRESS, BUILD_STATE_KEY
 from code_review_graph.embeddings import (
     REFRESH_SKIPPED_WARNING,
@@ -263,10 +263,8 @@ class TestHasEmbeddings:
             else:
                 with patch("code_review_graph.embeddings.get_provider", return_value=None):
                     store = EmbeddingStore(graph.db_path)
-                store._conn.execute(
-                    "INSERT INTO embeddings (qualified_name, vector, text_hash, provider) "
-                    "VALUES (?, ?, ?, ?)",
-                    ("m.py::f", b"\x00" * 8, "h", "local:test-model"),
+                shared_vectors.link(
+                    store._conn, [("m.py::f", b"\x00" * 8, "h", "local:test-model")], (), set(),
                 )
                 store._conn.commit()
                 store.close()
