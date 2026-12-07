@@ -15,6 +15,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from code_review_graph import shared_vectors
 from code_review_graph.constants import normalize_file_path, release_os_memory
 from code_review_graph.embeddings import (
     _MODEL_CACHE,
@@ -372,6 +373,45 @@ class TestEmbeddingStore:
                 }
             provider.embed.assert_called_once()
 
+    def test_standalone_store_keeps_one_payload_per_document(self, tmp_path):
+        db = tmp_path / "embeddings.db"
+        provider = MagicMock(name="provider")
+        provider.name = "test:document"
+        provider.embed.return_value = [[1.0, 0.0]]
+        original = self._make_node(1)
+        equivalent = replace(original, id=2, file_path="other.py",
+                             qualified_name="other.py::func_1")
+        with patch("code_review_graph.embeddings.get_provider", return_value=provider):
+            with EmbeddingStore(db) as store:
+                assert store.embed_nodes([original, equivalent]) == 2
+                assert store.count() == 2
+        with sqlite3.connect(db) as conn:
+            assert conn.execute("SELECT COUNT(*) FROM crg_vector_payloads").fetchone() == (1,)
+            assert conn.execute(
+                "SELECT COUNT(DISTINCT payload_id) FROM embeddings",
+            ).fetchone() == (1,)
+
+    def test_standalone_legacy_vectors_migrate_to_one_payload(self, tmp_path):
+        db = tmp_path / "embeddings.db"
+        with sqlite3.connect(db) as conn:
+            conn.execute(
+                "CREATE TABLE embeddings (qualified_name TEXT PRIMARY KEY, vector BLOB, "
+                "text_hash TEXT, provider TEXT)"
+            )
+            conn.executemany("INSERT INTO embeddings VALUES (?, ?, ?, ?)", (
+                (name, _encode_vector([1.0, 0.0]), "legacy-hash", "test:legacy")
+                for name in ("left.py::f", "right.py::f")
+            ))
+        provider = MagicMock(name="provider")
+        provider.name = "test:legacy"
+        provider.embed_query.return_value = [1.0, 0.0]
+        with patch("code_review_graph.embeddings.get_provider", return_value=provider):
+            with EmbeddingStore(db) as store:
+                assert set(store.search("f")) == {("left.py::f", 1.0), ("right.py::f", 1.0)}
+        provider.embed.assert_not_called()
+        with sqlite3.connect(db) as conn:
+            assert conn.execute("SELECT COUNT(*) FROM crg_vector_payloads").fetchone() == (1,)
+
     def test_embed_nodes_preserves_completed_batches_on_later_failure(self, tmp_path):
         db = tmp_path / "embeddings.db"
 
@@ -438,11 +478,7 @@ class TestEmbeddingStoreSearch:
 
     @staticmethod
     def _insert(store, name, vec, provider=PROVIDER):
-        store._conn.execute(
-            "INSERT INTO embeddings (qualified_name, vector, text_hash, provider) "
-            "VALUES (?, ?, ?, ?)",
-            (name, _encode_vector(vec), "hash", provider),
-        )
+        shared_vectors.link(store._conn, [(name, _encode_vector(vec), "hash", provider)], (), set())
 
     def test_matches_the_python_loop(self, tmp_path):
         pytest.importorskip("numpy")
@@ -582,9 +618,8 @@ class TestEmbeddingStoreVectorCache(TestEmbeddingStoreSearch):
             assert [name for name, _ in store.search("query")] == ["a"]
 
             other = sqlite3.connect(tmp_path / "embeddings.db")
-            other.execute(
-                "INSERT INTO embeddings VALUES ('b', ?, 'hash', ?)",
-                (_encode_vector([1.0, 0.0]), self.PROVIDER),
+            shared_vectors.link(
+                other, [("b", _encode_vector([1.0, 0.0]), "hash", self.PROVIDER)], (), set(),
             )
             other.commit()
             other.close()
@@ -2560,20 +2595,15 @@ class TestEmbeddingCacheAndScoreStreaming:
         with patch("code_review_graph.embeddings.get_provider", return_value=None):
             store = EmbeddingStore(db)
         try:
-            store._conn.execute(
-                "INSERT INTO embeddings (qualified_name, vector, text_hash, provider) "
-                "VALUES (?, ?, ?, ?)",
+            shared_vectors.link(store._conn, [
                 ("a.py::alpha", _encode_vector([1.0, 0.0]), "h1", "mock"),
-            )
-            store._conn.execute(
-                "INSERT INTO embeddings (qualified_name, vector, text_hash, provider) "
-                "VALUES (?, ?, ?, ?)",
                 ("b.py::beta", _encode_vector([0.0, 1.0]), "h2", "mock"),
-            )
+            ], (), set())
             store._conn.commit()
             cursor = store._conn.execute(
-                "SELECT qualified_name, vector FROM embeddings WHERE provider = ? "
-                "ORDER BY qualified_name",
+                "SELECT e.qualified_name, p.vector FROM embeddings e "
+                "JOIN crg_vector_payloads p ON p.id=e.payload_id WHERE e.provider = ? "
+                "ORDER BY e.qualified_name",
                 ("mock",),
             )
             scored = list(store._iter_scores(cursor, [1.0, 0.0], chunk_size=1))
