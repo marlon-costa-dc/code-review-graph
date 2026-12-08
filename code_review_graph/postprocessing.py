@@ -212,7 +212,7 @@ def _detect_communities(
     store: GraphStore,
     result: dict[str, Any],
     warnings: list[str],
-    changed_files: list[str] | None = None,
+    changed_files: Sequence[str] | None = None,
 ) -> None:
     """Detect code communities via Leiden algorithm or file grouping.
 
@@ -233,7 +233,7 @@ def _detect_communities(
         else:
             count = incremental_detect_communities(
                 store,
-                changed_files,
+                list(changed_files),
                 repo_root=store.get_metadata("repo_root"),
             )
         result["communities_detected"] = count
