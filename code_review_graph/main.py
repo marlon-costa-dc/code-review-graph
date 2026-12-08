@@ -1728,7 +1728,7 @@ def main(
             from .shared_sqlite import shared_database
 
             watch_store = (
-                GraphStore(get_db_path(root), checkout=root)
+                GraphStore(get_db_path(root), checkout=root, view_seed=False)
                 if shared_database() else GraphStore(get_db_path(root))
             )
             watch_thread = start_watch_thread(

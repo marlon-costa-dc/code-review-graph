@@ -340,7 +340,9 @@ def watch_set(
                             ):
                                 try:
                                     if not slot.cancel.is_set():
-                                        store = GraphStore(shared, checkout=watcher.target.repo)
+                                        store = GraphStore(
+                                            shared, checkout=watcher.target.repo, view_seed=False,
+                                        )
                                         if watcher.stop.is_set():
                                             retired, store = store, None
                                             retired.close()

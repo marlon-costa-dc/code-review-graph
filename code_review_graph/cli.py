@@ -1307,7 +1307,8 @@ def _open_graph_store(db_path: Path, command: str, *, checkout: Path | None = No
     if db_path == shared_database():
         from .graph import GraphStore
 
-        return GraphStore(db_path, checkout=checkout, read_only=command != "watch")
+        reading = command != "watch"
+        return GraphStore(db_path, checkout=checkout, read_only=reading, view_seed=reading)
 
     return open_store(db_path, command)
 
