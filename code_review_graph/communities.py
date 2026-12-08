@@ -6,6 +6,7 @@ optional) with a file-based grouping fallback when igraph is not installed.
 
 from __future__ import annotations
 
+import gc
 import importlib.util
 import logging
 import random
@@ -1052,61 +1053,16 @@ def incremental_detect_communities(
     if not force and affected_count == 0 and unassigned_count == 0:
         return 0  # No communities affected, skip
 
-    # Incremental update: only the nodes in changed files are re-labelled, by
-    # propagating the most common community among their graph neighbours. This
-    # avoids re-running Leiden over the whole graph (tens of thousands of
-    # nodes) on every edit, which is what blew up the watcher's memory. Nodes
-    # without a labelled neighbour keep their assignment (or NULL) and are
-    # resolved by the next full rebuild. Empty communities are then purged.
-    conn = store._conn
-    changed_nodes: list[str] = []
-    for i in range(0, len(expanded), _SQL_BATCH):
-        batch = expanded[i : i + _SQL_BATCH]
-        placeholders = ",".join("?" * len(batch))
-        rows = conn.execute(
-            f"SELECT qualified_name FROM nodes "  # nosec B608
-            f"WHERE file_path IN ({placeholders}) AND kind != 'File'",
-            batch,
-        ).fetchall()
-        changed_nodes.extend(r[0] for r in rows if r[0])
-
-    if conn.in_transaction:
-        conn.rollback()
-    conn.execute("BEGIN IMMEDIATE")
-    try:
-        for qn in changed_nodes:
-            rows = conn.execute(
-                "SELECT n.community_id FROM edges e "
-                "JOIN nodes n ON n.qualified_name = e.target_qualified "
-                "WHERE e.source_qualified = ? AND n.community_id IS NOT NULL",
-                (qn,),
-            ).fetchall()
-            rows += conn.execute(
-                "SELECT n.community_id FROM edges e "
-                "JOIN nodes n ON n.qualified_name = e.source_qualified "
-                "WHERE e.target_qualified = ? AND n.community_id IS NOT NULL",
-                (qn,),
-            ).fetchall()
-            if not rows:
-                continue
-            counts: dict[int, int] = {}
-            for (cid,) in rows:
-                counts[int(cid)] = counts.get(int(cid), 0) + 1
-            best = max(counts, key=lambda k: counts[k])
-            conn.execute(
-                "UPDATE nodes SET community_id = ? WHERE qualified_name = ?",
-                (best, qn),
-            )
-        conn.commit()
-    except BaseException:
-        conn.rollback()
-        raise
-
-    purge_empty_communities(store)
-    import gc
-
+    # Re-run full community detection (correct and fast enough). The Leiden
+    # run holds the whole node and edge set in memory, so the result is
+    # dropped and the arena reclaimed before returning: one watcher process
+    # over dozens of repositories peaked at 7G against an 8G ceiling and
+    # OOM-looped (ai-hub-watch, 27 restarts, measured 2026-12-08).
+    communities = detect_communities(store, min_size=min_size)
+    stored = store_communities(store, communities)
+    del communities
     gc.collect()
-    return affected_count + unassigned_count
+    return stored
 
 
 def store_communities(store: GraphStore, communities: list[dict[str, Any]]) -> int:

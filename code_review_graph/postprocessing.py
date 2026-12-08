@@ -216,22 +216,27 @@ def _detect_communities(
 ) -> None:
     """Detect code communities via Leiden algorithm or file grouping.
 
-    Incremental when changed_files is given: only recompute when the changed
-    files touch existing communities or introduce unassigned code nodes;
-    otherwise skip. Releases transient graph memory after storing.
+    A full build (``changed_files`` is None) always detects. An update only
+    recomputes when the changed files touch existing communities or introduce
+    unassigned code nodes; otherwise it skips the Leiden run entirely, which
+    is what kept the multi-repository watcher at its memory ceiling.
     """
     try:
-        from .communities import incremental_detect_communities
-
-        count = incremental_detect_communities(
-            store,
-            changed_files or [],
-            repo_root=store.get_metadata("repo_root"),
+        from .communities import (
+            detect_communities,
+            incremental_detect_communities,
+            store_communities,
         )
-        result["communities_detected"] = count
-        import gc
 
-        gc.collect()
+        if changed_files is None:
+            count = store_communities(store, detect_communities(store))
+        else:
+            count = incremental_detect_communities(
+                store,
+                changed_files,
+                repo_root=store.get_metadata("repo_root"),
+            )
+        result["communities_detected"] = count
     except (sqlite3.OperationalError, ImportError) as e:
         logger.warning("Community detection failed: %s", e)
         warnings.append(f"Community detection failed: {type(e).__name__}: {e}")
