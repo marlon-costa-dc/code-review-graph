@@ -10,7 +10,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from .build_state import BUILD_COMPLETE, BUILD_STATE_KEY, POSTPROCESS_PENDING
+from .build_state import BUILD_COMPLETE, BUILD_STATE_KEY, POSTPROCESS_PENDING, SEED_REFERENCE_KEY
 from .constants import normalize_file_path
 from .errors import GraphStoreError
 from .graph import GraphStore
@@ -25,7 +25,7 @@ from .incremental import (
 from .migrations import LATEST_VERSION
 from .multi_worktree import discover_worktrees
 from .repository_identity import repository_scopes
-from .shared_generations import git_ref, manifest_at
+from .shared_generations import generation_id, git_ref, manifest_at
 from .shared_sqlite import CheckoutConnection
 
 _SEED_METADATA = (
@@ -255,7 +255,11 @@ def seed_checkout(
                 _describe(outcomes))
 
     peer, ref, base_head, metadata, exact, pending = seed
-    generation = store.seed_generation(peer, ref, base_head)
+    virtual = exact and not pending
+    generation = (
+        generation_id(store._conn, peer, ref, base_head) if virtual
+        else store.seed_generation(peer, ref, base_head)
+    )
     for key, value in metadata.items():
         store.set_metadata(key, value)
 
@@ -278,6 +282,10 @@ def seed_checkout(
     elif not pending:
         result["seeded_generation"] = (generation, peer, ref)
     _store_vcs_metadata(root, store)
+    if virtual:
+        store.set_metadata("repo_root", str(root))
+        target_ref = git_ref(store.get_metadata("git_branch") or "", head)
+        store.set_metadata(SEED_REFERENCE_KEY, target_ref)
     return {**result, "seeded_from": str(peer), "seed_base_commit": base_head,
             "postprocess_pending": pending,
             "seed_peers": dict(sorted(outcomes.items()))}

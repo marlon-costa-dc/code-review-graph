@@ -18,6 +18,28 @@ def _git(cwd: Path, *args: str) -> None:
     subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
 
 
+def test_watch_repairs_deleted_index_entry_even_when_request_matches(tmp_path, monkeypatch):
+    from code_review_graph.graph import GraphStore
+    from code_review_graph.incremental import incremental_update
+    from code_review_graph.tools.build import refresh_shared_watch
+
+    root, _, _ = _repo_with_worktrees(tmp_path)
+    db = tmp_path / "shared.db"
+    monkeypatch.setenv("CRG_SHARED_DB", str(db))
+    with GraphStore(db, checkout=root) as store:
+        refresh_shared_watch(root, store, None, None)
+        stale = root / "removed.py"
+        stale.write_text("def removed(): return 1\n", encoding="utf-8")
+        with store.refresh():
+            incremental_update(root, store, changed_files=["removed.py"], reconcile_stale=False)
+        assert store.get_nodes_by_file(str(stale))
+        stale.unlink()
+
+        refresh_shared_watch(root, store, None, None)
+
+        assert not store.get_nodes_by_file(str(stale))
+
+
 def _repo_with_worktrees(tmp_path: Path) -> tuple[Path, Path, Path]:
     peer = tmp_path / "peer"
     peer.mkdir()
@@ -108,6 +130,7 @@ def test_watch_refresh_seeds_without_a_postprocess_callback(tmp_path, monkeypatc
     with GraphStore(db, checkout=child.resolve()) as store:
         refresh_shared_watch(child.resolve(), store, None, None)
         assert store.get_metadata("git_head_sha")
+    with GraphStore(db, checkout=child.resolve(), read_only=True) as store:
         assert store.has_nodes()
 
 
@@ -561,11 +584,12 @@ def test_callbackless_watch_seed_from_a_complete_peer_keeps_its_full_level(
     assert build_or_update_graph(full_rebuild=True, repo_root=str(peer))["status"] == "ok"
 
     _watch(db, child)
+    _watch(db, child)
 
     assert _metadata(db, child, "build_state", "postprocess_level", "generation_seeded_from") == [
         "complete", "full", str(peer.resolve()),
     ]
-    assert _derived(db, child)[0] > 0
+    assert _metadata(db, child, "generation_seed_ref")[0]
     published = _published_flows(db)
     assert len(published) == 2
     assert all(published)

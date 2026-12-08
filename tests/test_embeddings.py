@@ -1585,6 +1585,7 @@ def test_exact_shared_seed_inherits_published_vector_payload(tmp_path, openai_lo
         "CRG_SHARED_DB": str(database),
         "CRG_OPENAI_API_KEY": "local-test",
         "CRG_OPENAI_BASE_URL": endpoint,
+        "CRG_OPENAI_MODEL": "text-embedding-3-small",
     }
 
     def run(root, *args):
@@ -1605,6 +1606,10 @@ def test_exact_shared_seed_inherits_published_vector_payload(tmp_path, openai_lo
     assert len(rows) == 2
     assert rows[0] == ("refs/heads/main", f"{base.as_posix()}/app.py::inherited", rows[0][2])
     assert rows[1] == ("refs/heads/peer", f"{peer.as_posix()}/app.py::inherited", rows[0][2])
+    search = json.loads(run(peer, "search", "inherited"))
+    assert search["search_mode"] == "hybrid"
+    assert search["results"][0]["name"] == "inherited"
+    assert len(requests) == 2
 
 
 def test_shared_manifest_initializes_existing_and_cold_embedding_indices(
