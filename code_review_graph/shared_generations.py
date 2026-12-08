@@ -635,55 +635,50 @@ def prune(
         "SELECT 1 FROM sqlite_schema WHERE name='crg_generation_unbound'",
     ).fetchone():
         return 0, 0, 0
-    active = conn.execute("""
-        SELECT COALESCE(SUM(length(CAST(p.data AS BLOB))), 0)
-        FROM crg_generation_payloads p WHERE EXISTS (
-            SELECT 1 FROM crg_generation_members m JOIN crg_generation_bindings b
-            USING (generation_id) WHERE m.payload_id=p.id
-        )
-    """).fetchone()[0]
-    budget = min(max_bytes, active * percent // 100) if days else 0
-    # Count references exclusively in dead generations. A payload shared
-    # with any active generation cannot contribute to reclaimed bytes.
-    exclusive = {
-        payload: [size, count]
-        for payload, size, count in conn.execute("""
-            SELECT p.id, length(CAST(p.data AS BLOB)), count(*)
-            FROM crg_generation_payloads p JOIN crg_generation_members m ON m.payload_id=p.id
-            WHERE NOT EXISTS (
-                SELECT 1 FROM crg_generation_members live JOIN crg_generation_bindings b
-                USING (generation_id) WHERE live.payload_id=p.id
-            )
-            GROUP BY p.id
-        """)
-    }
-    remaining = sum(value[0] for value in exclusive.values())
-    cutoff = time.time() - days * 86400
-    victims = []
-    payloads = []
-    reclaimed = 0
-    for generation, since in conn.execute("""
-        SELECT u.generation_id, u.since FROM crg_generation_unbound u
-        WHERE NOT EXISTS (
-            SELECT 1 FROM crg_generation_bindings b WHERE b.generation_id=u.generation_id
-        ) ORDER BY u.since, u.generation_id
-    """):
-        if days and percent and max_bytes and since > cutoff and remaining <= budget:
-            break
-        victims.append((generation,))
-        for (payload,) in conn.execute(
-            "SELECT payload_id FROM crg_generation_members WHERE generation_id=?", (generation,),
-        ):
-            if payload in exclusive:
-                size_and_count = exclusive[payload]
-                size_and_count[1] -= 1
-                if size_and_count[1] == 0:
-                    remaining -= size_and_count[0]
-                    reclaimed += size_and_count[0]
-                    payloads.append((payload,))
-    if apply:
-        for table in ("crg_generation_members", "crg_generation_unbound"):
-            conn.executemany(f"DELETE FROM {table} WHERE generation_id=?", victims)
-        conn.executemany("DELETE FROM crg_graph_generations WHERE id=?", victims)
-        conn.executemany("DELETE FROM crg_generation_payloads WHERE id=?", payloads)
-    return len(victims), reclaimed, budget
+    # Claim each payload once: live references first, then untracked generations,
+    # then candidates in reverse eviction order. Its owner is the last reference
+    # that would disappear. Multiple bindings and multiplicities cost no extra bytes.
+    generations = conn.execute("""
+        SELECT g.id, u.since, EXISTS (
+            SELECT 1 FROM crg_generation_bindings b WHERE b.generation_id=g.id
+        ) AS bound FROM crg_graph_generations g
+        LEFT JOIN crg_generation_unbound u ON u.generation_id=g.id
+        ORDER BY bound DESC, u.since IS NULL DESC, u.since DESC, g.id DESC
+    """).fetchall()
+    conn.execute("CREATE TEMP TABLE crg_prune_owner (payload INTEGER PRIMARY KEY, owner INTEGER)")
+    try:
+        conn.executemany("""
+            INSERT OR IGNORE INTO temp.crg_prune_owner
+            SELECT payload_id, ? FROM crg_generation_members WHERE generation_id=?
+        """, ((None if bound else generation, generation) for generation, _, bound in generations))
+        conn.execute("CREATE INDEX temp.crg_prune_by_owner ON crg_prune_owner(owner)")
+        sizes = dict(conn.execute("""
+            SELECT o.owner, SUM(length(CAST(p.data AS BLOB))) FROM temp.crg_prune_owner o
+            JOIN crg_generation_payloads p ON p.id=o.payload GROUP BY o.owner
+        """))
+        active = sizes.pop(None, 0)
+        budget = min(max_bytes, active * percent // 100) if days else 0
+        remaining = sum(sizes.values())
+        cutoff = time.time() - days * 86400
+        victims = []
+        reclaimed = 0
+        for generation, since, bound in reversed(generations):
+            if bound or since is None:
+                continue
+            if days and percent and max_bytes and since > cutoff and remaining <= budget:
+                break
+            victims.append((generation,))
+            size = sizes.get(generation, 0)
+            reclaimed += size
+            remaining -= size
+        if apply:
+            for table in ("crg_generation_members", "crg_generation_unbound"):
+                conn.executemany(f"DELETE FROM {table} WHERE generation_id=?", victims)
+            conn.executemany("DELETE FROM crg_graph_generations WHERE id=?", victims)
+            conn.executemany("""
+                DELETE FROM crg_generation_payloads WHERE id IN
+                (SELECT payload FROM temp.crg_prune_owner WHERE owner=?)
+            """, victims)
+        return len(victims), reclaimed, budget
+    finally:
+        conn.execute("DROP TABLE temp.crg_prune_owner")
