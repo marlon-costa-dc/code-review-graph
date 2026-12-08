@@ -130,6 +130,7 @@ def test_watch_refresh_seeds_without_a_postprocess_callback(tmp_path, monkeypatc
     with GraphStore(db, checkout=child.resolve()) as store:
         refresh_shared_watch(child.resolve(), store, None, None)
         assert store.get_metadata("git_head_sha")
+    with GraphStore(db, checkout=child.resolve(), read_only=True) as store:
         assert store.has_nodes()
 
 
@@ -583,11 +584,12 @@ def test_callbackless_watch_seed_from_a_complete_peer_keeps_its_full_level(
     assert build_or_update_graph(full_rebuild=True, repo_root=str(peer))["status"] == "ok"
 
     _watch(db, child)
+    _watch(db, child)
 
     assert _metadata(db, child, "build_state", "postprocess_level", "generation_seeded_from") == [
         "complete", "full", str(peer.resolve()),
     ]
-    assert _derived(db, child)[0] > 0
+    assert _metadata(db, child, "generation_seed_ref")[0]
     published = _published_flows(db)
     assert len(published) == 2
     assert all(published)

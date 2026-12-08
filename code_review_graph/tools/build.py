@@ -21,7 +21,6 @@ from ..build_state import (
     INCOMPLETE_BUILD_STATES,
     POSTPROCESS_PENDING,
     REFRESH_REQUEST_KEY,
-    SEED_REFERENCE_KEY,
     advance_to_postprocess_pending,
     graph_contents_are_complete,
     read_build_state,
@@ -120,45 +119,35 @@ def refresh_shared_watch(
     """Publish a watcher update while the caller holds the shared writer lock."""
     profile = _refresh_profile(False, None, "full", None, None, follow)
     request = _refresh_request(root, None, follow, profile)
-    # An exact virtual seed already represents every input in this request.
-    # Leave it virtual when reconciliation has no work to publish.
-    if (
-        not (initialize_embeddings and callback is not None)
-        and store.get_metadata(SEED_REFERENCE_KEY)
-        and (completed := store.get_metadata(REFRESH_REQUEST_KEY))
-        and json.loads(completed)["request"] == request.request
-        and store.get_metadata(SEED_PROFILE_KEY) == request.seed_profile
-        and (callback is None or read_build_state(store) != POSTPROCESS_PENDING)
-    ):
-        return
     base = store.get_metadata("git_head_sha")
     cold = not base and not store.get_metadata("last_build_type")
-    with store.refresh(bulk=cold):
-        missing = []
-        if not cold:
-            indexed = store.get_file_hashes()
-            requested_paths = {normalize_file_path(root / path): path for path in request.files}
-            missing = [requested_paths[path] for path in requested_paths if path not in indexed]
-        # A refresh published without post-processing completes a callback-less
-        # watch only; a watch that post-processes must not reuse it.
-        reusable = callback is None or read_build_state(store) != POSTPROCESS_PENDING
-        if not cold and reusable and not missing and (
-            completed := store.get_metadata(REFRESH_REQUEST_KEY)
-        ) and (
-            json.loads(completed)["request"] == request.request
-            and store.get_metadata(SEED_PROFILE_KEY) == request.seed_profile
-            and all(Path(path).is_file() for path in indexed.keys() - requested_paths.keys())
-        ):
-            prior = json.loads(completed)
-            if initialize_embeddings and callback is not None:
-                from ..embeddings import has_embeddings
+    indexed = {} if cold else store.get_file_hashes()
+    requested_paths = {normalize_file_path(root / path): path for path in request.files}
+    missing = [requested_paths[path] for path in requested_paths if path not in indexed]
+    # Check reuse before opening a write transaction, which materializes virtual seeds.
+    completed = store.get_metadata(REFRESH_REQUEST_KEY)
+    reusable = bool(
+        not cold
+        and not missing
+        and (callback is None or read_build_state(store) != POSTPROCESS_PENDING)
+        and completed
+        and json.loads(completed)["request"] == request.request
+        and store.get_metadata(SEED_PROFILE_KEY) == request.seed_profile
+        and all(Path(path).is_file() for path in indexed.keys() - requested_paths.keys())
+    )
+    if reusable:
+        from ..embeddings import has_embeddings
 
-                if not has_embeddings(store):
-                    postprocess = callback(store, embeddings_only=True)
-                    _raise_watch_postprocess_warnings(postprocess)
-                    _check_watch_cancelled()
-                    if postprocess.get("embeddings_refreshed"):
-                        _publish_refresh(store, request, {**prior["result"], **postprocess})
+        if not (initialize_embeddings and callback is not None and not has_embeddings(store)):
+            return
+    with store.refresh(bulk=cold):
+        if reusable and completed is not None and callback is not None:
+            prior = json.loads(completed)
+            postprocess = callback(store, embeddings_only=True)
+            _raise_watch_postprocess_warnings(postprocess)
+            _check_watch_cancelled()
+            if postprocess.get("embeddings_refreshed"):
+                _publish_refresh(store, request, {**prior["result"], **postprocess})
             return
         store.invalidate_refresh()
         seeded = None
