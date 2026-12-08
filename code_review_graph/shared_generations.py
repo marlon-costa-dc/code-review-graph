@@ -355,11 +355,18 @@ def publish_projections(conn: Connection, root: Path, ref: str) -> None:
     )
     checkout = _checkout_key(root)
     _publish_vector_projection(conn, checkout, ref)
+    level = conn.execute(
+        "SELECT value FROM metadata WHERE key='postprocess_level'",
+    ).fetchone()
+    # Rows published without post-processing carry no derived data: their
+    # flows and communities describe an older graph and may name deleted nodes.
+    derived = not (level and level[0] == "none")
     names = dict(conn.execute("SELECT id, qualified_name FROM nodes"))
     flows = []
     for row in conn.execute(
         "SELECT id, name, entry_point_id, depth, node_count, file_count, "
-        "criticality, path_json, created_at, updated_at FROM flows ORDER BY id",
+        "criticality, path_json, created_at, updated_at FROM flows "
+        "WHERE ? ORDER BY id", (derived,),
     ):
         flow = list(row)
         path = json.loads(flow[7])
@@ -370,24 +377,21 @@ def publish_projections(conn: Connection, root: Path, ref: str) -> None:
         flows.append(flow)
     communities = [list(row) for row in conn.execute(
         "SELECT id, name, level, parent_id, cohesion, size, dominant_language, "
-        "description, created_at FROM communities ORDER BY id",
+        "description, created_at FROM communities WHERE ? ORDER BY id", (derived,),
     )]
     members = [list(row) for row in conn.execute(
         "SELECT community_id, qualified_name FROM nodes "
-        "WHERE community_id IS NOT NULL ORDER BY qualified_name",
+        "WHERE ? AND community_id IS NOT NULL ORDER BY qualified_name", (derived,),
     )]
     detector = conn.execute(
-        "SELECT value FROM metadata WHERE key='community_detector'",
-    ).fetchone()
-    fts = conn.execute(
-        "SELECT value FROM metadata WHERE key='postprocess_level'",
+        "SELECT value FROM metadata WHERE ? AND key='community_detector'", (derived,),
     ).fetchone()
     conn.execute(
         "INSERT INTO crg_generation_projections VALUES (?, ?, ?) "
         "ON CONFLICT(checkout, ref) DO UPDATE SET data=excluded.data",
         (_checkout_key(root), ref, json.dumps(
             {
-                "flows": flows, "fts": bool(fts and fts[0] in ("full", "minimal")),
+                "flows": flows, "fts": bool(level and level[0] in ("full", "minimal")),
                 "communities": communities, "community_members": members,
                 "community_detector": detector[0] if detector else None,
             },
