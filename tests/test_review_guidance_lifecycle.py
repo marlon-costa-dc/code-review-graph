@@ -25,7 +25,10 @@ def repo(tmp_path, monkeypatch):
                 line_start=1, line_end=3, language="python",
             ))
         store.commit()
-    monkeypatch.setattr(review, "_get_store", lambda _: (GraphStore(db), tmp_path))
+    monkeypatch.setattr(
+        review, "_get_store_for_read",
+        lambda _, **_kwargs: (GraphStore(db), tmp_path, None),
+    )
     monkeypatch.setattr(review, "resolve_review_base", lambda root, base: base)
     return db
 

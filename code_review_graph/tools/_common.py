@@ -110,40 +110,57 @@ def graph_provenance(repo_root: str | None = None) -> dict[str, Any] | None:
         finally:
             connection.close()
 
-        provenance: dict[str, Any] = {}
-        updated_at = rows.get("last_updated")
-        if isinstance(updated_at, str) and updated_at:
-            provenance["updated_at"] = updated_at
-            try:
-                built_at = datetime.fromisoformat(updated_at)
-                # Match aware timestamps with an aware ``now`` in the same
-                # timezone; None preserves the stored naive/local format.
-                now = datetime.now(tz=built_at.tzinfo)
-                provenance["age_seconds"] = max(
-                    0,
-                    int((now - built_at).total_seconds()),
-                )
-            except (OverflowError, TypeError, ValueError):
-                # A malformed timestamp only removes the derived age. The raw
-                # timestamp and independently valid branch/SHA remain useful.
-                pass
-
-        head_sha = rows.get("git_head_sha")
-        if isinstance(head_sha, str) and head_sha:
-            provenance["built_at_sha"] = head_sha
-        if provenance:
-            branch = rows.get("git_branch")
-            if isinstance(branch, str) and branch:
-                provenance["built_on_branch"] = branch
-            live_head_sha = _read_live_git_head(root)
-            if live_head_sha:
-                provenance["head_sha"] = live_head_sha
-                if isinstance(head_sha, str) and head_sha:
-                    provenance["head_matches_build"] = live_head_sha == head_sha
-        return provenance or None
+        return _format_graph_provenance(rows, root)
     except Exception:
         return None
 
+
+def graph_provenance_from_store(
+    store: GraphStore, root: Path,
+) -> dict[str, Any] | None:
+    """Format provenance from the exact graph view used by a tool response."""
+    try:
+        rows = {
+            key: store.get_metadata(key)
+            for key in ("last_updated", "git_branch", "git_head_sha")
+        }
+        return _format_graph_provenance(rows, root)
+    except Exception:
+        return None
+
+
+def _format_graph_provenance(rows: dict[str, Any], root: Path) -> dict[str, Any] | None:
+    provenance: dict[str, Any] = {}
+    updated_at = rows.get("last_updated")
+    if isinstance(updated_at, str) and updated_at:
+        provenance["updated_at"] = updated_at
+        try:
+            built_at = datetime.fromisoformat(updated_at)
+            # Match aware timestamps with an aware ``now`` in the same
+            # timezone; None preserves the stored naive/local format.
+            now = datetime.now(tz=built_at.tzinfo)
+            provenance["age_seconds"] = max(
+                0,
+                int((now - built_at).total_seconds()),
+            )
+        except (OverflowError, TypeError, ValueError):
+            # A malformed timestamp only removes the derived age. The raw
+            # timestamp and independently valid branch/SHA remain useful.
+            pass
+
+    head_sha = rows.get("git_head_sha")
+    if isinstance(head_sha, str) and head_sha:
+        provenance["built_at_sha"] = head_sha
+    if provenance:
+        branch = rows.get("git_branch")
+        if isinstance(branch, str) and branch:
+            provenance["built_on_branch"] = branch
+        live_head_sha = _read_live_git_head(root)
+        if live_head_sha:
+            provenance["head_sha"] = live_head_sha
+            if isinstance(head_sha, str) and head_sha:
+                provenance["head_matches_build"] = live_head_sha == head_sha
+    return provenance or None
 
 def with_provenance(result: Any, repo_root: str | None = None) -> Any:
     """Attach a ``_graph`` envelope without changing existing fields."""
@@ -173,30 +190,60 @@ def _graph_is_built(store: GraphStore) -> bool:
     return any(store.get_metadata(key) for key in _BUILD_MARKER_KEYS)
 
 
+def _managed_watch_diagnosis(
+    root: Path, *, graph_built: bool,
+) -> dict[str, Any] | None:
+    """Report pending/error health, or None when a watcher can publish updates."""
+    from ..daemon import pid_alive, read_watch_health
+
+    health = read_watch_health(root)
+    if health is None:
+        message = f"No watcher health has been published for {root}; graph admission is pending."
+        return {"status": "pending", "repo": str(root), "phase": "awaiting-admission",
+                "summary": message, "message": message}
+    phase = health.get("phase")
+    if health.get("repo") != str(root):
+        return _error_response(
+            f"Watcher health for {root} belongs to a different checkout "
+            f"({health.get('repo')!r}).", repo=str(root),
+        )
+    pid = health.get("pid")
+    if type(pid) is not int or pid <= 0:
+        return _error_response(
+            f"Watcher health for {root} has no valid process id (phase={phase}).",
+            repo=str(root),
+        )
+    if health.get("stalled"):
+        return _error_response(
+            f"Watcher health for {root} is stale (phase={phase}, age={health.get('age')}).",
+            repo=str(root),
+        )
+    if not pid_alive(pid):
+        return _error_response(
+            f"Watcher process for {root} is stopped (pid={pid}, phase={phase}).",
+            repo=str(root),
+        )
+    if phase in ("queued", "initial-build", "waiting-for-seed"):
+        message = health.get("detail") or f"Preparing graph for {root} ({phase})."
+        return {"status": "pending", "repo": str(root), "phase": phase,
+                "message": message, "summary": message}
+    if phase == "watching" and graph_built:
+        return None
+    if phase == "watching":
+        reason = "reports watching but has not published a graph"
+    else:
+        reason = f"has an unrecognized phase ({phase})"
+    return _error_response(f"Watcher for {root} {reason}.", repo=str(root))
+
+
 def _not_built_response(root: Path | None = None) -> dict[str, Any]:
     """Standard response returned by read tools when the graph is not built."""
     if root is not None and shared_database() is not None:
-        from ..daemon import pid_alive, read_watch_health
-
-        health = read_watch_health(root) or {}
-        phase = health.get("phase")
         managed = os.environ.get("CRG_WATCH_MANAGED") == "1"
-        if not health and managed:
-            message = f"Awaiting the first watcher publication for {root}."
-            return {"status": "pending", "repo": str(root), "phase": "awaiting-admission",
-                    "summary": message, "message": message}
-        pid = health.get("pid")
-        if health and health.get("repo") == str(root):
-            alive = type(pid) is int and pid > 0 and pid_alive(pid) and not health.get("stalled")
-            if alive and phase in ("queued", "initial-build", "waiting-for-seed"):
-                message = health.get("detail") or f"Preparing graph for {root} ({phase})."
-                return {"status": "pending", "repo": str(root), "phase": phase,
-                        "message": message, "summary": message}
-            if managed:
-                return _error_response(
-                    f"Watcher for {root} has no published graph (phase={phase}, alive={alive}).",
-                    repo=str(root),
-                )
+        if managed:
+            diagnosis = _managed_watch_diagnosis(root, graph_built=False)
+            if diagnosis is not None:
+                return diagnosis
     return {
         "status": "not_built",
         "message": "Graph not built — run build_or_update_graph_tool first.",
@@ -207,6 +254,7 @@ def _not_built_response(root: Path | None = None) -> dict[str, Any]:
 
 def _get_store_for_read(
     repo_root: str | None = None, *, generation_ref: str | None = None,
+    managed_only: bool = False,
 ) -> tuple[GraphStore | None, Path | None, dict[str, Any] | None]:
     """Open the store for a read tool, guarding against an unbuilt graph.
 
@@ -216,6 +264,11 @@ def _get_store_for_read(
     the ``not_built`` dict immediately (no store to close).
     """
     root = _resolve_root(repo_root)
+    if managed_only and not (
+        shared_database() is not None and os.environ.get("CRG_WATCH_MANAGED") == "1"
+    ):
+        store, root = _get_store(repo_root)
+        return store, root, None
     db_path = get_db_path(root, read_only=True)
     # A missing db file means the graph was never built. Opening GraphStore
     # would silently create an empty db, so short-circuit before that happens.
@@ -236,9 +289,18 @@ def _get_store_for_read(
                 state = store.get_metadata(BUILD_STATE_KEY)
                 if not head or head != indexed or state != BUILD_COMPLETE:
                     store.close()
-                    message = f"Awaiting the complete graph for {root} at {head or 'unborn HEAD'}."
-                    return None, None, {"status": "pending", "repo": str(root),
-                                        "head": head, "indexed_head": indexed, "summary": message}
+                    diagnosis = _managed_watch_diagnosis(root, graph_built=True)
+                    if diagnosis is None:
+                        message = (
+                            f"Awaiting graph update for {root} at "
+                            f"{head or 'unborn HEAD'}; indexed at {indexed or 'unknown HEAD'}."
+                        )
+                        diagnosis = {
+                            "status": "pending", "repo": str(root), "phase": "watching",
+                            "summary": message, "message": message,
+                        }
+                    diagnosis.update(head=head, indexed_head=indexed)
+                    return None, None, diagnosis
             return store, root, None
     except BaseException:
         store.close()

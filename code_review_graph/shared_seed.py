@@ -19,6 +19,7 @@ from .incremental import (
     _CSHARP_IDENTITY_METADATA_KEY,
     _NESTED_SCOPE_METADATA_KEY,
     _store_vcs_metadata,
+    detect_vcs,
     incremental_update,
 )
 from .migrations import LATEST_VERSION
@@ -112,11 +113,13 @@ def seed_checkout(
 
     if not admission and (not head or not profile):
         return None
-
     known_project = False
     unresolved_related = False
     if source == "auto":
-        peers = [checkout.root for checkout in discover_worktrees(root) if checkout.root != root]
+        peers = (
+            [checkout.root for checkout in discover_worktrees(root) if checkout.root != root]
+            if detect_vcs(root) == "git" else []
+        )
         if store._conn.execute(
             "SELECT 1 FROM sqlite_schema WHERE name='crg_seed_origins'"
         ).fetchone():
@@ -190,6 +193,9 @@ def seed_checkout(
             if not store._conn.execute(f"SELECT 1 FROM {prefix}nodes LIMIT 1").fetchone():
                 outcomes["unbuilt"] += 1
                 continue
+        if admission and not head:
+            outcomes["no_git_head"] += 1
+            continue
         if int(facts.get("schema_version", "1")) != LATEST_VERSION:
             outcomes["schema_mismatch"] += 1
             continue

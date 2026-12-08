@@ -27,7 +27,7 @@ import signal
 import sys
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -36,6 +36,7 @@ from .daemon import ConfigWatcher
 from .graph import GraphStore
 from .incremental import _WATCH_STOP_TIMEOUT, _WATCH_TICK_SECONDS, _wait_for_watch_write_lock, watch
 from .locking import WriteLock
+from .repository_identity import RepositoryRootRemovedError, repository_root_is_removed
 from .shared_sqlite import shared_database
 
 logger = logging.getLogger(__name__)
@@ -52,7 +53,9 @@ class WatchTarget:
     seed_from: Path | None = None
 
 
-def load_manifest(path: Path) -> tuple[WatchTarget, ...]:
+def load_manifest(
+    path: Path, *, previously_watched: Collection[Path] = (),
+) -> tuple[WatchTarget, ...]:
     """Parse the manifest into canonical, unique watch targets.
 
     Raises:
@@ -60,6 +63,7 @@ def load_manifest(path: Path) -> tuple[WatchTarget, ...]:
             absolute, a database is missing, or a repository or data
             directory appears twice.
     """
+    observed = frozenset(root.resolve(strict=False) for root in previously_watched)
     document = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(document, dict) or set(document) != {"repos"}:
         raise ValueError(f"watch manifest {path} must be an object with only 'repos'")
@@ -79,7 +83,16 @@ def load_manifest(path: Path) -> tuple[WatchTarget, ...]:
         origin = entry.get("seed_from")
         if origin is not None and (not isinstance(origin, str) or not Path(origin).is_absolute()):
             raise ValueError(f"watch manifest {path}: seed_from must be an absolute checkout path")
-        target = WatchTarget(repo.resolve(strict=True), data_dir.resolve(),
+        try:
+            resolved_repo = repo.resolve(strict=True)
+        except FileNotFoundError:
+            if (
+                not repo.exists() and not repo.is_symlink() and repo.parent.is_dir()
+                and repo.resolve(strict=False) in observed
+            ):
+                continue
+            raise
+        target = WatchTarget(resolved_repo, data_dir.resolve(),
                              Path(origin).resolve() if origin else None)
         if shared is None and not (target.data_dir / _DATABASE_NAME).is_file():
             raise ValueError(
@@ -266,6 +279,7 @@ class _Watcher:
     stop: threading.Event = field(default_factory=threading.Event)
     thread: threading.Thread | None = None
     failure: BaseException | None = None
+    removed: bool = False
 
     def halt(self) -> None:
         self.stop.set()
@@ -307,11 +321,40 @@ def watch_set(
     from .incremental import _watch_health_path, _WatchSupervisor
     from .shared_seed import SeedUnavailableError
 
-    def run(watcher: _Watcher, store: GraphStore | None) -> None:
+    def run(watcher: _Watcher) -> None:
+        store: GraphStore | None = None
         try:
-            if store is None:
+            if shared is not None:
+                # Opening can migrate a checkout. Keep it off the manifest
+                # thread, under the same startup and writer locks as refresh.
+                while store is None and not watcher.stop.is_set():
+                    slot = watcher.slot
+                    while not slot.acquire(timeout=_WATCH_TICK_SECONDS):
+                        if watcher.stop.is_set() or slot.cancel.is_set():
+                            break
+                    else:
+                        try:
+                            lock = WriteLock(shared)
+                            if not slot.cancel.is_set() and _wait_for_watch_write_lock(
+                                lock, slot.cancel,
+                            ):
+                                try:
+                                    if not slot.cancel.is_set():
+                                        store = GraphStore(shared, checkout=watcher.target.repo)
+                                        if watcher.stop.is_set():
+                                            retired, store = store, None
+                                            retired.close()
+                                finally:
+                                    lock.release()
+                        finally:
+                            slot.release()
+                    slot.withdraw()
+                    if watcher.stop.is_set():
+                        return
+                    watcher.slot = startup.ticket(slot.generation)
+            else:
                 store = GraphStore(watcher.target.data_dir / _DATABASE_NAME)
-            while True:
+            while not watcher.stop.is_set():
                 try:
                     watch(
                         watcher.target.repo,
@@ -341,66 +384,34 @@ def watch_set(
                 watcher.slot = startup.ticket(watcher.slot.generation)
         except BaseException as failure:  # recorded for the main loop to raise
             if not (isinstance(failure, KeyboardInterrupt) and watcher.stop.is_set()):
-                watcher.failure = failure
+                cause = failure
+                while cause is not None and not isinstance(cause, RepositoryRootRemovedError):
+                    cause = cause.__cause__ or cause.__context__
+                if cause is not None and repository_root_is_removed(watcher.target.repo):
+                    watcher.removed = True
+                    from .daemon import clear_watch_health
+
+                    clear_watch_health(watcher.target.repo)
+                    logger.info("Stopped watching removed repository %s", watcher.target.repo)
+                else:
+                    watcher.failure = failure
         finally:
             # A watcher stopped or failed while queued must not block the rest.
             watcher.slot.withdraw()
             if store is not None:
                 store.close()
 
-    def start(target: WatchTarget, store: GraphStore | None = None) -> None:
+    def start(target: WatchTarget) -> None:
         watcher = _Watcher(target=target, slot=startup.ticket(generation))
         watcher.thread = threading.Thread(
             target=run,
-            args=(watcher, store),
+            args=(watcher,),
             name=f"crg-watch:{target.repo.name}",
             daemon=True,
         )
         watcher.thread.start()
         watchers[target.repo] = watcher
         logger.info("Watching %s (graph %s)", target.repo, target.data_dir)
-
-    def start_shared(targets: list[WatchTarget], path: Path) -> None:
-        # Opening a writable store can migrate both the file and its checkout
-        # schema. Finish every open under the native writer lock before any
-        # of these observers can queue a write or spawn parser workers.
-        # Queued startups hand that lock to each other back to back, so polling
-        # it alone would wait out the whole queue: take the startup slot first.
-        opened: dict[WatchTarget, GraphStore] = {}
-        slot = startup.ticket(generation)
-        try:
-            try:
-                while not slot.acquire(timeout=_WATCH_TICK_SECONDS):
-                    if stopping.is_set():
-                        return
-                try:
-                    lock = WriteLock(path)
-                    if not _wait_for_watch_write_lock(lock, stopping):
-                        return
-                    try:
-                        for target in targets:
-                            if stopping.is_set():
-                                return
-                            try:
-                                opened[target] = GraphStore(path, checkout=target.repo)
-                            except Exception as exc:
-                                raise RuntimeError(
-                                    f"watch for {target.repo} failed to open {path}",
-                                ) from exc
-                    finally:
-                        lock.release()
-                finally:
-                    slot.release()
-            finally:
-                slot.withdraw()
-            for target in targets:
-                if stopping.is_set():
-                    return
-                start(target, opened[target])
-                del opened[target]
-        finally:
-            for store in opened.values():
-                store.close()
 
     def raise_failure(watcher: _Watcher) -> None:
         if watcher.failure is not None:
@@ -413,20 +424,20 @@ def watch_set(
             logger.info("Stopped watching %s", watcher.target.repo)
 
     def reconcile() -> None:
-        for repo in [repo for repo in watchers if desired.get(repo) != watchers[repo].target]:
-            watcher = watchers.pop(repo)
-            watcher.halt()
-            retiring.append(watcher)
+        for repo, watcher in tuple(watchers.items()):
+            target = desired.get(repo)
+            returned = watcher.removed and target == watcher.target and target.repo.exists()
+            if target != watcher.target or returned:
+                watchers.pop(repo)
+                watcher.halt()
+                retiring.append(watcher)
         reap()
         unwinding = {watcher.target.repo for watcher in retiring}
         # A repository still unwinding keeps its graph until it is reaped.
         pending = [target for repo, target in desired.items()
                    if repo not in watchers and repo not in unwinding]
-        if pending and shared is not None:
-            start_shared(pending, shared)
-        else:
-            for target in pending:
-                start(target)
+        for target in pending:
+            start(target)
 
     def stop_all(*, report_failures: bool) -> BaseException | None:
         """Stop and join every watcher; return the first problem found.
@@ -479,7 +490,11 @@ def watch_set(
                 current = _manifest_version(manifest)
                 if current != version:
                     version = current
-                    desired = {target.repo: target for target in load_manifest(manifest)}
+                    observed = {*watchers, *(item.target.repo for item in retiring)}
+                    desired = {
+                        target.repo: target
+                        for target in load_manifest(manifest, previously_watched=observed)
+                    }
                     generation += 1
                     logger.info("Manifest reloaded: %d repositories", len(desired))
             reconcile()

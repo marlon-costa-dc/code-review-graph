@@ -85,7 +85,225 @@ def _has_function(data_dir: Path, name: str) -> bool:
         return any(node.name == name for node in store.get_all_nodes())
 
 
+def _has_shared_function(database: Path, repo: Path, name: str) -> bool:
+    with GraphStore(database, checkout=repo, read_only=True) as store:
+        return any(node.name == name for node in store.get_all_nodes())
+
+
+def test_record_seed_origin_does_not_hide_identity_error_for_existing_root(
+    tmp_path, monkeypatch,
+):
+    from code_review_graph import shared_seed
+    from code_review_graph.errors import GraphStoreError
+
+    root = tmp_path / "existing"
+    root.mkdir()
+    database = tmp_path / "shared.db"
+
+    def fail_identity(_root):
+        raise GraphStoreError("identity read failed")
+
+    monkeypatch.setattr(shared_seed, "repository_scopes", fail_identity)
+    with GraphStore(database, checkout=root) as store:
+        with pytest.raises(GraphStoreError, match="identity read failed"):
+            shared_seed.record_seed_origin(store, root)
+
+
+def test_repository_identity_distinguishes_missing_leaf_from_invalid_paths(tmp_path):
+    from code_review_graph.errors import GraphStoreError
+    from code_review_graph.repository_identity import (
+        RepositoryRootRemovedError,
+        repository_scopes,
+    )
+
+    removed = tmp_path / "removed"
+    with pytest.raises(RepositoryRootRemovedError):
+        repository_scopes(removed)
+
+    dangling = tmp_path / "dangling"
+    dangling.symlink_to(tmp_path / "missing-target")
+    with pytest.raises(GraphStoreError) as symlink_error:
+        repository_scopes(dangling)
+    assert not isinstance(symlink_error.value, RepositoryRootRemovedError)
+
+    missing_parent = tmp_path / "missing-parent" / "repo"
+    with pytest.raises(GraphStoreError) as ancestor_error:
+        repository_scopes(missing_parent)
+    assert not isinstance(ancestor_error.value, RepositoryRootRemovedError)
+
+
+def test_manifest_skips_only_a_previously_watched_missing_leaf(tmp_path, monkeypatch):
+    monkeypatch.setenv("CRG_SHARED_DB", str(tmp_path / "shared.db"))
+    known = tmp_path / "known"
+    known.mkdir()
+    survivor, data_dir = _repo(tmp_path, "survivor")
+    manifest = tmp_path / "watch.json"
+    _write_manifest(manifest, [(known, tmp_path / "known-graph"),
+                              (survivor, data_dir)])
+    assert len(load_manifest(manifest)) == 2
+    known.rmdir()
+
+    targets = load_manifest(manifest, previously_watched={known})
+
+    assert [target.repo for target in targets] == [survivor.resolve()]
+
+    dangling = tmp_path / "dangling"
+    dangling.symlink_to(tmp_path / "missing-target")
+    _write_manifest(manifest, [(dangling, tmp_path / "dangling-graph")])
+    with pytest.raises(FileNotFoundError):
+        load_manifest(manifest, previously_watched={dangling})
+
+
 class TestWatchSet:
+    def test_removed_worktree_during_refresh_does_not_stop_surviving_lane(
+        self, tmp_path, monkeypatch,
+    ):
+        database = tmp_path / "shared.db"
+        monkeypatch.setenv("CRG_SHARED_DB", str(database))
+        primary = tmp_path / "project"
+        primary.mkdir()
+        (primary / "app.py").write_text("def original(): return 1\n", encoding="utf-8")
+
+        def git(root: Path, *args: str) -> str:
+            return subprocess.run(
+                ["git", "-C", str(root), *args], check=True, capture_output=True, text=True,
+            ).stdout.strip()
+
+        git(primary, "init", "-q", "-b", "main")
+        git(primary, "config", "user.name", "CRG")
+        git(primary, "config", "user.email", "crg@example.org")
+        git(primary, "add", "app.py")
+        git(primary, "commit", "-q", "-m", "initial")
+
+        removed = tmp_path / "removed-lane"
+        survivor = tmp_path / "survivor-lane"
+        git(primary, "worktree", "add", "-q", "-b", "removed", str(removed))
+        git(primary, "worktree", "add", "-q", "-b", "survivor", str(survivor))
+        from code_review_graph.tools.build import build_or_update_graph
+
+        assert build_or_update_graph(full_rebuild=True, repo_root=str(removed))["status"] == "ok"
+        assert build_or_update_graph(full_rebuild=True, repo_root=str(survivor))["status"] == "ok"
+        initial_head = git(removed, "rev-parse", "HEAD")
+        manifest = tmp_path / "watch.json"
+        _write_manifest(manifest, [(removed, tmp_path / "removed-graph"),
+                                  (survivor, tmp_path / "survivor-graph")])
+
+        entered_publication = threading.Event()
+        resume_publication = threading.Event()
+        publication_completed = threading.Event()
+        publication_failures: list[BaseException] = []
+        manifest_reloaded = threading.Event()
+        armed = threading.Event()
+        from code_review_graph.tools import build as build_module
+
+        real_record_origin = build_module.record_seed_origin
+        real_load_manifest = watch_set_module.load_manifest
+
+        def pause_removed_publication(store, root):
+            if armed.is_set() and Path(root) == removed.resolve():
+                entered_publication.set()
+                try:
+                    assert resume_publication.wait(_DEADLINE_SECONDS)
+                    return real_record_origin(store, root)
+                except BaseException as failure:
+                    publication_failures.append(failure)
+                    raise
+                finally:
+                    publication_completed.set()
+            return real_record_origin(store, root)
+
+        def signal_manifest_reload(path, **kwargs):
+            targets = real_load_manifest(path, **kwargs)
+            if not removed.exists() and {target.repo for target in targets} == {survivor.resolve()}:
+                manifest_reloaded.set()
+            return targets
+
+        monkeypatch.setattr(build_module, "record_seed_origin", pause_removed_publication)
+        monkeypatch.setattr(watch_set_module, "load_manifest", signal_manifest_reload)
+        from code_review_graph.postprocessing import run_post_processing
+
+        stop = threading.Event()
+        failures: list[BaseException] = []
+
+        def run() -> None:
+            try:
+                watch_set(manifest, on_files_updated=run_post_processing, stop_event=stop)
+            except BaseException as failure:
+                failures.append(failure)
+
+        thread = threading.Thread(target=run, daemon=True)
+        thread.start()
+        try:
+            _until(lambda: _watching(removed) and _watching(survivor), "both watch lanes")
+            with GraphStore(database, checkout=removed, read_only=True) as store:
+                initial_head = store.get_metadata("git_head_sha")
+            armed.set()
+            (removed / "app.py").write_text(
+                "def original(): return 1\ndef removed_lane_update(): return 2\n",
+                encoding="utf-8",
+            )
+            git(removed, "add", "app.py")
+            git(removed, "commit", "-q", "-m", "update removed lane")
+            assert entered_publication.wait(_DEADLINE_SECONDS)
+
+            updated_head = git(removed, "rev-parse", "HEAD")
+            try:
+                git(primary, "worktree", "remove", str(removed))
+                assert not removed.exists()
+                assert str(removed) in manifest.read_text(encoding="utf-8")
+                with GraphStore(database, checkout=removed, read_only=True) as store:
+                    assert store.get_metadata("git_head_sha") == initial_head
+                    assert not any(
+                        node.name == "removed_lane_update" for node in store.get_all_nodes()
+                    )
+            finally:
+                resume_publication.set()
+                assert publication_completed.wait(_DEADLINE_SECONDS)
+
+            assert len(publication_failures) == 1
+            from code_review_graph.errors import GraphStoreError
+
+            assert isinstance(publication_failures[0], GraphStoreError)
+            assert initial_head != updated_head
+            _until(
+                lambda: not watch_health_path(removed).exists(),
+                "the failed refresh to roll back and close its watch",
+            )
+            with GraphStore(database, checkout=removed, read_only=True) as store:
+                assert store.get_metadata("git_head_sha") == initial_head
+                assert store.get_metadata("git_head_sha") != updated_head
+                assert not any(node.name == "removed_lane_update" for node in store.get_all_nodes())
+
+            _write_manifest(manifest, [(survivor, tmp_path / "survivor-graph")])
+            _until(
+                lambda: manifest_reloaded.is_set() or failures,
+                "manifest reload or a watcher failure",
+            )
+            assert manifest_reloaded.is_set(), f"watcher failed during reload: {failures!r}"
+            _until(
+                lambda: not watch_health_path(removed).exists() and _watching(survivor),
+                "the removed lane to retire while the survivor keeps watching",
+            )
+
+            (survivor / "app.py").write_text(
+                "def original(): return 1\ndef survivor_after_removal(): return 3\n",
+                encoding="utf-8",
+            )
+            git(survivor, "add", "app.py")
+            git(survivor, "commit", "-q", "-m", "update surviving lane")
+            _until(
+                lambda: _has_shared_function(database, survivor, "survivor_after_removal"),
+                "the survivor's committed symbol",
+            )
+            assert thread.is_alive()
+            assert failures == []
+        finally:
+            resume_publication.set()
+            stop.set()
+            thread.join(timeout=_DEADLINE_SECONDS)
+        assert not thread.is_alive()
+        assert failures == []
+
     def test_shared_startup_repairs_missing_file_at_unchanged_head(self, tmp_path, monkeypatch):
         from code_review_graph.postprocessing import run_post_processing
 
@@ -334,6 +552,92 @@ main()
         assert failures == []
         assert not watch_health_path(first).exists()
 
+    @pytest.mark.parametrize("readmit", [False, True])
+    def test_removed_checkout_open_does_not_block_manifest_reload(
+        self, tmp_path, monkeypatch, readmit,
+    ):
+        database = tmp_path / "shared.db"
+        monkeypatch.setenv("CRG_SHARED_DB", str(database))
+        first, blocked, added = (tmp_path / name for name in ("first", "blocked", "added"))
+        for repo in (first, blocked, added):
+            repo.mkdir()
+        manifest = tmp_path / "watch.json"
+        def entries(*repos):
+            return [(repo, tmp_path / "unused") for repo in repos]
+
+        _write_manifest(manifest, entries(first))
+        entered = threading.Event()
+        release = threading.Event()
+        first_watching = threading.Event()
+        added_started = threading.Event()
+        blocked_watched = threading.Event()
+        closed = []
+        opens = []
+        failures = []
+        stop = threading.Event()
+
+        class Store:
+            def __init__(self, path, *, checkout):
+                assert not WriteLock(path).acquire()
+                self.checkout = checkout
+                opens.append(checkout)
+                if checkout == blocked and opens.count(blocked) == 1:
+                    entered.set()
+                    assert release.wait(10)
+                elif checkout == blocked:
+                    assert blocked in closed
+
+            def close(self):
+                closed.append(self.checkout)
+
+        def fake_watch(repo, store, *, stop_event, startup_lock, **kwargs):
+            assert startup_lock.acquire(timeout=10)
+            startup_lock.release()
+            if repo == first:
+                first_watching.set()
+            elif repo == blocked:
+                blocked_watched.set()
+                added_started.set()
+            else:
+                assert blocked in closed
+                added_started.set()
+            stop_event.wait(10)
+
+        monkeypatch.setattr(watch_set_module, "GraphStore", Store)
+        monkeypatch.setattr(watch_set_module, "watch", fake_watch)
+
+        def run():
+            try:
+                watch_set(manifest, stop_event=stop)
+            except BaseException as exc:
+                failures.append(exc)
+
+        thread = threading.Thread(target=run, daemon=True)
+        thread.start()
+        try:
+            assert first_watching.wait(10)
+            _write_manifest(manifest, entries(first, blocked))
+            assert entered.wait(10)
+            # Removing B is processed while its indivisible open is still running.
+            _write_manifest(manifest, entries(first, added))
+            _until(lambda: any(t.name == "crg-watch:added" for t in threading.enumerate()),
+                   "new checkout admitted while old open is blocked")
+            if readmit:
+                _write_manifest(manifest, entries(first, blocked))
+                _until(lambda: not any(t.name == "crg-watch:added" for t in threading.enumerate()),
+                       "replacement retired before B is readmitted")
+                assert opens.count(blocked) == 1
+            assert not added_started.is_set()
+            release.set()
+            assert added_started.wait(10)
+            assert blocked_watched.is_set() == readmit
+        finally:
+            release.set()
+            stop.set()
+            thread.join(timeout=10)
+        assert not thread.is_alive()
+        assert failures == []
+
     def test_shared_manifest_routes_edits_to_the_selected_checkout(self, tmp_path, monkeypatch):
         database = tmp_path / "shared.db"
         monkeypatch.setenv("CRG_SHARED_DB", str(database))
@@ -359,7 +663,7 @@ main()
             return store
 
         def watch_after_migration(repo, store, **kwargs):
-            assert opened == [target for target, _ in entries]
+            assert repo in opened
             watch(repo, store, **kwargs)
 
         monkeypatch.setattr(watch_set_module, "GraphStore", open_store)
