@@ -9,8 +9,11 @@ communities; SQLite stores all of them in the same WAL database. Existing
 single-checkout indexes stay where they are. Rebuild from source to populate
 the shared file.
 
-Shared schema version 3 stores each exact embedding payload once and keeps
-symbol links scoped to the checkout. A writer migrates version 1 vector
+Shared schema version 4 stores each exact embedding payload once and keeps
+symbol links scoped to the checkout. It records Git identity scopes for each
+published checkout so a later admission can find a compatible graph after its
+worktree is retired. Migration backfills these origins from verified legacy
+checkout namespaces. A writer migrates version 1 vector
 tables in one transaction, preserving legacy links without inferring Git
 provenance for the vectors. It seeds structural generations only for
 checkouts whose stored root matches the namespace and whose graph was

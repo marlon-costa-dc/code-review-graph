@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import logging
+import os
+import sqlite3
+import subprocess
 from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from .build_state import BUILD_COMPLETE, BUILD_STATE_KEY
+from .build_state import BUILD_COMPLETE, BUILD_STATE_KEY, POSTPROCESS_PENDING
 from .constants import normalize_file_path
 from .errors import GraphStoreError
 from .graph import GraphStore
@@ -33,6 +36,49 @@ logger = logging.getLogger(__name__)
 
 SEED_PROFILE_KEY = "generation_seed_profile"
 SEEDED_FROM_KEY = "generation_seeded_from"
+
+
+def _legacy_head_is_ancestor(root: Path, head: str) -> bool | None:
+    """Return ancestry evidence; None means Git cannot prove either outcome."""
+    env = {
+        key: value for key, value in os.environ.items()
+        if key not in {"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE",
+                       "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"}
+    }
+    exists = subprocess.run(
+        ("git", "-C", str(root), "cat-file", "-e", f"{head}^{{commit}}"),
+        env=env, text=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        stdin=subprocess.DEVNULL, timeout=10, check=False,
+    )
+    if exists.returncode:
+        shallow = subprocess.run(
+            ("git", "-C", str(root), "rev-parse", "--is-shallow-repository"),
+            env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            stdin=subprocess.DEVNULL, timeout=10, check=False,
+        )
+        local_head = subprocess.run(
+            ("git", "-C", str(root), "rev-parse", "--verify", "HEAD^{commit}"),
+            env=env, text=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            stdin=subprocess.DEVNULL, timeout=10, check=False,
+        )
+        if local_head.returncode:
+            return None
+        return False if shallow.returncode == 0 and shallow.stdout.strip() == "false" else None
+    result = subprocess.run(
+        ("git", "-C", str(root), "merge-base", "--is-ancestor", head, "HEAD"),
+        env=env, text=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        stdin=subprocess.DEVNULL, timeout=10, check=False,
+    )
+    if result.returncode == 0:
+        return True
+    if result.returncode != 1:
+        return None
+    shallow = subprocess.run(
+        ("git", "-C", str(root), "rev-parse", "--is-shallow-repository"),
+        env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        stdin=subprocess.DEVNULL, timeout=10, check=False,
+    )
+    return False if shallow.returncode == 0 and shallow.stdout.strip() == "false" else None
 
 
 class SeedUnavailableError(GraphStoreError):
@@ -68,6 +114,7 @@ def seed_checkout(
     if not admission and (not head or not profile):
         return None
     known_project = False
+    unresolved_related = False
     if source == "auto":
         peers = (
             [checkout.root for checkout in discover_worktrees(root) if checkout.root != root]
@@ -88,6 +135,30 @@ def seed_checkout(
                     not origin.exists() or not set(scopes).isdisjoint(repository_scopes(origin))
                 ):
                     peers.append(origin)
+            # A legacy namespace can lack a recoverable remote/common-dir.
+            # Its HEAD is useful only as one-way evidence: ancestry blocks a
+            # cold full build, but never authorizes copying its graph rows.
+            has_issues = store._conn.execute(
+                "SELECT 1 FROM sqlite_schema WHERE name='crg_shared_migration_issues'",
+            ).fetchone()
+            issues = store._conn.execute(
+                "SELECT namespace FROM crg_shared_migration_issues "
+                "WHERE reason='unresolved legacy origin'",
+            ).fetchall() if has_issues else ()
+            for (namespace,) in issues:
+                facts = dict(sqlite3.Connection.execute(
+                    store._conn,
+                    f"SELECT key, value FROM {namespace}metadata "
+                    "WHERE key IN ('git_head_sha', 'last_build_type')",
+                ))
+                legacy_head = facts.get("git_head_sha", "")
+                if facts.get("last_build_type") and legacy_head:
+                    related = _legacy_head_is_ancestor(root, legacy_head)
+                    if related is True:
+                        unresolved_related = True
+                        known_project = True
+                    elif related is None:
+                        unresolved_related = True
         if preferred in peers:
             peers.remove(preferred)
             peers.insert(0, preferred)
@@ -100,7 +171,7 @@ def seed_checkout(
             raise GraphStoreError(f"Seed checkout {peer} does not share a Git identity with {root}")
         peers = [peer]
 
-    seed: tuple[Path, str, str, dict[str, str], bool] | None = None
+    seed: tuple[Path, str, str, dict[str, str], bool, bool] | None = None
     # Every peer ends in exactly one bucket, so the counts always sum to len(peers).
     outcomes: Counter[str] = Counter()
     # The writer holds a stable snapshot of every namespace. Opening the whole
@@ -128,10 +199,14 @@ def seed_checkout(
         if int(facts.get("schema_version", "1")) != LATEST_VERSION:
             outcomes["schema_mismatch"] += 1
             continue
-        if facts.get(BUILD_STATE_KEY) != BUILD_COMPLETE:
+        # A pending peer stored every file; only its derived data is owed,
+        # which the seeded checkout then computes in full itself.
+        state = facts.get(BUILD_STATE_KEY)
+        if state not in (BUILD_COMPLETE, POSTPROCESS_PENDING):
             outcomes["incomplete"] += 1
             continue
-        if facts.get("postprocess_level") != "full":
+        pending = state == POSTPROCESS_PENDING
+        if not pending and facts.get("postprocess_level") != "full":
             outcomes["partial_postprocess"] += 1
             continue
         if not profile or facts.get(SEED_PROFILE_KEY) != profile:
@@ -151,7 +226,7 @@ def seed_checkout(
         if seed is None or exact:
             if seed is not None:
                 outcomes["compatible_unused"] += 1
-            seed = peer, ref, base_head, metadata, exact
+            seed = peer, ref, base_head, metadata, exact, pending
         else:
             outcomes["compatible_unused"] += 1
         if exact or peer == preferred:
@@ -165,7 +240,8 @@ def seed_checkout(
                 f"Seed checkout {source} has no compatible complete generation "
                 f"({_describe(outcomes)})"
             )
-        if admission and (known_project or any(reason != "unbuilt" for reason in outcomes)):
+        if admission and (known_project or unresolved_related
+                          or any(reason != "unbuilt" for reason in outcomes)):
             raise SeedUnavailableError(
                 f"No compatible published graph for {root} ({_describe(outcomes)})"
             )
@@ -178,7 +254,7 @@ def seed_checkout(
     logger.info("Seeding %s from %s (%d peers: %s)", root, seed[0], len(peers),
                 _describe(outcomes))
 
-    peer, ref, base_head, metadata, exact = seed
+    peer, ref, base_head, metadata, exact, pending = seed
     generation = store.seed_generation(peer, ref, base_head)
     for key, value in metadata.items():
         store.set_metadata(key, value)
@@ -193,12 +269,17 @@ def seed_checkout(
     result: dict[str, Any] = {
         "files_parsed": 0, "files_updated": 0, "changed_files": [], "errors": [],
     }
+    if changed or pending:
+        # Re-parsed rows and a pending peer's rows carry no derived data yet.
+        store.set_metadata("postprocess_level", "none")
+        store.set_metadata(BUILD_STATE_KEY, POSTPROCESS_PENDING)
     if changed:
         result = incremental_update(root, store, changed_files=changed, enrich=enrich)
-    else:
+    elif not pending:
         result["seeded_generation"] = (generation, peer, ref)
     _store_vcs_metadata(root, store)
     return {**result, "seeded_from": str(peer), "seed_base_commit": base_head,
+            "postprocess_pending": pending,
             "seed_peers": dict(sorted(outcomes.items()))}
 
 

@@ -77,20 +77,27 @@ def run_post_processing(
 
     if not communities_only:
         root = Path(store.get_metadata("repo_root") or ".")
-        files = None if changed_files is None else [
-            normalize_file_path(root / path) for path in changed_files
-        ]
+        files = (
+            None
+            if changed_files is None
+            else [normalize_file_path(root / path) for path in changed_files]
+        )
         if not embeddings_only:
             _resolve_bare_endpoints(store, result, warnings)
             _compute_signatures(store, result, warnings)
             _sync_fts_index(store, result, warnings, files)
             _trace_flows(store, result, warnings, files, entry_point_qns)
         _refresh_embeddings(
-            store, result, warnings, provider=embedding_provider,
-            model=embedding_model, file_paths=files, initialize=initialize_embeddings,
+            store,
+            result,
+            warnings,
+            provider=embedding_provider,
+            model=embedding_model,
+            file_paths=files,
+            initialize=initialize_embeddings,
         )
     if communities and not embeddings_only:
-        _detect_communities(store, result, warnings)
+        _detect_communities(store, result, warnings, changed_files=changed_files)
 
     if warnings:
         result["warnings"] = warnings
@@ -110,17 +117,13 @@ def _resolve_bare_endpoints(
         resolved = store.resolve_bare_call_targets()
         resolved += store.resolve_bare_tested_by_sources()
         result["bare_edges_resolved"] = resolved
-        result["cpp_scoped_edges_resolved"] = (
-            store.resolve_cpp_scoped_call_targets()
-        )
+        result["cpp_scoped_edges_resolved"] = store.resolve_cpp_scoped_call_targets()
         # Resolvers rewrite bare targets into qualified ones, so the stored
         # certainty column is only correct once they have all run.
         store.refresh_target_resolution()
     except sqlite3.OperationalError as e:
         logger.warning("Call-target resolution failed: %s", e)
-        warnings.append(
-            f"Call-target resolution failed: {type(e).__name__}: {e}"
-        )
+        warnings.append(f"Call-target resolution failed: {type(e).__name__}: {e}")
 
 
 def populate_signatures(store: GraphStore) -> int:
@@ -173,7 +176,9 @@ def _sync_fts_index(
 
         mode: list[str] = []
         result["fts_indexed"] = update_fts_index(
-            store, changed_files, _out_mode=mode,
+            store,
+            changed_files,
+            _out_mode=mode,
         )
         if mode:
             result["fts_mode"] = mode[0]
@@ -194,7 +199,8 @@ def _trace_flows(
         from .flows import incremental_trace_flows, store_flows, trace_flows
 
         result["flows_detected"] = (
-            store_flows(store, trace_flows(store)) if file_paths is None
+            store_flows(store, trace_flows(store))
+            if file_paths is None
             else incremental_trace_flows(store, file_paths, entry_point_qns=entry_point_qns)
         )
     except (sqlite3.OperationalError, ImportError) as e:
@@ -206,13 +212,30 @@ def _detect_communities(
     store: GraphStore,
     result: dict[str, Any],
     warnings: list[str],
+    changed_files: Sequence[str] | None = None,
 ) -> None:
-    """Detect code communities via Leiden algorithm or file grouping."""
-    try:
-        from .communities import detect_communities, store_communities
+    """Detect code communities via Leiden algorithm or file grouping.
 
-        comms = detect_communities(store)
-        count = store_communities(store, comms)
+    A full build (``changed_files`` is None) always detects. An update only
+    recomputes when the changed files touch existing communities or introduce
+    unassigned code nodes; otherwise it skips the Leiden run entirely, which
+    is what kept the multi-repository watcher at its memory ceiling.
+    """
+    try:
+        from .communities import (
+            detect_communities,
+            incremental_detect_communities,
+            store_communities,
+        )
+
+        if changed_files is None:
+            count = store_communities(store, detect_communities(store))
+        else:
+            count = incremental_detect_communities(
+                store,
+                list(changed_files),
+                repo_root=store.get_metadata("repo_root"),
+            )
         result["communities_detected"] = count
     except (sqlite3.OperationalError, ImportError) as e:
         logger.warning("Community detection failed: %s", e)
@@ -242,7 +265,10 @@ def _refresh_embeddings(
         from .embeddings import REFRESH_SKIPPED_WARNING, refresh_embeddings
 
         refreshed = refresh_embeddings(
-            store, provider=provider, model=model, file_paths=file_paths,
+            store,
+            provider=provider,
+            model=model,
+            file_paths=file_paths,
             **({"initialize": True} if initialize else {}),
         )
         if refreshed is None:

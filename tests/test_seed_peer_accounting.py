@@ -240,3 +240,372 @@ def test_watch_set_admits_new_project_without_head_when_peers_are_unbuilt(
         stopping.set()
         thread.join(timeout=10)
     assert failures == []
+def test_watch_admission_without_head_refuses_known_legacy_project(
+    tmp_path, monkeypatch,
+):
+    import pytest
+
+    from code_review_graph.graph import GraphStore
+    from code_review_graph.shared_seed import (
+        SeedUnavailableError,
+        record_seed_origin,
+        seed_checkout,
+    )
+
+    root = tmp_path / "root"
+    root.mkdir()
+    _git(root, "init", "-q", "-b", "main")
+    db = tmp_path / "shared.db"
+    monkeypatch.setenv("CRG_SHARED_DB", str(db))
+    monkeypatch.setattr("code_review_graph.shared_seed.discover_worktrees", lambda _root: [])
+    monkeypatch.setattr(
+        "code_review_graph.shared_seed.repository_scopes",
+        lambda _root: ("known-project",),
+    )
+    with GraphStore(db, checkout=root) as store:
+        record_seed_origin(store, root)
+        with pytest.raises(SeedUnavailableError, match="No compatible published graph"):
+            seed_checkout(
+                store, profile="", manifest="", files={}, head="", admission=True,
+            )
+
+
+def test_watch_admission_without_head_allows_proven_new_project(
+    tmp_path, monkeypatch,
+):
+    from code_review_graph.graph import GraphStore
+    from code_review_graph.shared_seed import seed_checkout
+
+    root = tmp_path / "root"
+    root.mkdir()
+    _git(root, "init", "-q", "-b", "main")
+    db = tmp_path / "shared.db"
+    monkeypatch.setenv("CRG_SHARED_DB", str(db))
+    monkeypatch.setattr("code_review_graph.shared_seed.discover_worktrees", lambda _root: [])
+    with GraphStore(db, checkout=root) as store:
+        assert seed_checkout(
+            store, profile="", manifest="", files={}, head="", admission=True,
+        ) is None
+
+
+def test_legacy_shared_namespace_migration_restores_seed_origin(
+    tmp_path, monkeypatch,
+):
+    import sqlite3
+
+    from code_review_graph.shared_sqlite import migrate_selected_database
+
+    db = tmp_path / "shared.db"
+    monkeypatch.setenv("CRG_SHARED_DB", str(db))
+    root, _idle, _child = _repo_with_worktrees(tmp_path)
+    assert build_or_update_graph(full_rebuild=True, repo_root=str(root))["status"] == "ok"
+    with sqlite3.connect(db) as conn:
+        conn.execute("DROP TABLE crg_seed_origins")
+        conn.execute("UPDATE _crg_shared SET version=3")
+
+    previous, current, issues = migrate_selected_database()
+
+    assert (previous, current, issues) == (3, 4, 0)
+    with sqlite3.connect(db) as conn:
+        rows = conn.execute(
+            "SELECT root FROM crg_seed_origins WHERE root=?", (str(root.resolve()),),
+        ).fetchall()
+    assert rows == [(str(root.resolve()),)]
+
+    from code_review_graph.graph import GraphStore
+    from code_review_graph.tools.build import refresh_shared_watch
+
+    monkeypatch.setattr("code_review_graph.shared_seed.discover_worktrees", lambda _root: [])
+    with GraphStore(db, checkout=_child.resolve()) as store:
+        refresh_shared_watch(_child.resolve(), store, None, None)
+        assert store.get_metadata("generation_seeded_from") == str(root.resolve())
+
+
+def test_legacy_removed_worktree_blocks_full_only_for_descendant_history(
+    tmp_path, monkeypatch,
+):
+    import sqlite3
+
+    import pytest
+
+    from code_review_graph.graph import GraphStore
+    from code_review_graph.shared_seed import SeedUnavailableError, seed_checkout
+    from code_review_graph.shared_sqlite import migrate_selected_database
+
+    primary, origin, child = _repo_with_worktrees(tmp_path)
+    db = tmp_path / "shared.db"
+    monkeypatch.setenv("CRG_SHARED_DB", str(db))
+    assert build_or_update_graph(full_rebuild=True, repo_root=str(origin))["status"] == "ok"
+    _git(primary, "worktree", "remove", str(origin))
+    with sqlite3.connect(db) as conn:
+        conn.execute("DROP TABLE crg_seed_origins")
+        conn.execute("UPDATE _crg_shared SET version=3")
+    assert migrate_selected_database() == (3, 4, 1)
+
+    monkeypatch.setattr("code_review_graph.shared_seed.discover_worktrees", lambda _root: [])
+    with GraphStore(db, checkout=child) as store:
+        with pytest.raises(SeedUnavailableError, match="No compatible published graph"):
+            seed_checkout(store, profile="", manifest="", files={}, head="", admission=True)
+
+    independent = tmp_path / "independent"
+    independent.mkdir()
+    _git(independent, "init", "-q", "-b", "main")
+    _git(independent, "config", "user.email", "t@example.com")
+    _git(independent, "config", "user.name", "t")
+    (independent / "b.py").write_text("def b():\n    return 2\n", encoding="utf-8")
+    _git(independent, "add", "b.py")
+    _git(independent, "commit", "-q", "-m", "independent")
+    with GraphStore(db, checkout=independent) as store:
+        assert seed_checkout(
+            store, profile="", manifest="", files={}, head="", admission=True,
+        ) is None
+def _watch(db: Path, checkout: Path, callback=None) -> None:
+    from code_review_graph.graph import GraphStore
+    from code_review_graph.tools.build import refresh_shared_watch
+
+    with GraphStore(db, checkout=checkout.resolve()) as store:
+        refresh_shared_watch(checkout.resolve(), store, None, callback)
+
+
+def _metadata(db: Path, checkout: Path, *keys: str) -> list[str | None]:
+    from code_review_graph.graph import GraphStore
+
+    with GraphStore(db, checkout=checkout.resolve(), read_only=True) as store:
+        return [store.get_metadata(key) for key in keys]
+
+
+def test_callbackless_watch_publishes_a_pending_seed_peer(tmp_path, monkeypatch):
+    import json
+
+    from code_review_graph.build_state import REFRESH_REQUEST_KEY
+
+    db = tmp_path / "shared.db"
+    monkeypatch.setenv("CRG_SHARED_DB", str(db))
+    peer, _idle, child = _repo_with_worktrees(tmp_path)
+
+    _watch(db, peer)
+
+    state, level, record = _metadata(
+        db, peer, "build_state", "postprocess_level", REFRESH_REQUEST_KEY,
+    )
+    assert (state, level) == ("postprocess-pending", "none")
+    published = json.loads(record)["result"]
+    assert published["generation_sha256"]
+    assert published["postprocess_level"] == "none"
+
+    seeded = build_or_update_graph(full_rebuild=True, repo_root=str(child))
+
+    assert seeded["build_type"] == "seed"
+    assert seeded["seeded_from"] == str(peer.resolve())
+    assert seeded["postprocess_level"] == "full"
+    assert _metadata(db, child, "build_state", "postprocess_level") == ["complete", "full"]
+
+
+def test_watch_with_callback_does_not_reuse_a_pending_refresh(tmp_path, monkeypatch):
+    db = tmp_path / "shared.db"
+    monkeypatch.setenv("CRG_SHARED_DB", str(db))
+    peer, _idle, _child = _repo_with_worktrees(tmp_path)
+    _watch(db, peer)
+    calls: list[dict] = []
+
+    def postprocess(_store, **kwargs):
+        calls.append(kwargs)
+        return {}
+
+    _watch(db, peer, postprocess)
+
+    assert calls == [{}]
+    assert _metadata(db, peer, "build_state", "postprocess_level") == ["complete", "full"]
+
+
+def test_seed_that_reparses_files_does_not_claim_full_postprocessing(tmp_path, monkeypatch):
+    db = tmp_path / "shared.db"
+    monkeypatch.setenv("CRG_SHARED_DB", str(db))
+    peer, _idle, child = _repo_with_worktrees(tmp_path)
+    assert build_or_update_graph(full_rebuild=True, repo_root=str(peer))["status"] == "ok"
+    (child / "a.py").write_text("def a():\n    return 2\n", encoding="utf-8")
+    seen: list[tuple[str | None, str | None]] = []
+
+    def postprocess(store, **_kwargs):
+        seen.append((store.get_metadata("build_state"), store.get_metadata("postprocess_level")))
+        return {}
+
+    _watch(db, child, postprocess)
+
+    assert seen == [("postprocess-pending", "none")]
+    assert _metadata(db, child, "generation_seeded_from") == [str(peer.resolve())]
+
+
+_CHAIN = (
+    "def leaf():\n    return 1\n\n\n"
+    "def mid():\n    return leaf()\n\n\n"
+    "def main():\n    return mid()\n"
+)
+
+
+def _chain_repo(tmp_path: Path) -> tuple[Path, Path]:
+    peer, _idle, child = _repo_with_worktrees(tmp_path)
+    for checkout in (peer, child):
+        (checkout / "a.py").write_text(_CHAIN, encoding="utf-8")
+        _git(checkout, "commit", "-q", "-am", "chain")
+    return peer, child
+
+
+def _derived(db: Path, checkout: Path) -> tuple[int, int]:
+    from code_review_graph.graph import GraphStore
+
+    with GraphStore(db, checkout=checkout.resolve(), read_only=True) as store:
+        return store.count_flows(), len(store.get_communities_list())
+
+
+def test_callbackless_watch_after_a_flow_node_is_deleted_publishes(tmp_path, monkeypatch):
+    import json
+
+    from code_review_graph.build_state import REFRESH_REQUEST_KEY
+
+    db = tmp_path / "shared.db"
+    monkeypatch.setenv("CRG_SHARED_DB", str(db))
+    peer, _child = _chain_repo(tmp_path)
+    assert build_or_update_graph(full_rebuild=True, repo_root=str(peer))["status"] == "ok"
+    assert _derived(db, peer)[0] > 0
+    (peer / "a.py").write_text(
+        "def leaf():\n    return 1\n\n\ndef main():\n    return leaf()\n", encoding="utf-8",
+    )
+    _git(peer, "commit", "-q", "-am", "drop mid")
+
+    _watch(db, peer)
+
+    state, level, record = _metadata(
+        db, peer, "build_state", "postprocess_level", REFRESH_REQUEST_KEY,
+    )
+    assert (state, level) == ("postprocess-pending", "none")
+    assert json.loads(record)["result"]["generation_sha256"]
+
+
+def test_update_does_not_reuse_a_callbackless_watch_refresh(tmp_path, monkeypatch):
+    db = tmp_path / "shared.db"
+    monkeypatch.setenv("CRG_SHARED_DB", str(db))
+    peer, _idle, _child = _repo_with_worktrees(tmp_path)
+    _watch(db, peer)
+
+    updated = build_or_update_graph(full_rebuild=False, repo_root=str(peer))
+
+    assert not updated.get("refresh_reused")
+    assert updated["postprocess_level"] == "full"
+    assert _metadata(db, peer, "build_state", "postprocess_level") == ["complete", "full"]
+
+
+def test_skip_postprocess_update_reuses_its_pending_refresh(tmp_path, monkeypatch):
+    db = tmp_path / "shared.db"
+    monkeypatch.setenv("CRG_SHARED_DB", str(db))
+    peer, _idle, _child = _repo_with_worktrees(tmp_path)
+    assert build_or_update_graph(full_rebuild=True, repo_root=str(peer))["status"] == "ok"
+    (peer / "a.py").write_text("def a():\n    return 2\n", encoding="utf-8")
+    _git(peer, "commit", "-q", "-am", "change")
+    first = build_or_update_graph(repo_root=str(peer), postprocess="none")
+    assert _metadata(db, peer, "build_state") == ["postprocess-pending"]
+
+    again = build_or_update_graph(repo_root=str(peer), postprocess="none")
+
+    assert again["refresh_reused"] is True
+    assert again["generation_sha256"] == first["generation_sha256"]
+
+
+def test_seed_from_a_pending_peer_recomputes_derived_data(tmp_path, monkeypatch):
+    db = tmp_path / "shared.db"
+    monkeypatch.setenv("CRG_SHARED_DB", str(db))
+    peer, child = _chain_repo(tmp_path)
+    _watch(db, peer)
+
+    seeded = build_or_update_graph(full_rebuild=True, repo_root=str(child))
+
+    assert seeded["build_type"] == "seed"
+    flows, communities = _derived(db, child)
+    assert flows > 0
+    assert communities > 0
+
+
+def _published_flows(db: Path) -> list[int]:
+    import json
+    import sqlite3
+
+    with sqlite3.connect(db) as conn:
+        return [len(json.loads(data)["flows"]) for (data,) in conn.execute(
+            "SELECT data FROM crg_generation_projections ORDER BY ref",
+        )]
+
+
+def test_callbackless_watch_with_no_change_keeps_a_full_build(tmp_path, monkeypatch):
+    db = tmp_path / "shared.db"
+    monkeypatch.setenv("CRG_SHARED_DB", str(db))
+    peer, _child = _chain_repo(tmp_path)
+    assert build_or_update_graph(full_rebuild=True, repo_root=str(peer))["status"] == "ok"
+    derived = _derived(db, peer)
+    published = _published_flows(db)
+    assert derived[0] > 0
+    assert published and all(published)
+
+    _watch(db, peer)
+
+    assert _metadata(db, peer, "build_state", "postprocess_level") == ["complete", "full"]
+    assert _derived(db, peer) == derived
+    assert _published_flows(db) == published
+
+
+def test_callbackless_watch_seed_from_a_complete_peer_keeps_its_full_level(
+    tmp_path, monkeypatch,
+):
+    db = tmp_path / "shared.db"
+    monkeypatch.setenv("CRG_SHARED_DB", str(db))
+    peer, child = _chain_repo(tmp_path)
+    assert build_or_update_graph(full_rebuild=True, repo_root=str(peer))["status"] == "ok"
+
+    _watch(db, child)
+
+    assert _metadata(db, child, "build_state", "postprocess_level", "generation_seeded_from") == [
+        "complete", "full", str(peer.resolve()),
+    ]
+    assert _derived(db, child)[0] > 0
+    published = _published_flows(db)
+    assert len(published) == 2
+    assert all(published)
+
+
+def test_callbackless_watch_event_does_not_keep_a_full_claim(tmp_path, monkeypatch):
+    import threading
+    import time
+
+    from code_review_graph.daemon import read_watch_health
+    from code_review_graph.graph import GraphStore
+    from code_review_graph.incremental import start_watch_thread
+
+    def until(predicate, what: str) -> None:
+        deadline = time.monotonic() + 30
+        while not predicate():
+            assert time.monotonic() < deadline, f"timed out waiting for {what}"
+            time.sleep(0.2)
+
+    def has_b() -> bool:
+        with GraphStore(db, checkout=peer.resolve(), read_only=True) as reader:
+            return any(node.name == "b" for node in reader.get_all_nodes())
+
+    db = tmp_path / "shared.db"
+    monkeypatch.setenv("CRG_SHARED_DB", str(db))
+    peer, _idle, _child = _repo_with_worktrees(tmp_path)
+    assert build_or_update_graph(full_rebuild=True, repo_root=str(peer))["status"] == "ok"
+    stop = threading.Event()
+    with GraphStore(db, checkout=peer.resolve()) as store:
+        watcher = start_watch_thread(peer.resolve(), store, stop_event=stop)
+        try:
+            until(lambda: (read_watch_health(peer) or {}).get("phase") == "watching", "watching")
+            assert _metadata(db, peer, "build_state", "postprocess_level") == ["complete", "full"]
+            (peer / "a.py").write_text("def a():\n    return 1\n\n\ndef b():\n    return 2\n")
+            until(has_b, "the watcher to index b")
+        finally:
+            stop.set()
+            watcher.join(timeout=10)
+    assert not watcher.is_alive()
+
+    assert _metadata(db, peer, "build_state", "postprocess_level") == [
+        "postprocess-pending", "none",
+    ]
