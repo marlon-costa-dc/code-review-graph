@@ -56,12 +56,12 @@ def _legacy_head_is_ancestor(root: Path, head: str) -> bool | None:
             env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             stdin=subprocess.DEVNULL, timeout=10, check=False,
         )
-        head = subprocess.run(
+        local_head = subprocess.run(
             ("git", "-C", str(root), "rev-parse", "--verify", "HEAD^{commit}"),
             env=env, text=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             stdin=subprocess.DEVNULL, timeout=10, check=False,
         )
-        if head.returncode:
+        if local_head.returncode:
             return None
         return False if shallow.returncode == 0 and shallow.stdout.strip() == "false" else None
     result = subprocess.run(

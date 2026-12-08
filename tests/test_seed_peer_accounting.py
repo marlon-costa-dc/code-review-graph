@@ -12,6 +12,8 @@ import subprocess
 from pathlib import Path
 
 from code_review_graph.tools.build import build_or_update_graph
+
+
 def _git(cwd: Path, *args: str) -> None:
     subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
 
@@ -244,7 +246,11 @@ def test_watch_admission_without_head_refuses_known_legacy_project(
     import pytest
 
     from code_review_graph.graph import GraphStore
-    from code_review_graph.shared_seed import SeedUnavailableError, record_seed_origin, seed_checkout
+    from code_review_graph.shared_seed import (
+        SeedUnavailableError,
+        record_seed_origin,
+        seed_checkout,
+    )
 
     root = tmp_path / "root"
     root.mkdir()
@@ -319,6 +325,7 @@ def test_legacy_removed_worktree_blocks_full_only_for_descendant_history(
     tmp_path, monkeypatch,
 ):
     import sqlite3
+
     import pytest
 
     from code_review_graph.graph import GraphStore
