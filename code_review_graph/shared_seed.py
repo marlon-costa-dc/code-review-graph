@@ -7,7 +7,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from .build_state import BUILD_COMPLETE, BUILD_STATE_KEY
+from .build_state import BUILD_COMPLETE, BUILD_STATE_KEY, POSTPROCESS_PENDING
 from .constants import normalize_file_path
 from .errors import GraphStoreError
 from .graph import GraphStore
@@ -100,7 +100,7 @@ def seed_checkout(
             raise GraphStoreError(f"Seed checkout {peer} does not share a Git identity with {root}")
         peers = [peer]
 
-    seed: tuple[Path, str, str, dict[str, str], bool] | None = None
+    seed: tuple[Path, str, str, dict[str, str], bool, bool] | None = None
     # Every peer ends in exactly one bucket, so the counts always sum to len(peers).
     outcomes: Counter[str] = Counter()
     # The writer holds a stable snapshot of every namespace. Opening the whole
@@ -128,10 +128,14 @@ def seed_checkout(
         if int(facts.get("schema_version", "1")) != LATEST_VERSION:
             outcomes["schema_mismatch"] += 1
             continue
-        if facts.get(BUILD_STATE_KEY) != BUILD_COMPLETE:
+        # A pending peer stored every file; only its derived data is owed,
+        # which the seeded checkout then computes in full itself.
+        state = facts.get(BUILD_STATE_KEY)
+        if state not in (BUILD_COMPLETE, POSTPROCESS_PENDING):
             outcomes["incomplete"] += 1
             continue
-        if facts.get("postprocess_level") != "full":
+        pending = state == POSTPROCESS_PENDING
+        if not pending and facts.get("postprocess_level") != "full":
             outcomes["partial_postprocess"] += 1
             continue
         if not profile or facts.get(SEED_PROFILE_KEY) != profile:
@@ -151,7 +155,7 @@ def seed_checkout(
         if seed is None or exact:
             if seed is not None:
                 outcomes["compatible_unused"] += 1
-            seed = peer, ref, base_head, metadata, exact
+            seed = peer, ref, base_head, metadata, exact, pending
         else:
             outcomes["compatible_unused"] += 1
         if exact or peer == preferred:
@@ -178,7 +182,7 @@ def seed_checkout(
     logger.info("Seeding %s from %s (%d peers: %s)", root, seed[0], len(peers),
                 _describe(outcomes))
 
-    peer, ref, base_head, metadata, exact = seed
+    peer, ref, base_head, metadata, exact, pending = seed
     generation = store.seed_generation(peer, ref, base_head)
     for key, value in metadata.items():
         store.set_metadata(key, value)
@@ -193,12 +197,17 @@ def seed_checkout(
     result: dict[str, Any] = {
         "files_parsed": 0, "files_updated": 0, "changed_files": [], "errors": [],
     }
+    if changed or pending:
+        # Re-parsed rows and a pending peer's rows carry no derived data yet.
+        store.set_metadata("postprocess_level", "none")
+        store.set_metadata(BUILD_STATE_KEY, POSTPROCESS_PENDING)
     if changed:
         result = incremental_update(root, store, changed_files=changed, enrich=enrich)
-    else:
+    elif not pending:
         result["seeded_generation"] = (generation, peer, ref)
     _store_vcs_metadata(root, store)
     return {**result, "seeded_from": str(peer), "seed_base_commit": base_head,
+            "postprocess_pending": pending,
             "seed_peers": dict(sorted(outcomes.items()))}
 
 
