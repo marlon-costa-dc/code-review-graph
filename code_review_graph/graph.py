@@ -1171,7 +1171,7 @@ class GraphStore:
         from .shared_generations import checkout_view
 
         assert self.checkout is not None and isinstance(self._conn, CheckoutConnection)
-        self._conn.execute("PRAGMA temp_store=MEMORY")
+        self._conn.execute("PRAGMA temp_store=FILE")
         self._conn.execute("BEGIN DEFERRED")
         if ref := self.get_metadata(SEED_REFERENCE_KEY):
             checkout_view(self._conn, self.checkout, ref)

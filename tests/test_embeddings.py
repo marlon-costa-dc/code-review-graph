@@ -1585,6 +1585,7 @@ def test_exact_shared_seed_inherits_published_vector_payload(tmp_path, openai_lo
         "CRG_SHARED_DB": str(database),
         "CRG_OPENAI_API_KEY": "local-test",
         "CRG_OPENAI_BASE_URL": endpoint,
+        "CRG_OPENAI_MODEL": "text-embedding-3-small",
     }
 
     def run(root, *args):

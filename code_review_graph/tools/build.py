@@ -21,6 +21,7 @@ from ..build_state import (
     INCOMPLETE_BUILD_STATES,
     POSTPROCESS_PENDING,
     REFRESH_REQUEST_KEY,
+    SEED_REFERENCE_KEY,
     advance_to_postprocess_pending,
     graph_contents_are_complete,
     read_build_state,
@@ -119,6 +120,17 @@ def refresh_shared_watch(
     """Publish a watcher update while the caller holds the shared writer lock."""
     profile = _refresh_profile(False, None, "full", None, None, follow)
     request = _refresh_request(root, None, follow, profile)
+    # An exact virtual seed already represents every input in this request.
+    # Leave it virtual when reconciliation has no work to publish.
+    if (
+        not (initialize_embeddings and callback is not None)
+        and store.get_metadata(SEED_REFERENCE_KEY)
+        and (completed := store.get_metadata(REFRESH_REQUEST_KEY))
+        and json.loads(completed)["request"] == request.request
+        and store.get_metadata(SEED_PROFILE_KEY) == request.seed_profile
+        and (callback is None or read_build_state(store) != POSTPROCESS_PENDING)
+    ):
+        return
     base = store.get_metadata("git_head_sha")
     cold = not base and not store.get_metadata("last_build_type")
     with store.refresh(bulk=cold):
