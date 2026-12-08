@@ -909,8 +909,8 @@ def test_shared_cli_migrate_preserves_native_rows_and_publishes_existing_ref(
         for (table,) in tables:
             db.execute(f"DROP TABLE {table}")
         db.execute("UPDATE _crg_shared SET version=?", (legacy_version,))
-    assert f"{legacy_version} to 3; unresolved checkout records: 0" in run("migrate-shared")
-    assert "3 to 3; unresolved checkout records: 0" in run("migrate-shared")
+    assert f"{legacy_version} to 4; unresolved checkout records: 0" in run("migrate-shared")
+    assert "4 to 4; unresolved checkout records: 0" in run("migrate-shared")
     current = json.loads(run("query", "imports_of", "pkg/service.py", "--repo", str(repo)))
     historical = json.loads(run(
         "query", "imports_of", "pkg/service.py", "--generation-ref", "refs/heads/main",

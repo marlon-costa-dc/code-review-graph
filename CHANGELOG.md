@@ -264,6 +264,8 @@ carries every change listed for 2.4.0-dc.6.
 
 ### Fixed
 
+- Full builds now skip tracked symlinks whose targets cannot be read with a warning instead of
+  aborting with a permission error.
 - The MCP entry and every hook `install` writes now run the copy of
   code-review-graph that ran `install`. The MCP entry used `uvx` whenever it
   was on PATH, and hooks ran the first copy on PATH, so an older copy could
