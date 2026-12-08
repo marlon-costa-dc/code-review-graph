@@ -18,6 +18,28 @@ def _git(cwd: Path, *args: str) -> None:
     subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
 
 
+def test_watch_repairs_deleted_index_entry_even_when_request_matches(tmp_path, monkeypatch):
+    from code_review_graph.graph import GraphStore
+    from code_review_graph.incremental import incremental_update
+    from code_review_graph.tools.build import refresh_shared_watch
+
+    root, _, _ = _repo_with_worktrees(tmp_path)
+    db = tmp_path / "shared.db"
+    monkeypatch.setenv("CRG_SHARED_DB", str(db))
+    with GraphStore(db, checkout=root) as store:
+        refresh_shared_watch(root, store, None, None)
+        stale = root / "removed.py"
+        stale.write_text("def removed(): return 1\n", encoding="utf-8")
+        with store.refresh():
+            incremental_update(root, store, changed_files=["removed.py"], reconcile_stale=False)
+        assert store.get_nodes_by_file(str(stale))
+        stale.unlink()
+
+        refresh_shared_watch(root, store, None, None)
+
+        assert not store.get_nodes_by_file(str(stale))
+
+
 def _repo_with_worktrees(tmp_path: Path) -> tuple[Path, Path, Path]:
     peer = tmp_path / "peer"
     peer.mkdir()

@@ -125,15 +125,17 @@ def refresh_shared_watch(
         missing = []
         if not cold:
             indexed = store.get_file_hashes()
-            missing = [
-                path for path in request.files if normalize_file_path(root / path) not in indexed
-            ]
+            requested_paths = {normalize_file_path(root / path): path for path in request.files}
+            missing = [requested_paths[path] for path in requested_paths if path not in indexed]
         # A refresh published without post-processing completes a callback-less
         # watch only; a watch that post-processes must not reuse it.
         reusable = callback is None or read_build_state(store) != POSTPROCESS_PENDING
-        if reusable and not missing and (completed := store.get_metadata(REFRESH_REQUEST_KEY)) and (
+        if not cold and reusable and not missing and (
+            completed := store.get_metadata(REFRESH_REQUEST_KEY)
+        ) and (
             json.loads(completed)["request"] == request.request
             and store.get_metadata(SEED_PROFILE_KEY) == request.seed_profile
+            and all(Path(path).is_file() for path in indexed.keys() - requested_paths.keys())
         ):
             prior = json.loads(completed)
             if initialize_embeddings and callback is not None:
