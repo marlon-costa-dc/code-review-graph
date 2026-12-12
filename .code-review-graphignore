@@ -1,7 +1,6 @@
 # BEGIN AI-HUB CRG GLOBAL POLICY
 .venv/**
 .venv.*/**
-.flext/executor/**
 .kilo/native/**
 build/**
 dist/**
