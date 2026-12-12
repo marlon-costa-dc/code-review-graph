@@ -301,6 +301,20 @@ def reference_has_vectors(conn: Connection, root: Path, ref: str) -> bool:
     ).fetchone() is not None
 
 
+def generation_has_nodes_for_language(conn: Connection, generation: int, language: str) -> bool:
+    """Check a generation's language without materializing a checkout."""
+    language_index = _NODE_COLUMNS.index("language")
+    return conn.execute(
+        f"""
+        SELECT 1 FROM crg_generation_members m
+        JOIN crg_generation_payloads p ON p.id=m.payload_id
+        WHERE m.generation_id=? AND json_extract(p.data, '$[0]')=?
+          AND json_extract(p.data, '$[1][{language_index}]')=? LIMIT 1
+        """,
+        (generation, "nodes", language),
+    ).fetchone() is not None
+
+
 def _restored_fields(columns: tuple[str, ...], prefix: str) -> str:
     return ", ".join(
         f"{_restored_value(index, prefix)} AS {name}" for index, name in enumerate(columns)

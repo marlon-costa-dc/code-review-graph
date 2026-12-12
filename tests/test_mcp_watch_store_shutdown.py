@@ -58,6 +58,7 @@ class InstrumentedStore:
         self._watcher_threads = watcher_threads
         self._lock = threading.Lock()
         self.active = 0
+        self.metadata: dict[str, str] = {}
         self.close_calls: list[dict] = []
         self.closed_during_active_work = False
         self.close_called = threading.Event()
@@ -74,8 +75,14 @@ class InstrumentedStore:
         """No File markers yet, so watch()'s root check passes."""
         return []
 
-    def get_metadata(self, _key: str) -> None:
-        return None
+    def get_metadata(self, key: str) -> str | None:
+        return self.metadata.get(key)
+
+    def set_metadata(self, key: str, value: str) -> None:
+        self.metadata[key] = value
+
+    def has_nodes_for_language(self, _language: str) -> bool:
+        return False
 
     def refresh(self):
         return nullcontext()

@@ -18,6 +18,7 @@ from .incremental import (
     _CPP_IDENTITY_METADATA_KEY,
     _CSHARP_IDENTITY_METADATA_KEY,
     _NESTED_SCOPE_METADATA_KEY,
+    CPP_IDENTITY_VERSION,
     _store_vcs_metadata,
     detect_vcs,
     incremental_update,
@@ -25,7 +26,12 @@ from .incremental import (
 from .migrations import LATEST_VERSION
 from .multi_worktree import discover_worktrees
 from .repository_identity import repository_scopes
-from .shared_generations import generation_id, git_ref, manifest_at
+from .shared_generations import (
+    generation_has_nodes_for_language,
+    generation_id,
+    git_ref,
+    manifest_at,
+)
 from .shared_sqlite import CheckoutConnection
 
 _SEED_METADATA = (
@@ -255,11 +261,15 @@ def seed_checkout(
                 _describe(outcomes))
 
     peer, ref, base_head, metadata, exact, pending = seed
-    virtual = exact and not pending
-    generation = (
-        generation_id(store._conn, peer, ref, base_head) if virtual
-        else store.seed_generation(peer, ref, base_head)
+    generation = generation_id(store._conn, peer, ref, base_head)
+    migrate_cpp = (
+        metadata.get(_CPP_IDENTITY_METADATA_KEY) != CPP_IDENTITY_VERSION
+        and generation_has_nodes_for_language(store._conn, generation, "cpp")
     )
+    pending = pending or migrate_cpp
+    virtual = exact and not pending
+    if not virtual:
+        store.seed_generation(peer, ref, base_head)
     for key, value in metadata.items():
         store.set_metadata(key, value)
 
@@ -277,7 +287,7 @@ def seed_checkout(
         # Re-parsed rows and a pending peer's rows carry no derived data yet.
         store.set_metadata("postprocess_level", "none")
         store.set_metadata(BUILD_STATE_KEY, POSTPROCESS_PENDING)
-    if changed:
+    if changed or migrate_cpp:
         result = incremental_update(root, store, changed_files=changed, enrich=enrich)
     elif not pending:
         result["seeded_generation"] = (generation, peer, ref)

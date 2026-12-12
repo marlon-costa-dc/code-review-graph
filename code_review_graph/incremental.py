@@ -32,7 +32,9 @@ from typing import TYPE_CHECKING, Any, Callable, Iterable, NamedTuple, Optional,
 from . import install_plan
 from .build_state import (
     BUILD_COMPLETE,
+    BUILD_IN_PROGRESS,
     BUILD_STATE_KEY,
+    INCOMPLETE_BUILD_STATES,
     POSTPROCESS_PENDING,
     advance_to_postprocess_pending,
 )
@@ -192,6 +194,8 @@ _NESTED_SCOPE_PENDING_KEY = "nested_scope_identity_pending_files"
 # chain (#1087) and C# has its own gate above.
 _NESTED_SCOPE_UNCHANGED_LANGUAGES = ("python", "cpp", "julia", "ruby", "csharp")
 _CPP_IDENTITY_PENDING_KEY = "cpp_identity_pending"
+_CPP_FULL_BUILD_SENTINEL = "full-build-in-progress"
+_CPP_COLD_BUILD_SENTINEL = "first-build-in-progress"
 _DEPENDENTS_PENDING_KEY = "dependents_reparse_pending"
 
 
@@ -248,7 +252,17 @@ def _load_cpp_identity_pending(store: GraphStore) -> set[str] | None:
         for path in files
     ):
         return None
-    return set(files)
+    return set(files) or None
+
+
+def cpp_identity_needs_update(store: GraphStore) -> bool:
+    """Whether the graph still owes C++ source identity migration."""
+    return store.get_metadata(_CPP_IDENTITY_PENDING_KEY) in {
+        _CPP_FULL_BUILD_SENTINEL, _CPP_COLD_BUILD_SENTINEL,
+    } or bool(_load_cpp_identity_pending(store)) or (
+        store.get_metadata(_CPP_IDENTITY_METADATA_KEY) != CPP_IDENTITY_VERSION
+        and store.has_nodes_for_language("cpp")
+    )
 
 
 def _store_cpp_identity_pending(store: GraphStore, files: set[str]) -> None:
@@ -3122,6 +3136,12 @@ def full_build(
     """
     repo_root = _canonical_repo_root(repo_root)
     _assert_graph_matches_root(repo_root, store)
+    sentinel = store.get_metadata(_CPP_IDENTITY_PENDING_KEY)
+    if sentinel not in {_CPP_FULL_BUILD_SENTINEL, _CPP_COLD_BUILD_SENTINEL}:
+        sentinel = (_CPP_FULL_BUILD_SENTINEL if store.get_metadata("last_build_type")
+                    else _CPP_COLD_BUILD_SENTINEL)
+    store.set_metadata(_CPP_IDENTITY_PENDING_KEY, sentinel)
+    store.set_metadata(BUILD_STATE_KEY, BUILD_IN_PROGRESS)
     parser = _get_code_parser_cls()(repo_root)
     files, followed, followed_dirs = _collect_files(
         repo_root, recurse_submodules, follow_symlinks,
@@ -3220,7 +3240,6 @@ def full_build(
     store.set_metadata(
         VERIFIED_FILE_COUNT_KEY, "0" if errors else str(len(store.get_all_files()))
     )
-    _store_cpp_identity_pending(store, cpp_errors)
     # A failed file holds no rows, so nothing of the old nested scope remains.
     store.set_metadata(_NESTED_SCOPE_METADATA_KEY, NESTED_SCOPE_IDENTITY_VERSION)
     store.set_metadata(_NESTED_SCOPE_PENDING_KEY, "[]")
@@ -3230,8 +3249,7 @@ def full_build(
     store.set_metadata(_CSHARP_PENDING_METADATA_KEY, json.dumps(sorted(
         error["file"] for error in errors if error["file"].endswith(".cs")
     )))
-    # Post-processing cannot redo these, so they run while the marker still
-    # says in progress: a process killed here gets a full rebuild.
+    # Post-processing cannot redo these, so the full-build marker stays set.
     python_stats = _run_python_resolver(store)
     rescript_stats = _run_rescript_resolver(store)
     spring_stats = _run_spring_resolver(store)
@@ -3250,9 +3268,10 @@ def full_build(
     # here on leaves a graph that ``postprocess`` can genuinely finish, told
     # apart from one killed mid-parse that only a build can repair.
     advance_to_postprocess_pending(store)
-    # Failed files are reported in ``errors`` and simply hold no rows; the
-    # anchor still describes the commit the stored files were parsed at.
+    # Failed files are reported and hold no rows. The anchor still identifies
+    # the commit from which the stored files were parsed.
     _store_vcs_metadata(repo_root, store)
+    _store_cpp_identity_pending(store, cpp_errors)
     store.commit()
 
     return {
@@ -3337,31 +3356,28 @@ def incremental_update(
         and base == stored_git_sha
     )
 
+    if store.get_metadata(_CPP_IDENTITY_PENDING_KEY) in {
+        _CPP_FULL_BUILD_SENTINEL, _CPP_COLD_BUILD_SENTINEL,
+    }:
+        raise GraphStoreError("Full build was interrupted; run an explicit full build")
     identity_pending = _load_cpp_identity_pending(store)
     if (
         identity_pending is None
         and store.get_metadata(_CPP_IDENTITY_METADATA_KEY) != CPP_IDENTITY_VERSION
         and store.has_nodes_for_language("cpp")
     ):
-        logger.info(
-            "C++ identity format changed; rebuilding the graph before incremental update",
-        )
-        rebuilt = full_build(repo_root, store, enrich=enrich, follow_symlinks=follow)
-        return {
-            "files_updated": rebuilt["files_parsed"],
-            "total_nodes": rebuilt["total_nodes"],
-            "total_edges": rebuilt["total_edges"],
-            "changed_files": list(changed_files or []),
-            "dependent_files": [],
-            "errors": rebuilt["errors"],
-            "identity_rebuild": True,
-            "python_resolution": rebuilt["python_resolution"],
-            "rescript_resolution": rebuilt["rescript_resolution"],
-            "spring_resolution": rebuilt["spring_resolution"],
-            "event_resolution": rebuilt["event_resolution"],
-            "temporal_resolution": rebuilt["temporal_resolution"],
-            "hcl_resolution": rebuilt["hcl_resolution"],
+        paths = {
+            Path(row[0])
+            for row in store._conn.execute(
+                "SELECT DISTINCT file_path FROM nodes WHERE language = 'cpp'",
+            )
         }
+        if any(not path.is_absolute() or not path.is_relative_to(repo_root) for path in paths):
+            raise ValueError("C++ identity migration contains paths outside the repository")
+        identity_pending = {path.relative_to(repo_root).as_posix() for path in paths}
+        _store_cpp_identity_pending(store, identity_pending)
+    if identity_pending:
+        store.set_metadata(BUILD_STATE_KEY, BUILD_IN_PROGRESS)
 
     # Determine changed files
     if changed_files is None:
@@ -3438,7 +3454,8 @@ def incremental_update(
                 _relative_update_input(repo_root, p)
                 for p in [
                     *changed_files, *content_mismatches, *inventory_additions,
-                    *sorted(pending_csharp), *sorted(pending_nested), *followed_new,
+                    *sorted(pending_csharp), *sorted(pending_nested),
+                    *sorted(identity_pending or ()), *followed_new,
                 ]
             ]
         )
@@ -3508,7 +3525,11 @@ def incremental_update(
         existing = store.get_nodes_by_file(full_path)
         # A nested-scope upgrade renames this file's members, so whoever
         # resolved a call to the old names must be re-resolved too.
-        if existing and rel_path not in pending_nested:
+        if (
+            existing
+            and rel_path not in pending_nested
+            and rel_path not in (identity_pending or ())
+        ):
             try:
                 current_hash = current_hashes.get(normalize_file_path(rel_path))
                 if current_hash is None:
@@ -3572,6 +3593,9 @@ def incremental_update(
                 missing_paths.add(normalize_file_path(abs_path))
             continue
         if parser.detect_language(abs_path) is None:
+            if rel_path in remaining_identity:
+                missing_paths.add(normalize_file_path(abs_path))
+                remaining_identity.discard(rel_path)
             continue
         # Quick hash check to skip unchanged files
         normalized_path = normalize_file_path(rel_path)
@@ -3745,10 +3769,6 @@ def incremental_update(
         store.set_metadata(_CSHARP_PENDING_METADATA_KEY, json.dumps(sorted(
             error["file"] for error in errors if error["file"].endswith(".cs")
         )))
-    if identity_pending is not None and remaining_identity != identity_pending:
-        _store_cpp_identity_pending(store, remaining_identity)
-        store.commit()
-
     has_graph_changes = bool(files_updated or stale_files)
     candidate_paths = set(all_files) | set(stale_files) | missing_paths
 
@@ -3810,14 +3830,20 @@ def incremental_update(
     # something; an explicit batch that stored nothing is not evidence that
     # the graph matches HEAD, so it keeps the old anchor.
     freshness_advanced = False
-    if (files_updated or authoritative_git_sync) and not failed_dependents:
+    if (
+        (files_updated or authoritative_git_sync or identity_pending)
+        and not failed_dependents
+        and not remaining_identity
+    ):
         store.set_metadata("last_updated", datetime.now().isoformat())
         store.set_metadata("last_build_type", "incremental")
-        if not remaining_identity:
-            store.set_metadata(_CPP_IDENTITY_METADATA_KEY, CPP_IDENTITY_VERSION)
         # Same point as in ``full_build``: the changed files are stored, so a
         # kill from here leaves only derived data to rebuild.
         advance_to_postprocess_pending(store)
+        if identity_pending is not None:
+            _store_cpp_identity_pending(store, remaining_identity)
+        else:
+            store.set_metadata(_CPP_IDENTITY_METADATA_KEY, CPP_IDENTITY_VERSION)
         freshness_advanced = _store_vcs_metadata(repo_root, store)
         store.commit()
 
@@ -4470,7 +4496,10 @@ def _create_watch_handler(
                                 follow_symlinks=follow,
                             )
                             _raise_watch_update_errors(result, "incremental update")
+                            if cpp_identity_needs_update(store):
+                                raise GraphStoreError("C++ identity migration is incomplete")
                             files_updated += result["files_updated"]
+                            affected.update(result.get("changed_files", ()))
                             affected.update(result.get("dependent_files", ()))
                             flow_entries = result.get("flow_entry_point_qns", [])
                             reconcile_full_derivations |= result.get("identity_rebuild", False)
@@ -4555,6 +4584,9 @@ def _create_watch_handler(
                             _raise_watch_postprocess_warnings(on_files_updated(
                                 store, communities_only=True,
                             ))
+                            if store.checkout is None:
+                                store.set_metadata("postprocess_level", "full")
+                                store.set_metadata(BUILD_STATE_KEY, BUILD_COMPLETE)
                             if anchor is not None:
                                 store.publish_generation(*anchor)
                     self.unsettled = False
@@ -4829,15 +4861,34 @@ def _watch(
                                     _check_watch_cancelled()
                         else:
                             base = store.get_metadata("git_head_sha")
-                            initial = incremental_update(
-                                repo_root, store, base=base or "HEAD",
-                                follow_symlinks=follow_symlinks,
-                            )
+                            previous_state = store.get_metadata(BUILD_STATE_KEY)
+                            if (store.get_metadata(_CPP_IDENTITY_PENDING_KEY)
+                                    == _CPP_COLD_BUILD_SENTINEL):
+                                initial = full_build(
+                                    repo_root, store, follow_symlinks=follow_symlinks,
+                                )
+                            else:
+                                initial = incremental_update(
+                                    repo_root, store, base=base or "HEAD",
+                                    follow_symlinks=follow_symlinks,
+                                )
                             _check_watch_cancelled()
                             _raise_watch_update_errors(initial, "initial watch reconciliation")
-                            if initial["files_updated"] > 0 and on_files_updated is not None:
+                            if cpp_identity_needs_update(store):
+                                raise GraphStoreError("C++ identity migration is incomplete")
+                            rows_changed = initial.get(
+                                "files_updated", initial.get("files_parsed", 0),
+                            )
+                            if on_files_updated is not None and (
+                                rows_changed or previous_state in INCOMPLETE_BUILD_STATES
+                            ):
                                 postprocess_result = on_files_updated(store)
                                 _raise_watch_postprocess_warnings(postprocess_result)
+                                _check_watch_cancelled()
+                                store.set_metadata("postprocess_level", "full")
+                                store.set_metadata(BUILD_STATE_KEY, BUILD_COMPLETE)
+                            elif previous_state == BUILD_COMPLETE and not rows_changed:
+                                store.set_metadata(BUILD_STATE_KEY, BUILD_COMPLETE)
                     finally:
                         write_lock.release()
         finally:

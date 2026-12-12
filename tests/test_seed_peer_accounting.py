@@ -633,3 +633,70 @@ def test_callbackless_watch_event_does_not_keep_a_full_claim(tmp_path, monkeypat
     assert _metadata(db, peer, "build_state", "postprocess_level") == [
         "postprocess-pending", "none",
     ]
+
+
+def test_watch_cpp_identity_migration_publishes_only_after_callback(tmp_path, monkeypatch):
+    import pytest
+
+    from code_review_graph.graph import GraphStore
+    from code_review_graph.incremental import CPP_IDENTITY_VERSION
+    from code_review_graph.parser import NodeInfo
+    from code_review_graph.tools.build import refresh_shared_watch
+
+    root, _, _ = _repo_with_worktrees(tmp_path)
+    cpp = root / "legacy.cpp"
+    cpp.write_text("void run(int value) {}\n", encoding="utf-8")
+    _git(root, "add", "legacy.cpp")
+    _git(root, "commit", "-q", "-m", "add cpp")
+    db = tmp_path / "shared.db"
+    monkeypatch.setenv("CRG_SHARED_DB", str(db))
+    with GraphStore(db, checkout=root) as store:
+        refresh_shared_watch(root, store, None, None)
+        with store.refresh():
+            store.store_file_nodes_edges(str(cpp), [NodeInfo(
+                kind="Function", name="run", file_path=str(cpp),
+                line_start=1, line_end=1, language="cpp",
+            )], [])
+            store.set_metadata("cpp_identity_version", "old")
+
+        def failed_callback(_store):
+            raise RuntimeError("callback failed")
+
+        with pytest.raises(RuntimeError, match="callback failed"):
+            refresh_shared_watch(root, store, None, failed_callback)
+        assert store.get_metadata("cpp_identity_version") == "old"
+        assert store.get_node(f"{cpp}::run") is not None
+        calls = []
+
+        def callback(graph):
+            calls.append(graph.get_node(f"{cpp}::run(int)") is not None)
+            return {}
+
+        refresh_shared_watch(root, store, None, callback)
+        assert calls == [True]
+        assert store.get_metadata("cpp_identity_version") == CPP_IDENTITY_VERSION
+        assert store.get_node(f"{cpp}::run") is None
+
+
+def test_watch_refuses_interrupted_full_build_until_explicit_recovery(tmp_path, monkeypatch):
+    import pytest
+
+    from code_review_graph.errors import GraphStoreError
+    from code_review_graph.graph import GraphStore
+    from code_review_graph.tools.build import refresh_shared_watch
+
+    root, _, _ = _repo_with_worktrees(tmp_path)
+    db = tmp_path / "shared.db"
+    monkeypatch.setenv("CRG_SHARED_DB", str(db))
+    with GraphStore(db, checkout=root) as store:
+        refresh_shared_watch(root, store, None, None)
+        with store.refresh():
+            store.set_metadata("cpp_identity_pending", "full-build-in-progress")
+            store.set_metadata("build_state", "in-progress")
+        monkeypatch.setattr(
+            "code_review_graph.tools.build.full_build",
+            lambda *_args, **_kwargs: pytest.fail("watcher must not run full build"),
+        )
+        with pytest.raises(GraphStoreError, match="explicit full build"):
+            refresh_shared_watch(root, store, None, lambda _store: pytest.fail("published"))
+        assert store.get_metadata("build_state") == "in-progress"

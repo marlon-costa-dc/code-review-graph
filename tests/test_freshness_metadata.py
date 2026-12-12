@@ -63,6 +63,68 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return root
 
 
+def _legacy_cpp_generation(peer, monkeypatch):
+    from code_review_graph.incremental import _git_branch_info
+    from code_review_graph.parser import NodeInfo
+
+    cpp = peer / "legacy.cpp"
+    _commit(peer, cpp.name, "void run(int value) {}\n")
+    child = peer.parent / "child"
+    _git(peer, "worktree", "add", "-qb", "child", str(child))
+    db = peer.parent / "shared.db"
+    monkeypatch.setenv("CRG_SHARED_DB", str(db))
+    assert build_or_update_graph(full_rebuild=True, repo_root=str(peer))["status"] == "ok"
+    previous = build_or_update_graph(repo_root=str(peer))
+    with GraphStore(db, checkout=peer) as store, store.refresh():
+        digest = store.get_file_hashes()[cpp.as_posix()]
+        store.store_file_nodes_edges(str(cpp), [NodeInfo(
+            kind="Function", name="run", file_path=str(cpp),
+            line_start=1, line_end=1, language="cpp",
+        )], [], digest)
+        store.set_metadata("cpp_identity_version", "old")
+        anchor = _git_branch_info(peer)
+        store.publish_generation(*anchor)
+        store.record_graph_inputs(previous["input_manifest_sha256"], 3, *anchor)
+    with GraphStore(db, checkout=peer, read_only=True) as store:
+        assert store.get_metadata("cpp_identity_version") == "old"
+        assert store.has_nodes_for_language("cpp")
+        assert store.get_node(f"{cpp}::run") is not None
+    return db, peer, child
+
+
+def test_identical_update_migrates_legacy_cpp_instead_of_reusing_refresh(repo, monkeypatch):
+    db, peer, _child = _legacy_cpp_generation(repo, monkeypatch)
+    cpp = peer / "legacy.cpp"
+
+    with monkeypatch.context() as patched:
+        _fail_parsing(patched, cpp.name)
+        with pytest.raises(RuntimeError, match=r"C\+\+ identity migration is incomplete"):
+            build_or_update_graph(repo_root=str(peer))
+    with GraphStore(db, checkout=peer, read_only=True) as store:
+        assert store.get_node(f"{cpp}::run") is not None
+        assert store.get_metadata("cpp_identity_version") == "old"
+        assert store.get_metadata("build_state") == "complete"
+
+    updated = build_or_update_graph(repo_root=str(peer))
+
+    assert not updated.get("refresh_reused")
+    assert updated["files_parsed"] == 1
+    with GraphStore(db, checkout=peer, read_only=True) as store:
+        assert store.get_node(f"{cpp}::run(int)") is not None
+
+
+def test_exact_seed_materializes_and_migrates_legacy_cpp(repo, monkeypatch):
+    db, peer, child = _legacy_cpp_generation(repo, monkeypatch)
+
+    seeded = build_or_update_graph(full_rebuild=True, repo_root=str(child), seed_from=str(peer))
+
+    assert seeded["build_type"] == "seed"
+    assert seeded["files_parsed"] == 1, seeded
+    with GraphStore(db, checkout=child, read_only=True) as store:
+        assert store.get_node(f"{child / 'legacy.cpp'}::run(int)") is not None
+        assert store.get_node(f"{child / 'legacy.cpp'}::run") is None
+
+
 def test_full_build_with_one_failing_file_still_records_git_anchor(repo, monkeypatch):
     head = _commit(repo, "bad.py", "def bad():\n    pass\n")
     _fail_parsing(monkeypatch, "bad.py")
@@ -425,9 +487,42 @@ def test_build_stopped_in_language_resolvers_is_rebuilt(repo, monkeypatch):
 
     with GraphStore(get_db_path(repo)) as store:
         assert store.get_metadata(BUILD_STATE_KEY) == BUILD_IN_PROGRESS
+        assert store.get_metadata("last_build_type") == "full"
 
     repaired = build_or_update_graph(
         full_rebuild=False, repo_root=str(repo), postprocess="minimal",
     )
     assert repaired["build_type"] == "full"
     assert repaired["repaired_interrupted_build"] is True
+
+
+def test_interrupted_warm_sync_repairs_all_derived_rows_without_reparsing(repo, monkeypatch):
+    from code_review_graph.build_state import BUILD_IN_PROGRESS, BUILD_STATE_KEY
+    from code_review_graph.tools import build
+
+    assert build_or_update_graph(full_rebuild=True, repo_root=str(repo))["status"] == "ok"
+    _commit(repo, "a.py", "def a(): return 42\n")
+
+    def stopped(_store):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patched:
+        patched.setattr("code_review_graph.incremental.advance_to_postprocess_pending", stopped)
+        with pytest.raises(KeyboardInterrupt):
+            build_or_update_graph(repo_root=str(repo))
+    with GraphStore(get_db_path(repo)) as store:
+        assert store.get_metadata(BUILD_STATE_KEY) == BUILD_IN_PROGRESS
+
+    original = build._run_postprocess
+    derivations = []
+
+    def observe(store, result, level, **kwargs):
+        derivations.append((level, kwargs["changed_files"], kwargs["skip_resolvers"]))
+        return original(store, result, level, **kwargs)
+
+    monkeypatch.setattr(build, "_run_postprocess", observe)
+    repaired = build_or_update_graph(repo_root=str(repo))
+
+    assert repaired["repaired_interrupted_build"] is True
+    assert repaired["files_updated"] == 0
+    assert derivations == [("full", None, False)]

@@ -63,11 +63,11 @@ def test_persistent_failure_retries_only_failed_file_and_survives_reopen(
     with monkeypatch.context() as failed:
         calls = failing_parser(failed)
         first = incremental_update(repo, store, changed_files=[])
-        assert first["identity_rebuild"] is True
+        assert first.get("identity_rebuild") is None
         assert first["errors"] == [{"file": "broken.cpp", "error": "persistent parse failure"}]
         assert store.get_metadata("cpp_identity_version") is None
         assert store.get_node(f"{source.as_posix()}::run") is not None
-        assert set(calls) == {path.name for path in repo.iterdir()}
+        assert calls == ["broken.cpp"]
         calls.clear()
         with GraphStore(db) as reopened:
             again = incremental_update(repo, reopened, changed_files=[])
