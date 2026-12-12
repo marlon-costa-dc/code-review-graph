@@ -2,7 +2,10 @@
 
 import errno
 import os
+import sqlite3
 import sys
+from contextlib import closing
+from threading import Event
 
 import pytest
 
@@ -11,9 +14,38 @@ from code_review_graph.daemon import watch_health_path
 from code_review_graph.graph import CorruptGraphDatabaseError, GraphStore
 from code_review_graph.incremental import watch
 from code_review_graph.locking import WriteLock
+from code_review_graph.shared_sqlite import CheckoutConnection
 from code_review_graph.tools.build import build_or_update_graph, run_postprocess
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX flock")
+
+
+def test_interrupted_native_seed_statement_discards_unpublished_rows():
+    statement = """
+        WITH RECURSIVE rows(id) AS (
+            SELECT preempt() UNION ALL SELECT id + 1 FROM rows WHERE id < 25000
+        )
+        INSERT INTO seed_rows SELECT id FROM rows
+    """
+    cancel = Event()
+    with closing(sqlite3.connect(":memory:", factory=CheckoutConnection)) as conn:
+        conn.execute("CREATE TABLE seed_rows (id INTEGER)")
+        conn.create_function("preempt", 0, lambda: cancel.set() or 1)
+
+        with pytest.raises(KeyboardInterrupt) as interruption:
+            with conn.refresh():
+                conn.execute("INSERT INTO seed_rows VALUES (-1)")
+                with conn.interruptible(cancel.is_set):
+                    conn.execute(statement)
+
+        assert isinstance(interruption.value.__cause__, sqlite3.OperationalError)
+        assert conn.execute("SELECT id FROM seed_rows").fetchall() == []
+        with pytest.raises(sqlite3.OperationalError, match="no such table"):
+            with conn.interruptible(cancel.is_set):
+                conn.execute("SELECT * FROM unknown_table")
+        with conn.refresh():
+            conn.execute(statement)
+        assert conn.execute("SELECT count(*) FROM seed_rows").fetchone() == (25000,)
 
 
 def test_watch_refuses_existing_checkout_owner_and_releases_after_failure(tmp_path, monkeypatch):
