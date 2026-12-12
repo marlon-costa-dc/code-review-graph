@@ -197,8 +197,8 @@ class _StartupQueue:
     """Hand the single startup slot to the newest manifest admission first.
 
     Alternate the newest admission with the oldest queued ticket so sustained
-    admissions cannot starve older checkouts. A shared startup can yield once;
-    its retry is protected from further preemption until it completes.
+    admissions cannot starve older checkouts. Only a new admission may preempt
+    a shared startup; retries keep their generation without preempting the holder.
     """
 
     def __init__(self, *, preempt: bool) -> None:
@@ -212,12 +212,14 @@ class _StartupQueue:
         self._preemption_debt = False
         self._sequence = itertools.count()
 
-    def ticket(self, generation: int, *, protected: bool = False) -> _StartupTicket:
-        """Queue one checkout's startup; later generations are served first."""
+    def ticket(
+        self, generation: int, *, protected: bool = False, admission: bool = False,
+    ) -> _StartupTicket:
+        """Queue a startup, allowing only new admissions to preempt the holder."""
         key = (-generation, next(self._sequence))
         with self._changed:
             bisect.insort(self._queued, key)
-            if (not self._preemption_debt and self._holder is not None
+            if (admission and not self._preemption_debt and self._holder is not None
                     and key[0] < self._holder[0][0]):
                 if self._preempt and not self._holder[2]:
                     self._holder[1].set()
@@ -432,7 +434,7 @@ def watch_set(
                 store.close()
 
     def start(target: WatchTarget) -> None:
-        watcher = _Watcher(target=target, slot=startup.ticket(generation))
+        watcher = _Watcher(target=target, slot=startup.ticket(generation, admission=True))
         watcher.thread = threading.Thread(
             target=run,
             args=(watcher,),
