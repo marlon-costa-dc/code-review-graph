@@ -22,6 +22,12 @@ individual links. New payloads are eligible for reuse through a common Git
 directory or a directly shared read remote. Reusing a vector does not publish
 it under a different remote.
 
+An unresolved legacy origin only supplies negative evidence for a cold
+admission. Check its Git ancestry after ruling out all authorized seed
+generations and other reasons to refuse the admission. A required ancestry
+probe that times out leaves that checkout waiting for a verifiable seed
+while healthy watchers continue.
+
 `prune` previews orphan vector removal with the selected shared database.
 `CRG_RETENTION_DAYS`, `CRG_RETENTION_PERCENT`, and `CRG_RETENTION_MAX_MIB`
 default to 7, 10, and 512. The effective orphan budget is the smaller
