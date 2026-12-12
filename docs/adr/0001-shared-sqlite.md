@@ -52,7 +52,9 @@ profile; it excludes file timestamps and Git anchors. Equal inputs alone do
 not authorize graph reuse. Verified refreshes also intern normalized node and
 edge payloads by SHA-256 and bind their immutable generation to the checkout
 and Git ref in the same transaction. Equal materialized structural graphs
-share their payloads and membership. The watcher publishes structural changes
+share their payloads and membership. For a new generation the writer resolves
+payload digests in bounded SQLite batches, inserts missing rows and retains
+their IDs when writing membership. The watcher publishes structural changes
 without needing to rescan source files for the input manifest.
 
 `query --generation-ref refs/heads/main` and the corresponding MCP parameter

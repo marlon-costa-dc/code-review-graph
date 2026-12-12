@@ -175,6 +175,35 @@ def test_watch_waits_for_published_compatible_peer(tmp_path, monkeypatch):
         assert store.get_metadata("generation_seeded_from") == str(primary)
 
 
+@pytest.mark.e2e
+def test_divergent_seed_publishes_complete_generations_across_payload_batches(
+    tmp_path, monkeypatch,
+):
+    from code_review_graph.graph import GraphStore
+
+    db = tmp_path / "shared.db"
+    monkeypatch.setenv("CRG_SHARED_DB", str(db))
+    primary, _, child = _repo_with_worktrees(tmp_path)
+    names = {f"indexed_{index}" for index in range(300)}
+    (primary / "bulk.py").write_text(
+        "\n".join(f"def {name}(): return 1\n" for name in sorted(names)), encoding="utf-8",
+    )
+    _git(primary, "add", "bulk.py")
+    _git(primary, "commit", "-qm", "index stable payloads")
+    _git(child, "merge", "--ff-only", "main")
+    (child / "a.py").write_text("def revised(): return 2\n", encoding="utf-8")
+    _git(child, "commit", "-qam", "change one file")
+
+    assert build_or_update_graph(full_rebuild=True, repo_root=str(primary))["status"] == "ok"
+    seeded = build_or_update_graph(full_rebuild=True, repo_root=str(child), seed_from=str(primary))
+    assert seeded["seeded_from"] == str(primary.resolve())
+    for checkout, branch, changed in ((primary, "main", "a"), (child, "child", "revised")):
+        with GraphStore(db, checkout=checkout, read_only=True) as store:
+            with store.open_generation(f"refs/heads/{branch}") as published:
+                functions = {node.name for node in published.get_nodes_by_kind(["Function"])}
+        assert functions == names | {changed}
+
+
 def test_seed_survives_removing_the_only_indexed_worktree(tmp_path, monkeypatch):
     monkeypatch.setenv("CRG_SHARED_DB", str(tmp_path / "shared.db"))
     primary, origin, child = _repo_with_worktrees(tmp_path)

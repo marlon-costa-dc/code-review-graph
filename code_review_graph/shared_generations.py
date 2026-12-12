@@ -27,6 +27,7 @@ _EDGE_COLUMNS = (
     "kind", "source_qualified", "target_qualified", "file_path", "line",
     "extra", "confidence", "confidence_tier", "target_resolution",
 )
+_PAYLOAD_DIGEST_BATCH = 256
 _SCHEMA = (
     """CREATE TABLE IF NOT EXISTS crg_generation_payloads (
         id INTEGER PRIMARY KEY, digest BLOB NOT NULL UNIQUE, data TEXT NOT NULL
@@ -139,6 +140,33 @@ def bind_manifest(conn: Connection, root: Path, ref: str, digest: str, paths: in
         )
 
 
+def _payload_ids(conn: Connection, digests: tuple[bytes, ...]) -> dict[bytes, int]:
+    bind = ", ".join("?" for _ in digests)
+    return dict(conn.execute(
+        f"SELECT digest, id FROM crg_generation_payloads WHERE digest IN ({bind})",
+        digests,
+    ))
+
+
+def _write_members(
+    conn: Connection, generation: int, records: list[tuple[bytes, int]], payloads: dict[bytes, str],
+) -> None:
+    for offset in range(0, len(records), _PAYLOAD_DIGEST_BATCH):
+        batch = records[offset:offset + _PAYLOAD_DIGEST_BATCH]
+        ids = _payload_ids(conn, tuple(digest for digest, _ in batch))
+        missing = tuple(digest for digest, _ in batch if digest not in ids)
+        if missing:
+            conn.executemany(
+                "INSERT OR IGNORE INTO crg_generation_payloads (digest, data) VALUES (?, ?)",
+                ((digest, payloads[digest]) for digest in missing),
+            )
+            ids.update(_payload_ids(conn, missing))
+        conn.executemany(
+            "INSERT INTO crg_generation_members VALUES (?, ?, ?)",
+            ((generation, ids[digest], count) for digest, count in batch),
+        )
+
+
 def publish(
     conn: Connection, root: Path, ref: str, head: str, built_at: str,
     *, seeded_generation: int | None = None,
@@ -156,8 +184,9 @@ def publish(
         ).fetchone()[0]
     else:
         counts, payloads = _payloads(conn, root)
+        records = sorted(counts.items())
         digest = hashlib.sha256(b"crg-graph-rows-v1\0")
-        for payload, count in sorted(counts.items()):
+        for payload, count in records:
             digest.update(payload)
             digest.update(count.to_bytes(8, "big"))
         key = digest.digest()
@@ -168,15 +197,7 @@ def publish(
             generation = conn.execute(
                 "INSERT INTO crg_graph_generations (digest) VALUES (?)", (key,),
             ).lastrowid
-            conn.executemany(
-                "INSERT OR IGNORE INTO crg_generation_payloads (digest, data) VALUES (?, ?)",
-                payloads.items(),
-            )
-            conn.executemany(
-                "INSERT INTO crg_generation_members "
-                "SELECT ?, id, ? FROM crg_generation_payloads WHERE digest=?",
-                ((generation, count, payload) for payload, count in counts.items()),
-            )
+            _write_members(conn, generation, records, payloads)
         else:
             generation = row[0]
     conn.execute(
