@@ -144,7 +144,10 @@ class CheckoutConnection(sqlite3.Connection):
             if interrupted:
                 code = getattr(exc, "sqlite_errorcode", None)
                 # Python 3.10 only exposes SQLite's canonical error string.
-                if (exc.args == ("interrupted",) if code is None else code == sqlite3.SQLITE_INTERRUPT):
+                aborted = exc.args == ("interrupted",) if code is None else (
+                    code == sqlite3.SQLITE_INTERRUPT
+                )
+                if aborted:
                     raise KeyboardInterrupt from exc
             raise
         finally:
