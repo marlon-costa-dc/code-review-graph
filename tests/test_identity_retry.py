@@ -144,7 +144,7 @@ def test_ignored_failed_file_is_removed_or_reported_pending(
 
 
 @pytest.mark.parametrize("change_kind", ["committed", "reverted"])
-def test_pending_identity_preserves_git_freshness_and_content_reconciliation(
+def test_pending_identity_reconciles_content_without_advancing_git_freshness(
     legacy_repo,
     monkeypatch,
     change_kind,
@@ -185,8 +185,8 @@ def test_pending_identity_preserves_git_freshness_and_content_reconciliation(
         assert set(calls) == {"healthy_0.py", "broken.cpp"}
         assert updated["files_updated"] == 1
         assert updated["errors"]
-        assert updated["freshness_advanced"] is True
-        assert store.get_metadata("git_head_sha") == git("rev-parse", "HEAD")
+        assert updated["freshness_advanced"] is False
+        assert store.get_metadata("git_head_sha") == initial_sha
         assert store.get_metadata("cpp_identity_version") is None
     with monkeypatch.context() as recovered:
         calls = failing_parser(recovered, failing=False)

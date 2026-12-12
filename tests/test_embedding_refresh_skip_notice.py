@@ -176,7 +176,8 @@ class TestBuildPaths:
         with patch("code_review_graph.embeddings.get_provider") as get_provider:
             result = build_or_update_graph(repo_root=str(repo), **PAIR)
         get_provider.assert_not_called()
-        assert result["build_type"] == "full"
+        assert result["build_type"] == "incremental"
+        assert result["files_updated"] == 0
         assert result["repaired_interrupted_build"] is True
         _assert_skip_reported(result)
 
