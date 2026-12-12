@@ -6,6 +6,7 @@ import hashlib
 import os
 import re
 import sqlite3
+import sys
 from collections.abc import Callable, Generator, Iterable
 from contextlib import closing, contextmanager
 from functools import lru_cache
@@ -142,11 +143,11 @@ class CheckoutConnection(sqlite3.Connection):
             yield
         except sqlite3.OperationalError as exc:
             if interrupted:
-                code = getattr(exc, "sqlite_errorcode", None)
                 # Python 3.10 only exposes SQLite's canonical error string.
-                aborted = exc.args == ("interrupted",) if code is None else (
-                    code == sqlite3.SQLITE_INTERRUPT
-                )
+                if sys.version_info >= (3, 11):
+                    aborted = exc.sqlite_errorcode == sqlite3.SQLITE_INTERRUPT
+                else:
+                    aborted = exc.args == ("interrupted",)
                 if aborted:
                     raise KeyboardInterrupt from exc
             raise
