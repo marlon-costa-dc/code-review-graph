@@ -44,6 +44,10 @@ When a manifest admission preempts a startup, an in-flight SQLite seed row
 copy observes the same cancellation as the Python refresh. The interrupted
 copy publishes no checkout generation, and the watcher releases the slot
 before retrying the preempted checkout.
+When a checkout changes during its initial refresh, the manifest scheduler
+also releases the writer and startup slot. It requeues the live checkout
+with its existing manifest generation so queued peers can proceed. The
+standalone watcher retries within its own startup.
 
 A verified CLI, MCP or startup watcher refresh also interns its input manifest
 digest and records it in its checkout's completion in the same transaction.

@@ -4740,8 +4740,13 @@ def watch(
     *,
     initialize_embeddings: bool = False,
     seed_from: Path | None = None,
+    yield_on_superseded_startup: bool = False,
 ) -> None:
-    """Run a filesystem observer with exclusive checkout ownership."""
+    """Run a filesystem observer with exclusive checkout ownership.
+
+    A manifest scheduler can retire a superseded startup via its stop event
+    and receive the supersession after the writer and startup locks are released.
+    """
     from .daemon import watch_health_path
 
     repo_root = _canonical_repo_root(repo_root)
@@ -4757,6 +4762,8 @@ def watch(
         run = partial(_watch, initialize_embeddings=True) if initialize_embeddings else _watch
         if seed_from is not None:
             run = partial(run, seed_from=seed_from)
+        if yield_on_superseded_startup:
+            run = partial(run, yield_on_superseded_startup=True)
         run(repo_root, store, on_files_updated, stop_event, follow_symlinks, startup_lock)
     except KeyboardInterrupt:
         if manifest_stop is None or not manifest_stop.is_set():
@@ -4776,6 +4783,7 @@ def _watch(
     *,
     initialize_embeddings: bool = False,
     seed_from: Path | None = None,
+    yield_on_superseded_startup: bool = False,
 ) -> None:
     """Watch for file changes and auto-update the graph.
 
@@ -4859,6 +4867,10 @@ def _watch(
                                     break
                                 except _WatchPublicationSupersededError:
                                     _check_watch_cancelled()
+                                    if yield_on_superseded_startup and stop_event is not None:
+                                        # Stop buffered callbacks before releasing the locks.
+                                        stop_event.set()
+                                        raise
                         else:
                             base = store.get_metadata("git_head_sha")
                             previous_state = store.get_metadata(BUILD_STATE_KEY)
@@ -4897,7 +4909,7 @@ def _watch(
     except BaseException as failure:
         # Outside the lock, so a batch already waiting can finish; stopping the
         # debouncer joins it, and no writer outlives this call.
-        if isinstance(failure, KeyboardInterrupt):
+        if isinstance(failure, (KeyboardInterrupt, _WatchPublicationSupersededError)):
             supervisor.clear_health()
         if registered:
             watch_registry.unregister(owner)
