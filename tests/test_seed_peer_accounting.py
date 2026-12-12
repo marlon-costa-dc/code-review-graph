@@ -11,6 +11,8 @@ import logging
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from code_review_graph.tools.build import build_or_update_graph
 
 
@@ -344,16 +346,16 @@ def test_legacy_shared_namespace_migration_restores_seed_origin(
         assert store.get_metadata("generation_seeded_from") == str(root.resolve())
 
 
+@pytest.mark.concurrency
 def test_legacy_removed_worktree_blocks_full_only_for_descendant_history(
     tmp_path, monkeypatch,
 ):
     import sqlite3
 
-    import pytest
-
     from code_review_graph.graph import GraphStore
     from code_review_graph.shared_seed import SeedUnavailableError, seed_checkout
     from code_review_graph.shared_sqlite import migrate_selected_database
+    from code_review_graph.tools.build import refresh_shared_watch
 
     primary, origin, child = _repo_with_worktrees(tmp_path)
     db = tmp_path / "shared.db"
@@ -365,7 +367,6 @@ def test_legacy_removed_worktree_blocks_full_only_for_descendant_history(
         conn.execute("UPDATE _crg_shared SET version=3")
     assert migrate_selected_database() == (3, 4, 1)
 
-    monkeypatch.setattr("code_review_graph.shared_seed.discover_worktrees", lambda _root: [])
     with GraphStore(db, checkout=child) as store:
         with pytest.raises(SeedUnavailableError, match="No compatible published graph"):
             seed_checkout(store, profile="", manifest="", files={}, head="", admission=True)
@@ -382,6 +383,18 @@ def test_legacy_removed_worktree_blocks_full_only_for_descendant_history(
         assert seed_checkout(
             store, profile="", manifest="", files={}, head="", admission=True,
         ) is None
+
+    # An authoritative peer now satisfies admission without probing the same
+    # unresolved legacy ancestry. Trace real Git rather than replacing it.
+    assert build_or_update_graph(full_rebuild=True, repo_root=str(primary))["status"] == "ok"
+    trace = tmp_path / "git.trace"
+    monkeypatch.setenv("GIT_TRACE", str(trace))
+    with GraphStore(db, checkout=child) as store:
+        refresh_shared_watch(child, store, None, None)
+        assert store.get_metadata("generation_seeded_from") == str(primary.resolve())
+    assert "merge-base --is-ancestor" not in trace.read_text(encoding="utf-8")
+
+
 def _watch(db: Path, checkout: Path, callback=None) -> None:
     from code_review_graph.graph import GraphStore
     from code_review_graph.tools.build import refresh_shared_watch

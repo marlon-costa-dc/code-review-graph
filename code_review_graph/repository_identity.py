@@ -6,11 +6,14 @@ import hashlib
 import os
 import re
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 from .constants import GIT_TIMEOUT
 from .errors import GraphStoreError
+
+_LEGACY_ANCESTRY_TIMEOUT = 10
 
 
 class RepositoryRootRemovedError(GraphStoreError):
@@ -60,8 +63,7 @@ def _remote_identity(root: Path, url: str) -> str | None:
     return f"{scheme}://{principal}{host}:{port or default_ports[scheme]}/{path}"
 
 
-def repository_scopes(root: Path) -> tuple[str, ...]:
-    """Identify direct reuse peers through the Git common dir or any remote."""
+def _git_reader(root: Path, timeout: int) -> Callable[..., subprocess.CompletedProcess[str]]:
     env = {
         key: value for key, value in os.environ.items()
         if key not in {"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE",
@@ -71,10 +73,31 @@ def repository_scopes(root: Path) -> tuple[str, ...]:
 
     def git(*args: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
-            ("git", "-C", str(root), *args), env=env, text=True,
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            stdin=subprocess.DEVNULL, timeout=GIT_TIMEOUT, check=False,
+            ("git", "-C", str(root), *args), env=env, text=True, capture_output=True,
+            stdin=subprocess.DEVNULL, timeout=timeout, check=False,
         )
+
+    return git
+
+
+def legacy_head_is_ancestor(root: Path, head: str) -> bool | None:
+    """Return ancestry evidence; None means Git cannot prove either outcome."""
+    git = _git_reader(root, _LEGACY_ANCESTRY_TIMEOUT)
+    if git("cat-file", "-e", f"{head}^{{commit}}").returncode == 0:
+        ancestor = git("merge-base", "--is-ancestor", head, "HEAD")
+        if ancestor.returncode == 0:
+            return True
+        if ancestor.returncode != 1:
+            return None
+    elif git("rev-parse", "--verify", "HEAD^{commit}").returncode:
+        return None
+    shallow = git("rev-parse", "--is-shallow-repository")
+    return False if shallow.returncode == 0 and shallow.stdout.strip() == "false" else None
+
+
+def repository_scopes(root: Path) -> tuple[str, ...]:
+    """Identify direct reuse peers through the Git common dir or any remote."""
+    git = _git_reader(root, GIT_TIMEOUT)
 
     def read(*args: str) -> str:
         result = git(*args)
