@@ -196,12 +196,9 @@ def wait_ready(repo: Path, timeout: int) -> dict[str, str]:
 class _StartupQueue:
     """Hand the single startup slot to the newest manifest admission first.
 
-    Startup stays one checkout at a time, but the order is not left to an
-    unfair lock: checkouts admitted by a later manifest load go ahead of every
-    one still queued from an earlier load, and each load starts in manifest
-    order. A checkout admitted by a later load also cancels a startup still
-    running from an earlier load, which rolls back and queues again behind
-    it, so a new lane never waits out another checkout's cold build.
+    Alternate the newest admission with the oldest queued ticket so sustained
+    admissions cannot starve older checkouts. A shared startup can yield once;
+    its retry is protected from further preemption until it completes.
     """
 
     def __init__(self, *, preempt: bool) -> None:
@@ -210,31 +207,48 @@ class _StartupQueue:
         self._preempt = preempt
         self._changed = threading.Condition()
         self._queued: list[tuple[int, int]] = []
-        self._holder: tuple[tuple[int, int], threading.Event] | None = None
+        self._holder: tuple[tuple[int, int], threading.Event, bool] | None = None
+        self._oldest_next = False
+        self._preemption_debt = False
         self._sequence = itertools.count()
 
-    def ticket(self, generation: int) -> _StartupTicket:
+    def ticket(self, generation: int, *, protected: bool = False) -> _StartupTicket:
         """Queue one checkout's startup; later generations are served first."""
         key = (-generation, next(self._sequence))
         with self._changed:
             bisect.insort(self._queued, key)
-            if self._preempt and self._holder is not None and key[0] < self._holder[0][0]:
-                self._holder[1].set()
-        return _StartupTicket(self, key)
+            if (not self._preemption_debt and self._holder is not None
+                    and key[0] < self._holder[0][0]):
+                if self._preempt and not self._holder[2]:
+                    self._holder[1].set()
+                self._preemption_debt = True
+                self._oldest_next = False
+            self._changed.notify_all()
+        return _StartupTicket(self, key, protected=protected)
 
-    def _acquire(self, key: tuple[int, int], timeout: float, cancel: threading.Event) -> bool:
+    def _acquire(self, key: tuple[int, int], timeout: float, cancel: threading.Event,
+                 protected: bool, *, opening: bool = False) -> bool:
         with self._changed:
             if not self._changed.wait_for(
-                lambda: self._holder is None and self._queued[0] == key,
+                lambda: self._holder is None and bool(self._queued) and key == (
+                    min(self._queued, key=lambda item: item[1])
+                    if self._oldest_next else self._queued[0]
+                ),
                 None if timeout < 0 else timeout,
             ):
                 return False
-            self._queued.pop(0)
-            self._holder = key, cancel
+            self._queued.remove(key)
+            self._holder = key, cancel, protected or self._preemption_debt
+            if not opening:
+                if self._preemption_debt and self._oldest_next:
+                    self._preemption_debt = False
+                self._oldest_next = not self._oldest_next
             return True
 
-    def _release(self) -> None:
+    def _release(self, *, requeue: tuple[int, int] | None = None) -> None:
         with self._changed:
+            if requeue is not None:
+                bisect.insort(self._queued, requeue)
             self._holder = None
             self._changed.notify_all()
 
@@ -254,13 +268,16 @@ class _StartupTicket:
     # Set to stop this checkout's watch: by its owner, or by the queue when a
     # newer admission preempts this startup.
     cancel: threading.Event = field(default_factory=threading.Event)
+    protected: bool = False
 
     @property
     def generation(self) -> int:
         return -self.key[0]
 
     def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
-        return self.queue._acquire(self.key, timeout if blocking else 0, self.cancel)
+        return self.queue._acquire(
+            self.key, timeout if blocking else 0, self.cancel, self.protected,
+        )
 
     def release(self) -> None:
         self.queue._release()
@@ -329,7 +346,9 @@ def watch_set(
                 # thread, under the same startup and writer locks as refresh.
                 while store is None and not watcher.stop.is_set():
                     slot = watcher.slot
-                    while not slot.acquire(timeout=_WATCH_TICK_SECONDS):
+                    while not startup._acquire(
+                        slot.key, _WATCH_TICK_SECONDS, slot.cancel, slot.protected, opening=True,
+                    ):
                         if watcher.stop.is_set() or slot.cancel.is_set():
                             break
                     else:
@@ -349,11 +368,18 @@ def watch_set(
                                 finally:
                                     lock.release()
                         finally:
-                            slot.release()
-                    slot.withdraw()
+                            startup._release(
+                                requeue=slot.key if store is not None and not slot.cancel.is_set()
+                                else None,
+                            )
                     if watcher.stop.is_set():
+                        slot.withdraw()
                         return
-                    watcher.slot = startup.ticket(slot.generation)
+                    if store is None or slot.cancel.is_set():
+                        slot.withdraw()
+                        watcher.slot = startup.ticket(
+                            slot.generation, protected=slot.protected or slot.cancel.is_set(),
+                        )
             else:
                 store = GraphStore(watcher.target.data_dir / _DATABASE_NAME)
             while not watcher.stop.is_set():
@@ -376,14 +402,16 @@ def watch_set(
                                              detail=str(exc), force=True)
                     if watcher.stop.wait(30):
                         break
-                    watcher.slot = startup.ticket(watcher.slot.generation)
+                    watcher.slot = startup.ticket(
+                        watcher.slot.generation, protected=watcher.slot.protected,
+                    )
                     continue
                 if watcher.stop.is_set() or not watcher.slot.cancel.is_set():
                     break
                 # A newer admission preempted this startup; its refresh rolled
                 # back. Queue again behind it, in this checkout's own load.
                 logger.info("Startup of %s yielded to a newer checkout", watcher.target.repo)
-                watcher.slot = startup.ticket(watcher.slot.generation)
+                watcher.slot = startup.ticket(watcher.slot.generation, protected=True)
         except BaseException as failure:  # recorded for the main loop to raise
             if not (isinstance(failure, KeyboardInterrupt) and watcher.stop.is_set()):
                 cause = failure
