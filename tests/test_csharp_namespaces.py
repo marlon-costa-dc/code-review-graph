@@ -720,7 +720,7 @@ def test_mixed_cpp_csharp_identity_retries_preserve_both_checkpoints(tmp_path):
         with patch.object(CodeParser, "parse_bytes", fail_bad):
             upgraded = incremental_update(tmp_path, store, changed_files=[])
             assert upgraded["identity_rebuild"]
-            assert set(attempts) == {"Bad.cs", "Bad.cpp", "Good.py"}
+            assert set(attempts) == {"Bad.cs", "Bad.cpp"}
             attempts.clear()
             retried = incremental_update(tmp_path, store, changed_files=[])
             assert set(attempts) == {"Bad.cs", "Bad.cpp"}

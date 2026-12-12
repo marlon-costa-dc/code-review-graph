@@ -46,6 +46,8 @@ def test_one_file_edit_defers_leiden_to_one_quiet_pass(tmp_path, monkeypatch):
     store = GraphStore(tmp_path / "graph.db")
     full_build(repo, store)
     run_post_processing(store)
+    store.set_metadata("postprocess_level", "full")
+    store.set_metadata("build_state", "complete")
 
     leiden_passes: list[float] = []
     real_detect = communities.detect_communities
@@ -85,6 +87,7 @@ def test_one_file_edit_defers_leiden_to_one_quiet_pass(tmp_path, monkeypatch):
         assert _wait_for(
             lambda: (read_watch_health(str(repo)) or {}).get("phase") == "watching"
         ), "the watcher never started"
+        assert reader.get_metadata("build_state") == "complete"
         (repo / "mod1.py").write_text(
             "def helper1():\n    return 1\n\ndef caller1():\n    return helper1()\n\n"
             "def addedLater():\n    return 2\n",
@@ -109,6 +112,7 @@ def test_one_file_edit_defers_leiden_to_one_quiet_pass(tmp_path, monkeypatch):
         assert len(leiden_passes) == 1, "an idle watcher kept rerunning Leiden"
         assert fts_modes == ["delta", ""], fts_modes
         assert full_flows == []
+        assert reader.get_metadata("build_state") == "complete"
     finally:
         stop.set()
         thread.join(timeout=20)

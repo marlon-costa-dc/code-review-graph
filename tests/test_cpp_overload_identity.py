@@ -624,7 +624,7 @@ def test_incremental_upgrade_rebuilds_cpp_identities_and_removes_stale_edges(
         ):
             result = incremental_update(tmp_path, store, changed_files=[])
 
-        assert result["identity_rebuild"] is True
+        assert result.get("identity_rebuild") is None
         assert store.get_metadata("cpp_identity_version") == CPP_IDENTITY_VERSION
         assert store.get_node(legacy_callee) is None
         assert store.get_node(f"{callee_path.as_posix()}::run(int)") is not None
@@ -708,7 +708,7 @@ def test_failed_cpp_identity_upgrade_remains_pending_and_retries(tmp_path: Path)
         ):
             failed = incremental_update(tmp_path, store, changed_files=[])
 
-        assert failed["identity_rebuild"] is True
+        assert failed.get("identity_rebuild") is None
         assert failed["errors"]
         assert store.get_metadata("cpp_identity_version") is None
         assert store.get_node(legacy_qn) is not None
@@ -1179,9 +1179,9 @@ def test_non_cpp_failure_does_not_repeat_cpp_identity_migration(tmp_path: Path):
             ),
             patch.object(CodeParser, "parse_bytes", new=parse_with_python_failure),
         ):
-            migrated = incremental_update(tmp_path, store, changed_files=[])
+            migrated = incremental_update(tmp_path, store, changed_files=["broken.py"])
 
-        assert migrated["identity_rebuild"] is True
+        assert migrated.get("identity_rebuild") is None
         assert migrated["errors"] == [
             {"file": "broken.py", "error": "simulated non-C++ parse failure"},
         ]
@@ -1226,3 +1226,198 @@ def test_non_cpp_scoped_unresolved_callee_query_behavior_stays_unchanged(
     result = query_graph("callees_of", caller, repo_root=str(tmp_path))
     assert result["status"] == "ok"
     assert result["results"] == []
+
+
+def test_cpp_identity_migration_skips_unrelated_python(tmp_path: Path):
+    cpp = tmp_path / "one.cpp"
+    python = tmp_path / "other.py"
+    cpp.write_text("void run(int value) {}\n", encoding="utf-8")
+    python.write_text("def other(): pass\n", encoding="utf-8")
+    store = GraphStore(tmp_path / "graph.db")
+    try:
+        store.upsert_node(NodeInfo(kind="Function", name="run", file_path=str(cpp),
+                                   line_start=1, line_end=1, language="cpp"))
+        store.upsert_node(NodeInfo(kind="Function", name="other", file_path=str(python),
+                                   line_start=1, line_end=1, language="python"))
+        store.commit()
+        original = CodeParser.parse_bytes
+
+        def parse(parser, path, source):
+            assert Path(path).suffix == ".cpp"
+            return original(parser, path, source)
+
+        with (patch("code_review_graph.incremental.full_build", side_effect=AssertionError),
+              patch.object(CodeParser, "parse_bytes", new=parse)):
+            result = incremental_update(tmp_path, store, changed_files=[], reconcile_stale=False)
+        assert result["errors"] == []
+        assert result["files_updated"] == 1
+        assert store.get_node(f"{python.as_posix()}::other") is not None
+    finally:
+        store.close()
+
+
+def test_cpp_identity_migration_uses_followed_link_path(tmp_path: Path):
+    import json
+
+    repo = tmp_path / "repo"
+    outside = tmp_path / "outside"
+    repo.mkdir()
+    outside.mkdir()
+    (outside / "one.cpp").write_text("void run(int value) {}\n", encoding="utf-8")
+    (repo / "link").symlink_to(outside, target_is_directory=True)
+    cpp = repo / "link" / "one.cpp"
+    store = GraphStore(tmp_path / "graph.db")
+    try:
+        store.upsert_node(NodeInfo(kind="Function", name="run", file_path=str(cpp),
+                                   line_start=1, line_end=1, language="cpp"))
+        store.set_metadata("symlink_followed_files", json.dumps([str(cpp)]))
+        result = incremental_update(repo, store, changed_files=[], reconcile_stale=False,
+                                    follow_symlinks=True)
+        assert result["errors"] == []
+        assert store.get_node(f"{cpp.as_posix()}::run(int)") is not None
+        assert store.get_node(f"{(outside / 'one.cpp').as_posix()}::run(int)") is None
+    finally:
+        store.close()
+
+
+def test_cpp_identity_checkpoint_survives_interruption(tmp_path: Path):
+    import pytest
+
+    store = GraphStore(tmp_path / "graph.db")
+    try:
+        for name in ("a", "b"):
+            cpp = tmp_path / f"{name}.cpp"
+            cpp.write_text(f"void {name}(int value) {{}}\n", encoding="utf-8")
+            store.upsert_node(NodeInfo(kind="Function", name=name, file_path=str(cpp),
+                                       line_start=1, line_end=1, language="cpp"))
+        store.commit()
+        original = store.store_file_nodes_edges
+        calls = 0
+
+        def interrupted(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                raise KeyboardInterrupt
+            return original(*args, **kwargs)
+
+        with patch.object(store, "store_file_nodes_edges", side_effect=interrupted):
+            with pytest.raises(KeyboardInterrupt):
+                incremental_update(tmp_path, store, changed_files=[], reconcile_stale=False)
+        assert store.get_metadata("cpp_identity_version") is None
+        store.close()
+        store = GraphStore(tmp_path / "graph.db")
+        assert store.get_metadata("build_state") == "in-progress"
+        result = incremental_update(tmp_path, store, changed_files=[], reconcile_stale=False)
+        assert result["errors"] == []
+        assert store.get_metadata("cpp_identity_version") == CPP_IDENTITY_VERSION
+        for name in ("a", "b"):
+            assert store.get_node(f"{(tmp_path / (name + '.cpp')).as_posix()}::{name}(int)")
+    finally:
+        store.close()
+
+
+def test_cpp_identity_dependent_failure_remains_pending_after_reopen(tmp_path: Path):
+    provider = tmp_path / "provider.cpp"
+    dependent = tmp_path / "dependent.py"
+    provider.write_text("void run(int value) {}\n", encoding="utf-8")
+    dependent.write_text("def caller(): pass\n", encoding="utf-8")
+    store = GraphStore(tmp_path / "graph.db")
+    try:
+        store.upsert_node(NodeInfo(kind="Function", name="run", file_path=str(provider),
+                                   line_start=1, line_end=1, language="cpp"))
+        store.upsert_node(NodeInfo(kind="Function", name="caller", file_path=str(dependent),
+                                   line_start=1, line_end=1, language="python"))
+        store.upsert_edge(EdgeInfo(kind="CALLS", source=f"{dependent}::caller",
+                                   target=f"{provider}::run", file_path=str(dependent), line=1))
+        store.commit()
+        original = CodeParser.parse_bytes
+
+        def fail_dependent(parser, path, source):
+            if Path(path) == dependent:
+                raise RuntimeError("dependent failed")
+            return original(parser, path, source)
+
+        with patch.object(CodeParser, "parse_bytes", new=fail_dependent):
+            result = incremental_update(tmp_path, store, changed_files=[], reconcile_stale=False)
+        assert result["errors"]
+        assert result["freshness_advanced"] is False
+        assert store.get_metadata("cpp_identity_version") is None
+        store.close()
+        store = GraphStore(tmp_path / "graph.db")
+        result = incremental_update(tmp_path, store, changed_files=[], reconcile_stale=False)
+        assert result["errors"] == []
+        assert store.get_metadata("cpp_identity_version") == CPP_IDENTITY_VERSION
+        assert store.get_node(f"{provider}::run(int)") is not None
+        assert store.get_metadata("dependents_reparse_pending") == "[]"
+    finally:
+        store.close()
+
+
+def test_interrupted_full_build_is_not_retried_as_cpp_migration(tmp_path: Path):
+    import pytest
+
+    from code_review_graph.errors import GraphStoreError
+    from code_review_graph.incremental import full_build
+
+    cpp = tmp_path / "run.cpp"
+    python = tmp_path / "other.py"
+    cpp.write_text("void run(int value) {}\n", encoding="utf-8")
+    python.write_text("def other(): pass\n", encoding="utf-8")
+    store = GraphStore(tmp_path / "graph.db")
+    try:
+        store.upsert_node(NodeInfo(kind="Function", name="run", file_path=str(cpp),
+                                   line_start=1, line_end=1, language="cpp"))
+        store.set_metadata("cpp_identity_pending", '{"version":"1","files":["run.cpp"]}')
+        store.set_metadata("build_state", "in-progress")
+        with patch("code_review_graph.incremental._collect_files", side_effect=KeyboardInterrupt):
+            with pytest.raises(KeyboardInterrupt):
+                full_build(tmp_path, store)
+        store.close()
+        store = GraphStore(tmp_path / "graph.db")
+        assert store.get_metadata("build_state") == "in-progress"
+        with patch("code_review_graph.incremental.full_build", side_effect=AssertionError):
+            with pytest.raises(GraphStoreError, match="explicit full build"):
+                incremental_update(tmp_path, store, changed_files=["run.cpp"],
+                                   reconcile_stale=False)
+        with patch("code_review_graph.incremental._collect_files",
+                   return_value=(["run.cpp", "other.py"], [], {})):
+            result = full_build(tmp_path, store)
+        assert result["errors"] == []
+        assert store.get_node(f"{cpp}::run(int)") is not None
+        assert store.get_node(f"{python}::other") is not None
+    finally:
+        store.close()
+
+
+def test_cpp_migration_crash_after_pending_marker_retries_checkpoint(tmp_path: Path):
+    import pytest
+
+    from code_review_graph import incremental
+
+    cpp = tmp_path / "run.cpp"
+    cpp.write_text("void run(int value) {}\n", encoding="utf-8")
+    store = GraphStore(tmp_path / "graph.db")
+    try:
+        store.upsert_node(NodeInfo(kind="Function", name="run", file_path=str(cpp),
+                                   line_start=1, line_end=1, language="cpp"))
+        store.commit()
+        original = incremental._store_cpp_identity_pending
+
+        def interrupt_before_clear(graph, files):
+            if not files:
+                raise KeyboardInterrupt
+            return original(graph, files)
+
+        with patch.object(incremental, "_store_cpp_identity_pending", interrupt_before_clear):
+            with pytest.raises(KeyboardInterrupt):
+                incremental_update(tmp_path, store, changed_files=[], reconcile_stale=False)
+        store.close()
+        store = GraphStore(tmp_path / "graph.db")
+        assert store.get_metadata("build_state") == "postprocess-pending"
+        assert incremental._load_cpp_identity_pending(store) == {"run.cpp"}
+        result = incremental_update(tmp_path, store, changed_files=[], reconcile_stale=False)
+        assert result["errors"] == []
+        assert store.get_metadata("cpp_identity_version") == CPP_IDENTITY_VERSION
+    finally:
+        store.close()

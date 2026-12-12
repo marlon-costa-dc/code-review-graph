@@ -121,7 +121,13 @@ def wait_ready(repo: Path, timeout: int) -> dict[str, str]:
     from .constants import normalize_file_path
     from .daemon import pid_alive, read_watch_health, watch_health_path
     from .errors import GraphStoreError
-    from .incremental import _git_branch_info, _observe_source, collect_all_files, get_db_path
+    from .incremental import (
+        _git_branch_info,
+        _observe_source,
+        collect_all_files,
+        cpp_identity_needs_update,
+        get_db_path,
+    )
     from .shared_sqlite import UnbuiltCheckoutError
 
     root = repo.resolve(strict=True)
@@ -150,6 +156,7 @@ def wait_ready(repo: Path, timeout: int) -> dict[str, str]:
                     head and store.get_metadata(BUILD_STATE_KEY) == BUILD_COMPLETE
                     and store.get_metadata("git_head_sha") == head
                     and store.get_metadata("git_branch") == branch
+                    and not cpp_identity_needs_update(store)
                 ):
                     # A worktree edit or revert need not change the Git anchor.
                     # Compare the native inventory to the bytes in the File nodes.
