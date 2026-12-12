@@ -34,6 +34,10 @@ its uncommitted changes. A caller may reuse a completion only for its own
 checkout, matching inputs and graph profile. The watcher and tool callers use
 the same writer and completion records. Data directory routing and watcher
 health reporting do not change the refresh profile for a shared file.
+When a manifest admission preempts a startup, an in-flight SQLite seed row
+copy observes the same cancellation as the Python refresh. The interrupted
+copy publishes no checkout generation, and the watcher releases the slot
+before retrying the preempted checkout.
 
 A verified CLI, MCP or startup watcher refresh also interns its input manifest
 digest and records it in its checkout's completion in the same transaction.

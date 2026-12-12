@@ -6,7 +6,7 @@ import hashlib
 import os
 import re
 import sqlite3
-from collections.abc import Generator, Iterable
+from collections.abc import Callable, Generator, Iterable
 from contextlib import closing, contextmanager
 from functools import lru_cache
 from pathlib import Path
@@ -18,6 +18,7 @@ from .migrations import RETIRED_TABLES
 
 SHARED_DB_ENV = "CRG_SHARED_DB"
 _SHARED_VERSION = 4
+_PROGRESS_INTERVAL = 10_000
 
 
 class UnbuiltCheckoutError(GraphStoreError):
@@ -122,6 +123,32 @@ class CheckoutConnection(sqlite3.Connection):
             self._step = False
         else:
             raise RuntimeError("No graph write step to roll back")
+
+    @contextmanager
+    def interruptible(self, cancelled: Callable[[], bool] | None) -> Generator[None, None, None]:
+        """Turn an interrupted native statement into watcher cancellation."""
+        if cancelled is None:
+            yield
+            return
+        interrupted = False
+
+        def progress() -> bool:
+            nonlocal interrupted
+            interrupted = cancelled()
+            return interrupted
+
+        self.set_progress_handler(progress, _PROGRESS_INTERVAL)
+        try:
+            yield
+        except sqlite3.OperationalError as exc:
+            if interrupted:
+                code = getattr(exc, "sqlite_errorcode", None)
+                # Python 3.10 only exposes SQLite's canonical error string.
+                if (exc.args == ("interrupted",) if code is None else code == sqlite3.SQLITE_INTERRUPT):
+                    raise KeyboardInterrupt from exc
+            raise
+        finally:
+            self.set_progress_handler(None, 0)
 
     @contextmanager
     def refresh(self, *, bulk: bool = False) -> Generator[None, None, None]:

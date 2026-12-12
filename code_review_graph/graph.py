@@ -2257,7 +2257,7 @@ class GraphStore:
 
     def seed_generation(self, base: Path, ref: str, expected_head: str) -> int:
         """Populate this empty checkout from a peer's committed generation."""
-        from .incremental import _check_watch_cancelled
+        from .incremental import _WATCH_CANCELLATION, _check_watch_cancelled
         from .search import rebuild_fts_index
         from .shared_generations import load_projections, seed_rows
 
@@ -2276,7 +2276,9 @@ class GraphStore:
             quoted = name.replace('"', '""')
             self._conn.execute(f'DROP INDEX "{quoted}"')
         _check_watch_cancelled()
-        generation = seed_rows(self._conn, base, ref, expected_head, self.checkout)
+        cancellation = _WATCH_CANCELLATION.get()
+        with self._conn.interruptible(cancellation.is_set if cancellation is not None else None):
+            generation = seed_rows(self._conn, base, ref, expected_head, self.checkout)
         _check_watch_cancelled()
         fts = load_projections(
             self._conn, self._conn, base, ref, destination_root=self.checkout,
