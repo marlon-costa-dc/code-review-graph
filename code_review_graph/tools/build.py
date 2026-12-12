@@ -1027,8 +1027,7 @@ def build_or_update_graph(
                     result = incremental_update(
                         root, store, base=base_resolved, enrich=enrich,
                         follow_symlinks=follow_symlinks,
-                        **({"inventory_additions": inventory_additions}
-                           if inventory_additions else {}),
+                        inventory_additions=inventory_additions,
                     )
                 except RuntimeError as exc:
                     if store.checkout is not None:
