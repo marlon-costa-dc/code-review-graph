@@ -7,7 +7,9 @@ recursively in native code, so the thread count does not grow with the
 number of roots or directories.
 
 watchfiles cannot add a path to a running watcher, so changing the root set
-restarts the thread. A newly registered root must reconcile from disk after
+restarts the thread. The manifest reserves its roots in one batch so attaching
+or detaching individual dispatchers does not rescan the other roots.
+A newly registered root must reconcile from disk after
 ``register`` returns; the caller owns that.
 """
 
@@ -36,6 +38,8 @@ _lock = threading.Lock()  # guards the route tables only
 _restart_lock = threading.Lock()  # serializes watcher restarts
 _routes: dict[str, Dispatch] = {}
 _owners: dict[str, set[str]] = {}
+_manifest_roots: set[str] = set()
+_active_roots: set[str] = set()
 _thread: threading.Thread | None = None
 _stop: threading.Event | None = None
 _failure: BaseException | None = None
@@ -87,20 +91,30 @@ def _restart() -> None:
     Called without ``_lock``: the running thread takes it per change, so
     joining that thread while holding it would deadlock.
     """
-    global _thread, _stop, _failure
+    global _thread, _stop, _failure, _active_roots
+    roots = _manifest_roots.union(_routes)
+    if roots == _active_roots:
+        return
     if _stop is not None and _thread is not None:
         _stop.set()
         _thread.join()
     _thread = _stop = None
     _failure = None
-    with _lock:
-        roots = sorted(_routes)
+    _active_roots = roots
     if roots:
         _stop = threading.Event()
         _thread = threading.Thread(
-            target=_run, args=(roots, _stop), name="crg-watchfiles", daemon=True,
+            target=_run, args=(sorted(roots), _stop), name="crg-watchfiles", daemon=True,
         )
         _thread.start()
+
+
+def set_manifest_roots(roots: Iterable[str]) -> None:
+    """Reserve native watches for the process manifest independently of dispatch."""
+    global _manifest_roots
+    with _restart_lock:
+        _manifest_roots = set(roots)
+        _restart()
 
 
 def register(owner: str, dispatch: Dispatch, roots: Iterable[str]) -> None:
