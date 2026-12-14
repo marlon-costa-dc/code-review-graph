@@ -424,6 +424,49 @@ def test_legacy_removed_worktree_blocks_full_only_for_descendant_history(
     assert "merge-base --is-ancestor" not in trace.read_text(encoding="utf-8")
 
 
+@pytest.mark.parametrize("supersede_again", [False, True])
+def test_watch_catches_up_once_before_atomic_publication(tmp_path, monkeypatch, supersede_again):
+    from code_review_graph.graph import GraphStore
+    from code_review_graph.incremental import _WatchPublicationSupersededError
+    from code_review_graph.postprocessing import run_post_processing
+
+    db = tmp_path / "shared.db"
+    monkeypatch.setenv("CRG_SHARED_DB", str(db))
+    root = tmp_path / "repo"
+    root.mkdir()
+    _git(root, "init", "-q")
+    _git(root, "config", "user.email", "t@example.com")
+    _git(root, "config", "user.name", "t")
+    source = root / "a.py"
+    source.write_text("def original(): return 0\n", encoding="utf-8")
+    _git(root, "add", "a.py")
+    _git(root, "commit", "-q", "-m", "init")
+    _watch(db, root, run_post_processing)
+    source.write_text("def intermediate(): return 1\n", encoding="utf-8")
+    calls = []
+
+    def edit_during_refresh(store, **kwargs):
+        calls.append(kwargs.get("changed_files"))
+        result = run_post_processing(store, **kwargs)
+        if len(calls) == 1:
+            source.write_text("def current(): return 2\n", encoding="utf-8")
+        elif supersede_again:
+            source.write_text("def newer(): return 3\n", encoding="utf-8")
+        return result
+
+    if supersede_again:
+        with pytest.raises(_WatchPublicationSupersededError):
+            _watch(db, root, edit_during_refresh)
+    else:
+        _watch(db, root, edit_during_refresh)
+    assert calls == [None, ["a.py"]]
+    with GraphStore(db, checkout=root, read_only=True) as reader:
+        expected = "original" if supersede_again else "current"
+        assert {node.name for node in reader.get_all_nodes()} == {expected}
+        assert reader.search_nodes(expected)
+        assert not reader.search_nodes("intermediate")
+
+
 def _watch(db: Path, checkout: Path, callback=None) -> None:
     from code_review_graph.graph import GraphStore
     from code_review_graph.tools.build import refresh_shared_watch

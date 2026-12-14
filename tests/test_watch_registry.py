@@ -125,3 +125,26 @@ def test_alive_never_reports_the_gap_of_a_root_set_change(tmp_path: Path) -> Non
         observer.join()
         watch_registry.unregister("first")
     assert not dead
+
+
+def test_manifest_dispatchers_share_one_native_registration(tmp_path: Path) -> None:
+    roots = [tmp_path / str(index) for index in range(3)]
+    for root in roots:
+        root.mkdir()
+    events, dispatch = _collector()
+    watch_registry.set_manifest_roots(map(str, roots))
+    try:
+        native = watch_registry._thread
+        for root in roots:
+            watch_registry.register(str(root), dispatch, [str(root)])
+            assert watch_registry._thread is native
+        time.sleep(0.3)
+        watch_registry.unregister(str(roots[0]))
+        assert watch_registry._thread is native
+        (roots[1] / "live.py").touch()
+        assert _wait_for(events, "live.py") is not None
+    finally:
+        for root in roots:
+            watch_registry.unregister(str(root))
+        watch_registry.set_manifest_roots(())
+    assert not watch_registry.alive()
