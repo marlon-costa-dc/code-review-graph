@@ -1026,6 +1026,7 @@ class GraphStore:
         read_only: bool | None = None,
         checkout: Path | None = None,
         view_seed: bool = True,
+        watch_cache: bool = False,
     ) -> None:
         self.db_path = Path(db_path)
         self.read_only = read_only_requested() if read_only is None else read_only
@@ -1053,8 +1054,15 @@ class GraphStore:
                 # raises here, and it is one of the failures this constructor
                 # explains.
                 self.db_path.parent.mkdir(parents=True, exist_ok=True)
+                # Manifest writers are serialized by the database write lock.
+                # Share their SQLite schema and pages, never reader transactions.
+                shared_cache = watch_cache and self.checkout is not None
                 conn = sqlite3.connect(
-                    str(self.db_path), timeout=30, check_same_thread=False,
+                    self.db_path.resolve().as_uri() + "?cache=shared"
+                    if shared_cache else str(self.db_path),
+                    uri=shared_cache, timeout=30, check_same_thread=False,
+                    # Limit idle per-checkout bytecode across a long-lived manifest.
+                    cached_statements=16 if shared_cache else 128,
                     isolation_level=None,  # Disable implicit transactions (#135)
                     factory=CheckoutConnection,
                 )
@@ -2210,6 +2218,18 @@ class GraphStore:
                 reference_only=self.get_metadata(SEED_REFERENCE_KEY) == ref,
             )
         return digest
+
+    def publish_settled_communities(self, branch: str, head: str) -> None:
+        """Community membership is a projection, outside immutable node and edge rows."""
+        from .shared_generations import generation_id, git_ref, publish_projections
+
+        if self.checkout is None or not isinstance(self._conn, CheckoutConnection):
+            raise GraphStoreError("Community publication requires a shared checkout")
+        if not self._conn.refresh_active:
+            raise GraphStoreError("Community publication requires an active refresh")
+        ref = git_ref(branch, head)
+        generation_id(self._conn, self.checkout, ref, head)
+        publish_projections(self._conn, self.checkout, ref, communities_only=True)
 
     def historical_ref_for_checkout(self) -> str | None:
         """Return the live Git ref when the native view was built on another ref."""

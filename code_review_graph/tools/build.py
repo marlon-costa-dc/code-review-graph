@@ -237,7 +237,45 @@ def refresh_shared_watch(
                 status="ok", build_type="incremental", base_resolved=base,
                 postprocess_level=store.get_metadata("postprocess_level"),
             )
-        if request != _refresh_request(root, None, follow, profile):
+        latest = _refresh_request(root, None, follow, profile)
+        # A busy checkout may change while the first reconciliation is running.
+        # Keep its unpublished rows for one catch-up pass under the same lock.
+        # Ref, inventory or parser configuration changes require fresh admission.
+        if (
+            latest != request and not cold and callback is not None
+            and request.seed_profile and latest.seed_profile == request.seed_profile
+            and latest.anchor == request.anchor and latest.files.keys() == request.files.keys()
+        ):
+            _check_watch_cancelled()
+            # Reconcile stored hashes too: a file may have been edited and
+            # reverted between the two snapshots, yet parsed in between.
+            indexed = store.get_file_hashes()
+            delta = incremental_update(
+                root, store, changed_files=[], follow_symlinks=follow,
+                inventory_additions=[
+                    path for path in latest.files
+                    if normalize_file_path(root / path) not in indexed
+                ],
+            )
+            _raise_watch_update_errors(delta, "shared watch catch-up")
+            _check_watch_cancelled()
+            if delta["files_updated"] or delta.get("stale_files_removed"):
+                affected = delta["changed_files"] + delta["dependent_files"]
+                if delta.get("stale_files_removed") or delta.get("identity_rebuild"):
+                    _raise_watch_postprocess_warnings(callback(store))
+                else:
+                    _raise_watch_postprocess_warnings(callback(
+                        store, changed_files=affected,
+                        entry_point_qns=delta.get("flow_entry_point_qns", ()),
+                    ))
+                store.set_metadata(BUILD_STATE_KEY, BUILD_COMPLETE)
+            for key in ("changed_files", "dependent_files", "flow_entry_point_qns"):
+                result[key] = sorted(set(result.get(key, ())).union(delta.get(key, ())))
+            for key in ("files_updated", "files_parsed", "stale_files_removed"):
+                result[key] = result.get(key, 0) + delta.get(key, 0)
+            request = latest
+            latest = _refresh_request(root, None, follow, profile)
+        if request != latest:
             raise _WatchPublicationSupersededError(
                 f"Checkout changed during shared watch refresh: {root}"
             )

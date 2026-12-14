@@ -577,8 +577,8 @@ main()
         stop = threading.Event()
 
         class Store:
-            def __init__(self, path, *, checkout, view_seed):
-                assert not view_seed
+            def __init__(self, path, *, checkout, view_seed, watch_cache):
+                assert watch_cache and not view_seed
                 assert not WriteLock(path).acquire()
                 self.checkout = checkout
                 opens.append(checkout)
@@ -656,9 +656,14 @@ main()
         opened: list[Path] = []
         watch = watch_set_module.watch
 
-        def open_store(path: Path, *, checkout: Path, view_seed: bool) -> GraphStore:
+        def open_store(
+            path: Path, *, checkout: Path, view_seed: bool, watch_cache: bool,
+        ) -> GraphStore:
             assert not WriteLock(path).acquire(), "shared migration escaped the writer lock"
-            store = GraphStore(path, checkout=checkout, view_seed=view_seed)
+            assert watch_cache
+            store = GraphStore(
+                path, checkout=checkout, view_seed=view_seed, watch_cache=watch_cache,
+            )
             assert store.get_metadata("schema_version") == "16"
             opened.append(checkout)
             return store

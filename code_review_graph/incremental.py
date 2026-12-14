@@ -3522,7 +3522,7 @@ def incremental_update(
         # refer to the old export identity, so its own hash is not sufficient.
         # A path with no rows has no stored hash to compare, and may be a large
         # file the graph never indexes, so it is not read here.
-        existing = store.get_nodes_by_file(full_path)
+        existing = next(store.iter_nodes_by_file(full_path), None)
         # A nested-scope upgrade renames this file's members, so whoever
         # resolved a call to the old names must be re-resolved too.
         if (
@@ -3535,7 +3535,7 @@ def incremental_update(
                 if current_hash is None:
                     current_hash = observe(rel_path).sha256
                     current_hashes[normalize_file_path(rel_path)] = current_hash
-                if existing[0].file_hash == current_hash:
+                if existing.file_hash == current_hash:
                     continue
             except OSError:
                 pass
@@ -3568,7 +3568,7 @@ def incremental_update(
                 ignored_path = repo_root / rel_path
                 if (
                     normalize_file_path(ignored_path) in stale_files
-                    or not store.get_nodes_by_file(str(ignored_path))
+                    or not next(store.iter_nodes_by_file(str(ignored_path)), None)
                 ):
                     # Nothing of this file is in the graph (it was removed as
                     # stale, or never parsed), so there is nothing to migrate.
@@ -3606,14 +3606,14 @@ def incremental_update(
             except OSError:
                 fhash = None
         try:
-            existing_nodes = store.get_nodes_by_file(str(abs_path))
+            existing_nodes = next(store.iter_nodes_by_file(str(abs_path)), None)
             if (
                 rel_path not in pending_csharp
                 and rel_path not in pending_nested
                 and rel_path not in remaining_identity
                 and fhash is not None
                 and existing_nodes
-                and existing_nodes[0].file_hash == fhash
+                and existing_nodes.file_hash == fhash
             ):
                 if rel_path not in dependent_files:
                     continue
@@ -4588,7 +4588,7 @@ def _create_watch_handler(
                                 store.set_metadata("postprocess_level", "full")
                                 store.set_metadata(BUILD_STATE_KEY, BUILD_COMPLETE)
                             if anchor is not None:
-                                store.publish_generation(*anchor)
+                                store.publish_settled_communities(*anchor)
                     self.unsettled = False
                 except BaseException as exc:
                     self.failure = exc
