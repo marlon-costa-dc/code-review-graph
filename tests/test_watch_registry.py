@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import queue
+import sys
 import threading
 import time
 from pathlib import Path
@@ -148,3 +149,31 @@ def test_manifest_dispatchers_share_one_native_registration(tmp_path: Path) -> N
             watch_registry.unregister(str(root))
         watch_registry.set_manifest_roots(())
     assert not watch_registry.alive()
+
+
+def test_directory_registration_prunes_venvs_and_follows_new_subtrees(tmp_path: Path) -> None:
+    if sys.platform != "linux" or sys.version_info < (3, 11):
+        return
+    ignored = tmp_path / ".venv" / "lib" / "site-packages"
+    ignored.mkdir(parents=True)
+    nested = tmp_path / "src"
+    nested.mkdir()
+    events, dispatch = _collector()
+    watch_registry.register("source", dispatch, [str(tmp_path)])
+    try:
+        watcher = watch_registry._stop
+        assert isinstance(watcher, watch_registry._DirectoryWatches)
+        assert set(watcher.watches) == {str(tmp_path), str(nested)}
+        child = nested / "new"
+        child.mkdir()
+        assert _wait_for(events, "src/new") is not None
+        source = child / "change.py"
+        source.write_text("x = 1")
+        assert _wait_for(events, "new/change.py") is not None
+        child.rename(nested / "renamed")
+        assert _wait_for(events, "src/renamed") is not None
+        moved = nested / "renamed" / "change.py"
+        moved.unlink()
+        assert _wait_for(events, "renamed/change.py") is not None
+    finally:
+        watch_registry.unregister("source")
