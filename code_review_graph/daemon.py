@@ -1441,6 +1441,8 @@ class WatchDaemon:
             with self._lock:
                 manifest, self._manifest_child = self._manifest_child, None
                 self._terminate_child("__manifest__", manifest, None)
+                for repo in self._current_repos.values():
+                    clear_watch_health(repo.path)
                 self._current_repos.clear()
         current: set[str] = set(self._current_repos.keys())
 
@@ -1547,6 +1549,20 @@ class WatchDaemon:
                             "alive": alive,
                             "pid": proc.pid if proc is not None else None,
                             "restarts": self.restart_count(alias),
+                            **_health_fields(repo.path, alive),
+                        }
+                    )
+            elif self._manifest_child is not None:
+                # In-process consolidated mode: one child covers every repo.
+                alive = self._manifest_child.poll() is None
+                for alias, repo in self._current_repos.items():
+                    repos.append(
+                        {
+                            "alias": alias,
+                            "path": repo.path,
+                            "alive": alive,
+                            "pid": self._manifest_child.pid,
+                            "restarts": self.restart_count("__manifest__"),
                             **_health_fields(repo.path, alive),
                         }
                     )
@@ -1685,12 +1701,16 @@ class WatchDaemon:
                 repo = self._current_repos.get(alias)
                 if repo is not None:
                     clear_watch_health(repo.path)
-            self._write_watch_manifest(desired)
-            self._current_repos = dict(desired)
+            if desired != self._current_repos or not self._manifest_path.is_file():
+                self._write_watch_manifest(desired)
+                self._current_repos = dict(desired)
             # Migrate away from per-repo children left by an earlier mode.
             for alias, proc in list(self._children.items()):
                 repo = self._current_repos.get(alias)
-                self._terminate_child(alias, proc, repo.path if repo else None)
+                try:
+                    self._terminate_child(alias, proc, repo.path if repo else None)
+                except Exception:
+                    logger.exception("Failed to terminate legacy watcher '%s'", alias)
             self._children.clear()
             if self._manifest_child is None or self._manifest_child.poll() is not None:
                 self._manifest_child = None
@@ -1891,6 +1911,11 @@ class WatchDaemon:
         running in a separate process can determine which watchers are alive.
         """
         state: dict[str, dict[str, Any]] = {}
+        if self._config.consolidate and self._manifest_child is None:
+            # No consolidated child means nothing is running: an old state
+            # file would keep reporting live PIDs that no longer exist.
+            self._clear_state()
+            return
         if self._config.consolidate and self._manifest_child is not None:
             for alias, repo in self._current_repos.items():
                 state[alias] = {
@@ -1976,7 +2001,13 @@ class WatchDaemon:
             ]
         log_path = self._config.log_dir / "manifest.log"
         log_path.parent.mkdir(parents=True, exist_ok=True)
-        log_fd = open(log_path, "ab")  # noqa: SIM115
+        try:
+            log_fd = open(log_path, "ab")  # noqa: SIM115
+        except OSError:
+            logger.exception("Failed to open manifest watcher log %s", log_path)
+            self._manifest_child = None
+            return
+        proc: subprocess.Popen[bytes] | None = None
         try:
             proc = subprocess.Popen(
                 command,
@@ -1988,6 +2019,14 @@ class WatchDaemon:
             )
             if self._windows_job is not None:
                 self._windows_job.assign(proc)
+        except Exception:
+            # The health checker owns retrying: a failed spawn is a logged
+            # state, never an exception that kills start() or the checker.
+            logger.exception("Failed to start manifest watcher")
+            if proc is not None and proc.poll() is None:
+                proc.kill()
+            self._manifest_child = None
+            return
         finally:
             log_fd.close()
         self._manifest_child = proc

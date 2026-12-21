@@ -708,6 +708,183 @@ class TestWatchDaemon:
 
     @patch("code_review_graph.daemon.subprocess.Popen")
     @patch("code_review_graph.registry.Registry")
+    def test_start_consolidated_survives_spawn_failure(
+        self, mock_registry_cls, mock_popen, daemon_env
+    ):
+        """A failed manifest spawn is a logged state, not a daemon crash."""
+        mock_popen.side_effect = OSError("exec failed")
+
+        base = daemon_env["config"]
+        config = DaemonConfig(
+            session_name=base.session_name,
+            log_dir=base.log_dir,
+            repos=base.repos,
+            consolidate=True,
+        )
+        daemon = WatchDaemon(
+            config=config, config_path=daemon_env["config_file"]
+        )
+        daemon._manifest_path = daemon_env["tmp_path"] / "watch-manifest.json"
+
+        daemon.start()
+        try:
+            assert daemon._manifest_child is None
+        finally:
+            daemon.stop()
+
+    @patch("code_review_graph.daemon.subprocess.Popen")
+    @patch("code_review_graph.registry.Registry")
+    def test_check_manifest_health_restarts_the_dead_child(
+        self, mock_registry_cls, mock_popen, daemon_env
+    ):
+        """The health checker owns the retry of a dead manifest child."""
+        mock_proc = MagicMock()
+        mock_proc.pid = 12345
+        mock_proc.poll.return_value = None
+        mock_popen.return_value = mock_proc
+
+        base = daemon_env["config"]
+        config = DaemonConfig(
+            session_name=base.session_name,
+            log_dir=base.log_dir,
+            repos=base.repos,
+            consolidate=True,
+        )
+        daemon = WatchDaemon(
+            config=config, config_path=daemon_env["config_file"]
+        )
+        daemon._manifest_path = daemon_env["tmp_path"] / "watch-manifest.json"
+        dead = MagicMock()
+        dead.poll.return_value = 1
+        daemon._manifest_child = dead
+
+        daemon._check_manifest_health()
+
+        assert mock_popen.call_count == 1
+        assert daemon._manifest_child is mock_proc
+
+    @patch("code_review_graph.daemon.subprocess.Popen")
+    @patch("code_review_graph.registry.Registry")
+    def test_status_consolidated_uses_the_manifest_child(
+        self, mock_registry_cls, mock_popen, daemon_env
+    ):
+        """In-process status reports the manifest child, not a stale state."""
+        mock_proc = MagicMock()
+        mock_proc.pid = 777
+        mock_proc.poll.return_value = None
+        mock_popen.return_value = mock_proc
+
+        base = daemon_env["config"]
+        config = DaemonConfig(
+            session_name=base.session_name,
+            log_dir=base.log_dir,
+            repos=[base.repos[0]],
+            consolidate=True,
+        )
+        daemon = WatchDaemon(
+            config=config, config_path=daemon_env["config_file"]
+        )
+        daemon._manifest_path = daemon_env["tmp_path"] / "watch-manifest.json"
+        daemon.start()
+        try:
+            report = daemon.status()
+            assert [row["pid"] for row in report["repos"]] == [777]
+            assert all(row["alive"] for row in report["repos"])
+        finally:
+            daemon.stop()
+
+    @patch("code_review_graph.daemon.subprocess.Popen")
+    @patch("code_review_graph.registry.Registry")
+    def test_reconcile_consolidated_does_not_rewrite_an_unchanged_manifest(
+        self, mock_registry_cls, mock_popen, daemon_env
+    ):
+        """An unchanged watch set keeps the manifest inode and mtime."""
+        mock_proc = MagicMock()
+        mock_proc.pid = 12345
+        mock_proc.poll.return_value = None
+        mock_popen.return_value = mock_proc
+
+        base = daemon_env["config"]
+        config = DaemonConfig(
+            session_name=base.session_name,
+            log_dir=base.log_dir,
+            repos=base.repos,
+            consolidate=True,
+        )
+        daemon = WatchDaemon(
+            config=config, config_path=daemon_env["config_file"]
+        )
+        daemon._manifest_path = daemon_env["tmp_path"] / "watch-manifest.json"
+        daemon.start()
+        try:
+            with patch.object(daemon, "_write_watch_manifest") as write:
+                daemon.reconcile(config)
+            write.assert_not_called()
+        finally:
+            daemon.stop()
+
+    @patch("code_review_graph.daemon.clear_watch_health")
+    @patch("code_review_graph.daemon.subprocess.Popen")
+    @patch("code_review_graph.registry.Registry")
+    def test_leaving_consolidated_mode_clears_watch_health(
+        self, mock_registry_cls, mock_popen, clear_health, daemon_env
+    ):
+        """Handing a repo back to a per-repo child starts from clean health."""
+        mock_proc = MagicMock()
+        mock_proc.pid = 12345
+        mock_proc.poll.return_value = None
+        mock_popen.return_value = mock_proc
+
+        base = daemon_env["config"]
+        consolidated = DaemonConfig(
+            session_name=base.session_name,
+            log_dir=base.log_dir,
+            repos=[base.repos[0]],
+            consolidate=True,
+        )
+        daemon = WatchDaemon(
+            config=consolidated, config_path=daemon_env["config_file"]
+        )
+        daemon._manifest_path = daemon_env["tmp_path"] / "watch-manifest.json"
+        daemon.start()
+        daemon._manifest_child = mock_proc
+        legacy = DaemonConfig(
+            session_name=base.session_name,
+            log_dir=base.log_dir,
+            repos=[base.repos[0]],
+        )
+        try:
+            daemon.reconcile(legacy)
+            clear_health.assert_any_call(base.repos[0].path)
+        finally:
+            daemon.stop()
+
+    @patch("code_review_graph.daemon.subprocess.Popen")
+    @patch("code_review_graph.registry.Registry")
+    def test_save_state_without_a_manifest_child_clears_it(
+        self, mock_registry_cls, mock_popen, daemon_env
+    ):
+        """A stopped manifest child never leaves live PIDs in the state file."""
+        base = daemon_env["config"]
+        config = DaemonConfig(
+            session_name=base.session_name,
+            log_dir=base.log_dir,
+            repos=[base.repos[0]],
+            consolidate=True,
+        )
+        daemon = WatchDaemon(
+            config=config, config_path=daemon_env["config_file"]
+        )
+        daemon._state_path = daemon_env["tmp_path"] / "daemon-state.json"
+        daemon._state_path.write_text(json.dumps({"alpha": {"pid": 1, "path": "/x"}}))
+        daemon._manifest_child = None
+
+        daemon._save_state()
+
+        assert not daemon._state_path.exists()
+
+    @patch("code_review_graph.daemon.subprocess.Popen")
+    @patch("code_review_graph.registry.Registry")
     def test_start_assigns_children_to_windows_job(self, mock_registry_cls, mock_popen, daemon_env):
         """Windows watcher children are attached before they are tracked."""
         mock_proc = MagicMock()
