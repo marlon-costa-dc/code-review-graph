@@ -706,6 +706,51 @@ class TestWatchDaemon:
 
         assert load_config(path).consolidate is True
 
+    def test_memory_budget_round_trips_through_watch_toml(self, tmp_path):
+        """The observable budget is part of the persisted daemon config."""
+        path = tmp_path / "watch.toml"
+        save_config(DaemonConfig(repos=[], memory_budget_mib=6144), path)
+
+        assert load_config(path).memory_budget_mib == 6144
+
+    def test_process_memory_reads_this_process(self):
+        """The status probe reads real resident bytes from procfs."""
+        from code_review_graph.daemon import _process_memory
+
+        resident, swapped = _process_memory(os.getpid())
+
+        assert resident > 0
+        assert swapped >= 0
+
+    @patch(
+        "code_review_graph.daemon._process_memory",
+        return_value=(1024 * 1024, 1024 * 1024),
+    )
+    def test_status_reports_memory_and_budget(self, memory, daemon_env):
+        """Status exposes per-watcher memory and the family budget verdict."""
+        base = daemon_env["config"]
+        config = DaemonConfig(
+            session_name=base.session_name,
+            log_dir=base.log_dir,
+            repos=[base.repos[0]],
+            memory_budget_mib=1,
+        )
+        daemon = WatchDaemon(
+            config=config, config_path=daemon_env["config_file"]
+        )
+        proc = MagicMock()
+        proc.pid = 111
+        proc.poll.return_value = None
+        daemon._current_repos = {base.repos[0].alias: base.repos[0]}
+        daemon._children = {base.repos[0].alias: proc}
+
+        report = daemon.status()
+
+        assert report["repos"][0]["rss_bytes"] == 1024 * 1024
+        assert report["repos"][0]["swap_bytes"] == 1024 * 1024
+        assert report["memory"]["budget_bytes"] == 1024 * 1024
+        assert report["memory"]["over_budget"] is True
+
     @patch("code_review_graph.daemon.subprocess.Popen")
     @patch("code_review_graph.registry.Registry")
     def test_start_consolidated_survives_spawn_failure(

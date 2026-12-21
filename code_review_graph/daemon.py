@@ -353,6 +353,9 @@ class DaemonConfig:
     every watcher in the manifest.
     """
 
+    memory_budget_mib: int = 0
+    """Warn when the watcher family's PSS plus swap exceeds this; 0 disables."""
+
 
 # ---------------------------------------------------------------------------
 # Loading
@@ -391,6 +394,9 @@ def load_config(path: Path | None = None) -> DaemonConfig:
     session_name: str = daemon_section.get("session_name", "crg-watch")
     log_dir = Path(daemon_section.get("log_dir", str(DaemonConfig().log_dir)))
     consolidate = bool(daemon_section.get("consolidate", False))
+    memory_budget_mib = daemon_section.get("memory_budget_mib", 0)
+    if type(memory_budget_mib) is not int or memory_budget_mib < 0:
+        raise ValueError("memory_budget_mib must be a non-negative integer")
 
     # -- [[repos]] array ----------------------------------------------------
     repos: list[WatchRepo] = []
@@ -467,6 +473,7 @@ def load_config(path: Path | None = None) -> DaemonConfig:
         log_dir=log_dir,
         repos=repos,
         consolidate=consolidate,
+        memory_budget_mib=memory_budget_mib,
     )
 
 
@@ -521,6 +528,8 @@ def _serialize_toml(config: DaemonConfig) -> str:
     ]
     if config.consolidate:
         lines.append("consolidate = true")
+    if config.memory_budget_mib:
+        lines.append(f"memory_budget_mib = {config.memory_budget_mib}")
     for repo in config.repos:
         lines.append("")
         lines.append("[[repos]]")
@@ -994,6 +1003,28 @@ def load_state(path: Path | None = None) -> dict[str, Any]:
 def _is_pid_alive(pid: int) -> bool:
     """Check whether a process with the given PID is running."""
     return pid_alive(pid)
+
+
+def _process_memory(pid: int) -> tuple[int, int]:
+    """Read a process's resident and swapped bytes, best effort.
+
+    Returns:
+        ``(resident, swapped)``; ``(0, 0)`` when procfs is absent or the
+        process is gone. This is an observation for the status report, never
+        a decision that could fail a run.
+    """
+    resident = swapped = 0
+    try:
+        for line in Path(f"/proc/{pid}/status").read_text(
+            encoding="utf-8", errors="replace"
+        ).splitlines():
+            if line.startswith("VmRSS:"):
+                resident = int(line.split()[1]) * 1024
+            elif line.startswith("VmSwap:"):
+                swapped = int(line.split()[1]) * 1024
+    except (OSError, ValueError):
+        return 0, 0
+    return resident, swapped
 
 
 def clear_state(path: Path | None = None) -> None:
@@ -1542,6 +1573,9 @@ class WatchDaemon:
                 for alias, repo in self._current_repos.items():
                     proc = self._children.get(alias)
                     alive = proc is not None and proc.poll() is None
+                    resident, swapped = (
+                        _process_memory(proc.pid) if proc is not None else (0, 0)
+                    )
                     repos.append(
                         {
                             "alias": alias,
@@ -1549,12 +1583,15 @@ class WatchDaemon:
                             "alive": alive,
                             "pid": proc.pid if proc is not None else None,
                             "restarts": self.restart_count(alias),
+                            "rss_bytes": resident,
+                            "swap_bytes": swapped,
                             **_health_fields(repo.path, alive),
                         }
                     )
             elif self._manifest_child is not None:
                 # In-process consolidated mode: one child covers every repo.
                 alive = self._manifest_child.poll() is None
+                resident, swapped = _process_memory(self._manifest_child.pid)
                 for alias, repo in self._current_repos.items():
                     repos.append(
                         {
@@ -1563,16 +1600,26 @@ class WatchDaemon:
                             "alive": alive,
                             "pid": self._manifest_child.pid,
                             "restarts": self.restart_count("__manifest__"),
+                            "rss_bytes": resident,
+                            "swap_bytes": swapped,
                             **_health_fields(repo.path, alive),
                         }
                     )
             else:
-                # Cross-process: read persisted state from disk
+                # Cross-process: read persisted state from disk. One PID can
+                # cover several rows (the manifest child), so measure each once.
                 state = load_state(self._state_path)
+                measured: dict[int, tuple[int, int]] = {}
                 for repo in self._config.repos:
                     entry = state.get(repo.alias, {})
                     pid: int | None = entry.get("pid")
                     alive = pid is not None and _is_pid_alive(pid)
+                    if pid is None:
+                        resident, swapped = 0, 0
+                    else:
+                        if pid not in measured:
+                            measured[pid] = _process_memory(pid)
+                        resident, swapped = measured[pid]
                     repos.append(
                         {
                             "alias": repo.alias,
@@ -1580,13 +1627,25 @@ class WatchDaemon:
                             "alive": alive,
                             "pid": pid,
                             "restarts": self.restart_count(repo.alias),
+                            "rss_bytes": resident,
+                            "swap_bytes": swapped,
                             **_health_fields(repo.path, alive),
                         }
                     )
+        resident = sum(row["rss_bytes"] for row in repos)
+        swapped = sum(row["swap_bytes"] for row in repos)
+        budget = self._config.memory_budget_mib * 1024 * 1024
         return {
             "session_name": self._config.session_name,
             "running": True,
             "repos": repos,
+            "memory": {
+                "rss_bytes": resident,
+                "swap_bytes": swapped,
+                "total_bytes": resident + swapped,
+                "budget_bytes": budget,
+                "over_budget": budget > 0 and resident + swapped > budget,
+            },
         }
 
     # ------------------------------------------------------------------

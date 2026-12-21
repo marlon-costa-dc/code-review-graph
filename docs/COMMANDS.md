@@ -508,6 +508,7 @@ The daemon reads `~/.code-review-graph/watch.toml` (or `$CRG_HOME/watch.toml`):
 session_name = "crg-watch"   # logical daemon name
 log_dir = "/home/user/.code-review-graph/logs"   # absolute path; ~ is not expanded (default: ~/.code-review-graph/logs, or $CRG_HOME/logs)
 consolidate = true           # one `watch --manifest` child for the whole set (default: false)
+memory_budget_mib = 6144     # status warns above this resident+swap total (default: 0, off)
 
 [[repos]]
 path = "/home/user/project-a"
