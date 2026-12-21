@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import logging
 import shutil
+import subprocess
 import sys
 import threading
 import time
@@ -822,6 +823,77 @@ class TestRealObserver:
         assert not failure, f"deleting a watched directory killed the watcher: {failure[0]!r}"
         assert still_running
 
+    def test_an_edit_made_while_stopped_is_recovered_by_the_next_start(self, tmp_path):
+        """The no-loss contract is startup reconciliation, not draining the queue.
+
+        ``_WatchDebouncer.stop`` drops events still queued. What keeps an edit
+        from being lost is that the next ``watch`` reconciles the checkout
+        against its graph before serving. This edits while nothing watches and
+        proves the file reaches the graph after the restart.
+        """
+        repo = tmp_path / "repo"
+        (repo / "src").mkdir(parents=True)
+        (repo / "src" / "app.py").write_text(
+            "def handler():\n    return 1\n", encoding="utf-8"
+        )
+        for command in (
+            ("git", "init", "-q"),
+            ("git", "config", "user.email", "test@example.invalid"),
+            ("git", "config", "user.name", "Test"),
+            ("git", "add", "."),
+            ("git", "commit", "-qm", "init"),
+        ):
+            subprocess.run(command, cwd=repo, check=True)
+
+        store = GraphStore(repo / "graph.db")
+        reader = GraphStore(repo / "graph.db")
+        incremental_update(repo, store, changed_files=["src/app.py"])
+        assert reader.get_all_files(), "precondition: the original graph was built"
+        failure: list[BaseException] = []
+
+        def run(stop: threading.Event) -> None:
+            try:
+                watch(repo, store, stop_event=stop)
+            except BaseException as exc:  # noqa: BLE001 - surfaced by the assertions
+                failure.append(exc)
+
+        with patch("code_review_graph.incremental._WATCH_TICK_SECONDS", 0.05):
+            first = threading.Event()
+            thread = threading.Thread(
+                target=run, args=(first,), name="watch-first", daemon=True
+            )
+            thread.start()
+            try:
+                assert self._wait_until_watching(repo)
+            finally:
+                first.set()
+                thread.join(timeout=20)
+            assert not thread.is_alive(), "the first watcher did not stop"
+
+            # Nothing watches now: this edit produces no event for anyone.
+            (repo / "src" / "late.py").write_text(
+                "def late():\n    return 2\n", encoding="utf-8"
+            )
+
+            second = threading.Event()
+            thread = threading.Thread(
+                target=run, args=(second,), name="watch-second", daemon=True
+            )
+            thread.start()
+            try:
+                assert self._wait_until_watching(repo)
+                recovered = self._wait_for(
+                    lambda: any(p.endswith("late.py") for p in reader.get_all_files())
+                )
+            finally:
+                second.set()
+                thread.join(timeout=20)
+                store.close()
+                reader.close()
+
+        assert not failure, f"watch() raised: {failure[0]!r}"
+        assert recovered, "an edit made while stopped never reached the graph"
+
 
 # ---------------------------------------------------------------------------
 # Status reporting
@@ -844,6 +916,8 @@ def _write_health(repo_root: Path, **fields) -> None:
     path = watch_health_path(repo_root)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(payload), encoding="utf-8")
+
+
 
 
 class TestStatusSurfacesStalls:
