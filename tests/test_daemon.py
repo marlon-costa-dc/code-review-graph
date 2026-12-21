@@ -621,6 +621,93 @@ class TestWatchDaemon:
 
     @patch("code_review_graph.daemon.subprocess.Popen")
     @patch("code_review_graph.registry.Registry")
+    def test_start_consolidated_spawns_one_manifest_child(
+        self, mock_registry_cls, mock_popen, daemon_env
+    ):
+        """One manifest child covers the whole set instead of one per repo."""
+        mock_proc = MagicMock()
+        mock_proc.pid = 12345
+        mock_proc.poll.return_value = None
+        mock_popen.return_value = mock_proc
+
+        base = daemon_env["config"]
+        config = DaemonConfig(
+            session_name=base.session_name,
+            log_dir=base.log_dir,
+            repos=base.repos,
+            consolidate=True,
+        )
+        daemon = WatchDaemon(
+            config=config, config_path=daemon_env["config_file"]
+        )
+        daemon._manifest_path = daemon_env["tmp_path"] / "watch-manifest.json"
+
+        daemon.start()
+        try:
+            assert mock_popen.call_count == 1
+            command = mock_popen.call_args.args[0]
+            assert command[-3:] == [
+                "watch",
+                "--manifest",
+                str(daemon._manifest_path),
+            ]
+            manifest = json.loads(daemon._manifest_path.read_text())
+            assert {entry["repo"] for entry in manifest["repos"]} == {
+                repo.path for repo in config.repos
+            }
+            assert daemon._manifest_child is mock_proc
+        finally:
+            daemon.stop()
+
+    @patch("code_review_graph.daemon.subprocess.Popen")
+    @patch("code_review_graph.registry.Registry")
+    def test_reconcile_consolidated_rewrites_manifest(
+        self, mock_registry_cls, mock_popen, daemon_env
+    ):
+        """A changed watch set is republished without a second child."""
+        mock_proc = MagicMock()
+        mock_proc.pid = 12345
+        mock_proc.poll.return_value = None
+        mock_popen.return_value = mock_proc
+
+        base = daemon_env["config"]
+        config = DaemonConfig(
+            session_name=base.session_name,
+            log_dir=base.log_dir,
+            repos=base.repos,
+            consolidate=True,
+        )
+        daemon = WatchDaemon(
+            config=config, config_path=daemon_env["config_file"]
+        )
+        daemon._manifest_path = daemon_env["tmp_path"] / "watch-manifest.json"
+        daemon.start()
+        try:
+            narrowed = DaemonConfig(
+                session_name=config.session_name,
+                log_dir=config.log_dir,
+                repos=[config.repos[0]],
+                consolidate=True,
+            )
+            daemon.reconcile(narrowed)
+
+            assert mock_popen.call_count == 1
+            manifest = json.loads(daemon._manifest_path.read_text())
+            assert [entry["repo"] for entry in manifest["repos"]] == [
+                config.repos[0].path
+            ]
+        finally:
+            daemon.stop()
+
+    def test_consolidate_round_trips_through_watch_toml(self, tmp_path):
+        """The consolidation switch is part of the persisted daemon config."""
+        path = tmp_path / "watch.toml"
+        save_config(DaemonConfig(repos=[], consolidate=True), path)
+
+        assert load_config(path).consolidate is True
+
+    @patch("code_review_graph.daemon.subprocess.Popen")
+    @patch("code_review_graph.registry.Registry")
     def test_start_assigns_children_to_windows_job(self, mock_registry_cls, mock_popen, daemon_env):
         """Windows watcher children are attached before they are tracked."""
         mock_proc = MagicMock()
