@@ -713,6 +713,11 @@ class TestWatchDaemon:
 
         assert load_config(path).memory_budget_mib == 6144
 
+    def test_a_negative_memory_budget_is_refused_on_construction(self):
+        """The dataclass owns the range, not only the TOML loader."""
+        with pytest.raises(ValueError, match="memory_budget_mib"):
+            DaemonConfig(repos=[], memory_budget_mib=-1)
+
     def test_process_memory_reads_this_process(self):
         """The status probe reads real resident bytes from procfs."""
         from code_review_graph.daemon import _process_memory

@@ -356,6 +356,11 @@ class DaemonConfig:
     memory_budget_mib: int = 0
     """Warn when the watcher family's PSS plus swap exceeds this; 0 disables."""
 
+    def __post_init__(self) -> None:
+        """Reject a budget no reader could honor, however it was constructed."""
+        if type(self.memory_budget_mib) is not int or self.memory_budget_mib < 0:
+            raise ValueError("memory_budget_mib must be a non-negative integer")
+
 
 # ---------------------------------------------------------------------------
 # Loading
@@ -395,8 +400,6 @@ def load_config(path: Path | None = None) -> DaemonConfig:
     log_dir = Path(daemon_section.get("log_dir", str(DaemonConfig().log_dir)))
     consolidate = bool(daemon_section.get("consolidate", False))
     memory_budget_mib = daemon_section.get("memory_budget_mib", 0)
-    if type(memory_budget_mib) is not int or memory_budget_mib < 0:
-        raise ValueError("memory_budget_mib must be a non-negative integer")
 
     # -- [[repos]] array ----------------------------------------------------
     repos: list[WatchRepo] = []
@@ -1022,7 +1025,7 @@ def _process_memory(pid: int) -> tuple[int, int]:
                 resident = int(line.split()[1]) * 1024
             elif line.startswith("VmSwap:"):
                 swapped = int(line.split()[1]) * 1024
-    except (OSError, ValueError):
+    except (OSError, ValueError, IndexError):
         return 0, 0
     return resident, swapped
 
