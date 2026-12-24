@@ -15,6 +15,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from code_review_graph.daemon import (
+    DAEMON_STOP_SECONDS,
     DaemonConfig,
     WatchDaemon,
     WatchRepo,
@@ -27,6 +28,7 @@ from code_review_graph.daemon import (
     read_pid,
     remove_repo_from_config,
     save_config,
+    watch_health_path,
     write_pid,
 )
 
@@ -1376,6 +1378,63 @@ class TestWatchDaemon:
         assert len(daemon._children) == 0
         assert len(daemon._current_repos) == 0
 
+    @pytest.mark.skipif(sys.platform == "win32", reason="SIGTERM cannot be ignored on Windows")
+    def test_stop_shares_one_deadline_between_stalled_watchers(self, daemon_env):
+        """Watchers that ignore SIGTERM cost one grace period, not one each."""
+        daemon = daemon_env["daemon"]
+        script = (
+            "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+            "print('ready', flush=True); time.sleep(60)"
+        )
+        children = {
+            alias: subprocess.Popen([sys.executable, "-c", script], stdout=subprocess.PIPE)
+            for alias in ("alpha", "beta", "gamma")
+        }
+        try:
+            for proc in children.values():
+                assert proc.stdout.readline() == b"ready\n"
+            daemon._children = dict(children)
+
+            started = time.monotonic()
+            daemon.stop()
+            elapsed = time.monotonic() - started
+
+            assert all(proc.returncode == -signal.SIGKILL for proc in children.values())
+            assert elapsed < 9, f"stop took {elapsed:.1f}s for three stalled watchers"
+        finally:
+            for proc in children.values():
+                if proc.poll() is None:
+                    proc.kill()
+                proc.wait()
+                proc.stdout.close()
+
+    def test_stop_ends_the_other_watchers_when_one_fails(self, daemon_env):
+        """One watcher that cannot be stopped does not leave another one running."""
+        daemon = daemon_env["daemon"]
+        broken = MagicMock()
+        broken.poll.return_value = None
+        broken.terminate.side_effect = PermissionError("not ours")
+        broken.wait.side_effect = subprocess.TimeoutExpired("watch", 5)
+        healthy = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        broken.pid = os.getpid()
+        daemon._children = {"alpha": broken, "beta": healthy}
+        daemon._current_repos = {repo.alias: repo for repo in daemon_env["config"].repos}
+        health = {}
+        for alias, proc in daemon._children.items():
+            health[alias] = watch_health_path(daemon._current_repos[alias].path)
+            health[alias].parent.mkdir(parents=True, exist_ok=True)
+            health[alias].write_text(json.dumps({"pid": proc.pid, "updated_at": time.time()}))
+        try:
+            with pytest.raises(PermissionError, match="not ours"):
+                daemon.stop()
+            assert healthy.returncode is not None
+            assert not health["beta"].exists(), "a stopped watcher leaves no health file"
+            assert health["alpha"].exists(), "a watcher still running keeps its health file"
+        finally:
+            if healthy.poll() is None:
+                healthy.kill()
+            healthy.wait()
+
     def test_stop_closes_windows_job_when_child_termination_fails(self, daemon_env):
         """Job Object cleanup runs even when child termination raises."""
         daemon = daemon_env["daemon"]
@@ -1583,7 +1642,8 @@ class TestDaemonCLI:
             (pid, signal.SIGTERM),
             (pid, signal.SIGTERM),
         ]
-        assert mock_alive.call_count == 100
+        # Ten polls a second: the daemon's own stop budget, then 5 s after the kill.
+        assert mock_alive.call_count == DAEMON_STOP_SECONDS * 10 + 50
         mock_clear_pid.assert_not_called()
         assert exc_info.value.code == 1
 

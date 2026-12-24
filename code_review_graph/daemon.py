@@ -104,6 +104,10 @@ def __dir__() -> list[str]:
 
 
 _HEALTH_CHECK_INTERVAL = 30
+# Seconds a watcher gets to stop after SIGTERM, and again after SIGKILL.
+_CHILD_STOP_GRACE_SECONDS = 5.0
+# Longest orderly stop: two 5 s thread joins, then both watcher grace periods.
+DAEMON_STOP_SECONDS = 10.0 + 2 * _CHILD_STOP_GRACE_SECONDS
 
 # Restarting a watcher costs a full initial update, so a repo that cannot stay
 # up must not be restarted every health check forever.  The delay doubles per
@@ -1434,9 +1438,28 @@ class WatchDaemon:
             self.stop_health_checker()
 
             with self._lock:
-                for alias, proc in list(self._children.items()):
+                # Signal every watcher before waiting for any, so that stalled
+                # ones share one grace period instead of taking one each.
+                failure: Exception | None = None
+                for alias, proc in self._children.items():
+                    try:
+                        if proc.poll() is None:
+                            proc.terminate()
+                    except Exception as exc:
+                        logger.exception("Failed to signal watcher '%s'", alias)
+                        failure = failure or exc
+                deadline = time.monotonic() + _CHILD_STOP_GRACE_SECONDS
+                for alias, proc in self._children.items():
                     repo = self._current_repos.get(alias)
-                    self._terminate_child(alias, proc, repo.path if repo else None)
+                    try:
+                        self._terminate_child(
+                            alias, proc, repo.path if repo else None, deadline=deadline
+                        )
+                    except Exception as exc:
+                        logger.exception("Failed to stop watcher '%s'", alias)
+                        failure = failure or exc
+                if failure is not None:
+                    raise failure
                 self._children.clear()
                 if self._manifest_child is not None:
                     manifest, self._manifest_child = self._manifest_child, None
@@ -2204,26 +2227,33 @@ class WatchDaemon:
         alias: str,
         proc: subprocess.Popen[bytes],
         repo_path: str | None = None,
+        *,
+        deadline: float | None = None,
     ) -> None:
         """Gracefully terminate a child process (SIGTERM, then SIGKILL).
 
+        A caller that already sent SIGTERM passes the monotonic *deadline* it
+        shares between its children; without one, the signal is sent here.
+
         The child clears its own health file on SIGTERM, but a killed or
         already-dead one cannot, and a leftover file reads as a stalled
-        watcher forever — so the reaper clears it too.
+        watcher forever — so the reaper clears it too, once the child is gone
+        and cannot publish another heartbeat. A child that could not be
+        stopped keeps its file, and so does a live replacement.
         """
+        if proc.poll() is None:
+            logger.info("Terminating watcher '%s' (PID %d)", alias, proc.pid)
+            if deadline is None:
+                proc.terminate()
+                deadline = time.monotonic() + _CHILD_STOP_GRACE_SECONDS
+            try:
+                proc.wait(timeout=max(0.0, deadline - time.monotonic()))
+            except subprocess.TimeoutExpired:
+                logger.warning("Watcher '%s' did not stop — sending SIGKILL", alias)
+                proc.kill()
+                proc.wait(timeout=_CHILD_STOP_GRACE_SECONDS)
         if repo_path:
-            clear_watch_health(repo_path)
-        if proc.poll() is not None:
-            return  # already dead
-
-        logger.info("Terminating watcher '%s' (PID %d)", alias, proc.pid)
-        proc.terminate()
-        try:
-            proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            logger.warning("Watcher '%s' did not stop — sending SIGKILL", alias)
-            proc.kill()
-            proc.wait(timeout=5)
+            _clear_health_left_by(repo_path, proc.pid)
 
     def _initial_build(self, repo: WatchRepo) -> None:
         """Run a one-off graph build for a repo that has no database yet."""

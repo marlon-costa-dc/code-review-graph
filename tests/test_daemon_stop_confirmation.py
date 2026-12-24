@@ -5,17 +5,19 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from code_review_graph.daemon import default_pid_path, read_pid, write_pid
+from code_review_graph.daemon import DAEMON_STOP_SECONDS, default_pid_path, read_pid, write_pid
 from code_review_graph.daemon_cli import _handle_restart, _handle_stop
 
 PID = 4242
+# The command polls ten times a second for the daemon's whole stop budget.
+GRACEFUL_POLLS = int(DAEMON_STOP_SECONDS * 10)
 
 
 @pytest.mark.parametrize("forced_live_probes", [0, 24, 49])
 def test_restart_waits_for_forced_exit_confirmation(tmp_path, monkeypatch, forced_live_probes):
     monkeypatch.setenv("CRG_HOME", str(tmp_path))
     write_pid(PID)
-    probes = iter([True] * (50 + forced_live_probes) + [False])
+    probes = iter([True] * (GRACEFUL_POLLS + forced_live_probes) + [False])
     observed = []
 
     def alive(pid):
@@ -41,8 +43,8 @@ def test_restart_waits_for_forced_exit_confirmation(tmp_path, monkeypatch, force
         (PID, signal.SIGTERM),
         (PID, getattr(signal, "SIGKILL", signal.SIGTERM)),
     ]
-    assert len(observed) == 51 + forced_live_probes
-    assert sleep.call_count == 50 + forced_live_probes
+    assert len(observed) == GRACEFUL_POLLS + 1 + forced_live_probes
+    assert sleep.call_count == GRACEFUL_POLLS + forced_live_probes
     started.assert_called_once()
 
 
@@ -61,8 +63,9 @@ def test_restart_retains_pid_when_forced_signal_does_not_end_process(tmp_path, m
 
     assert error.value.code == 1
     assert read_pid() == PID
-    assert alive.call_count == 100
-    assert sum(call.args[0] for call in sleep.call_args_list) == pytest.approx(10)
+    assert alive.call_count == GRACEFUL_POLLS + 50
+    slept = sum(call.args[0] for call in sleep.call_args_list)
+    assert slept == pytest.approx(DAEMON_STOP_SECONDS + 5)
     started.assert_not_called()
 
 
@@ -72,15 +75,17 @@ def test_restart_retains_pid_when_forced_exit_probe_fails(tmp_path, monkeypatch)
     with (
         patch("code_review_graph.daemon.is_daemon_running", return_value=True),
         patch(
-            "code_review_graph.daemon.pid_alive", side_effect=[True] * 50 + [RuntimeError("probe")]
+            "code_review_graph.daemon.pid_alive",
+            side_effect=[True] * GRACEFUL_POLLS + [RuntimeError("probe")],
         ),
-        patch("code_review_graph.daemon_cli.os.kill"),
+        patch("code_review_graph.daemon_cli.os.kill") as kill,
         patch("code_review_graph.daemon_cli.time.sleep"),
         patch("code_review_graph.daemon_cli._handle_start") as started,
         pytest.raises(RuntimeError, match="probe"),
     ):
         _handle_restart(MagicMock())
 
+    assert kill.call_count == 2, "the probe must fail after the forced stop"
     assert read_pid() == PID
     started.assert_not_called()
 

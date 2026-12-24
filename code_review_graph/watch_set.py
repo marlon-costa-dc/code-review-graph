@@ -393,7 +393,7 @@ def watch_set(
                         )
             else:
                 store = GraphStore(watcher.target.data_dir / _DATABASE_NAME)
-            while not watcher.stop.is_set():
+            while store is not None and not watcher.stop.is_set():
                 try:
                     watch(
                         watcher.target.repo,
