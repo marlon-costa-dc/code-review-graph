@@ -1376,6 +1376,53 @@ class TestWatchDaemon:
         assert len(daemon._children) == 0
         assert len(daemon._current_repos) == 0
 
+    @pytest.mark.skipif(sys.platform == "win32", reason="SIGTERM cannot be ignored on Windows")
+    def test_stop_shares_one_deadline_between_stalled_watchers(self, daemon_env):
+        """Watchers that ignore SIGTERM cost one grace period, not one each."""
+        daemon = daemon_env["daemon"]
+        script = (
+            "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+            "print('ready', flush=True); time.sleep(60)"
+        )
+        children = {
+            alias: subprocess.Popen([sys.executable, "-c", script], stdout=subprocess.PIPE)
+            for alias in ("alpha", "beta", "gamma")
+        }
+        try:
+            for proc in children.values():
+                assert proc.stdout.readline() == b"ready\n"
+            daemon._children = dict(children)
+
+            started = time.monotonic()
+            daemon.stop()
+            elapsed = time.monotonic() - started
+
+            assert all(proc.returncode == -signal.SIGKILL for proc in children.values())
+            assert elapsed < 9, f"stop took {elapsed:.1f}s for three stalled watchers"
+        finally:
+            for proc in children.values():
+                if proc.poll() is None:
+                    proc.kill()
+                proc.wait()
+                proc.stdout.close()
+
+    def test_stop_ends_the_other_watchers_when_one_fails(self, daemon_env):
+        """One watcher that cannot be stopped does not leave another one running."""
+        daemon = daemon_env["daemon"]
+        broken = MagicMock()
+        broken.poll.return_value = None
+        broken.terminate.side_effect = PermissionError("not ours")
+        healthy = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        daemon._children = {"alpha": broken, "beta": healthy}
+        try:
+            with pytest.raises(PermissionError, match="not ours"):
+                daemon.stop()
+            assert healthy.returncode is not None
+        finally:
+            if healthy.poll() is None:
+                healthy.kill()
+            healthy.wait()
+
     def test_stop_closes_windows_job_when_child_termination_fails(self, daemon_env):
         """Job Object cleanup runs even when child termination raises."""
         daemon = daemon_env["daemon"]

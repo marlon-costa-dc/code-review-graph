@@ -197,6 +197,8 @@ def publish(
             generation = conn.execute(
                 "INSERT INTO crg_graph_generations (digest) VALUES (?)", (key,),
             ).lastrowid
+            if generation is None:
+                raise RuntimeError(f"SQLite returned no id for the new generation of {root}")
             _write_members(conn, generation, records, payloads)
         else:
             generation = row[0]

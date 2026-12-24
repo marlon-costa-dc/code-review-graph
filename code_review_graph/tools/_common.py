@@ -299,8 +299,7 @@ def _get_store_for_read(
                             "status": "pending", "repo": str(root), "phase": "watching",
                             "summary": message, "message": message,
                         }
-                    diagnosis.update(head=head, indexed_head=indexed)
-                    return None, None, diagnosis
+                    return None, None, {**diagnosis, "head": head, "indexed_head": indexed}
             return store, root, None
     except BaseException:
         store.close()
