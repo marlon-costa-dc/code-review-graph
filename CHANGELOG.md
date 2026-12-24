@@ -10,6 +10,12 @@
 - An `update` in a repository that only has the legacy
   `.code-review-graph.db` moves it into the data directory and updates it,
   instead of asking for a new build.
+- With one watcher process per repository, `crg-daemon` stops the watcher of a
+  repository removed from its configuration before it runs the initial builds
+  of the new ones, not after them.
+- `crg-daemon` no longer spawns a watcher in a directory that does not exist.
+- The restart delay of a watcher that keeps failing grows to its maximum and
+  stays there. The wait itself used to count as uptime and reset the delay.
 
 ## [2.4.0-dc.15] - 2026-12-03
 

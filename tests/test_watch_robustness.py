@@ -1066,6 +1066,76 @@ class TestStatusSurfacesStalls:
 
         assert daemon.restart_count("repo") == 1, "a long healthy run clears the history"
 
+    @pytest.mark.parametrize("spawns", [True, False], ids=["dies-at-once", "cannot-spawn"])
+    def test_restart_delay_stays_at_its_maximum(self, tmp_path, spawns):
+        """Waiting for the next attempt is not uptime and must not clear the count."""
+        from code_review_graph import daemon as daemon_module
+
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        config = DaemonConfig(
+            repos=[WatchRepo(path=str(repo), alias="repo")],
+            log_dir=tmp_path / "logs",
+        )
+        daemon = daemon_module.WatchDaemon(config=config, config_path=tmp_path / "watch.toml")
+        daemon._state_path = tmp_path / "state.json"
+        daemon._current_repos = {"repo": config.repos[0]}
+        dead = MagicMock(pid=999)
+        dead.poll.return_value = 1
+        daemon._children = {"repo": dead}
+        # The first death ends a healthy run, which may clear the count only once.
+        daemon._restarts["repo"] = {"count": 5, "next_attempt": 0.0, "started_at": -100000.0}
+
+        now = 0.0
+        attempts: list[float] = []
+
+        def spawn(*_args, **_kwargs):
+            attempts.append(now)
+            if not spawns:
+                raise OSError("no process")
+            return dead
+
+        clock = MagicMock(wraps=time)
+        clock.monotonic.side_effect = lambda: now
+        with (
+            patch.object(daemon_module, "time", clock),
+            patch.object(daemon_module.subprocess, "Popen", side_effect=spawn),
+        ):
+            while len(attempts) < 9:
+                daemon._check_health()
+                now += daemon_module._HEALTH_CHECK_INTERVAL
+
+        delays = [after - before for before, after in zip(attempts, attempts[1:])]
+        assert delays == [30, 60, 120, 240, 480, 900, 900, 900]
+
+    def test_missing_checkout_is_not_spawned(self, tmp_path, caplog):
+        """A watcher cannot run in a directory that is gone; it starts when it returns."""
+        from code_review_graph.daemon import WatchDaemon
+
+        repo = tmp_path / "repo"
+        config = DaemonConfig(
+            repos=[WatchRepo(path=str(repo), alias="repo")],
+            log_dir=tmp_path / "logs",
+        )
+        daemon = WatchDaemon(config=config, config_path=tmp_path / "watch.toml")
+        daemon._state_path = tmp_path / "state.json"
+        daemon._current_repos = {"repo": config.repos[0]}
+        dead = MagicMock()
+        dead.poll.return_value = 1
+        daemon._children = {"repo": dead}
+
+        with patch(
+            "code_review_graph.daemon.subprocess.Popen", return_value=MagicMock(pid=999)
+        ) as popen:
+            daemon._check_health()
+            popen.assert_not_called()
+            assert "is missing" in caplog.text
+
+            repo.mkdir()
+            daemon._restarts["repo"]["next_attempt"] = 0.0  # window elapsed
+            daemon._check_health()
+            popen.assert_called_once()
+
     def test_reaping_a_child_clears_its_health_file(self, tmp_path):
         """A killed child cannot clear its own file; the leftover reads as stalled."""
         from code_review_graph.daemon import WatchDaemon

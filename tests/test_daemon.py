@@ -806,14 +806,24 @@ class TestWatchDaemon:
             config=config, config_path=daemon_env["config_file"]
         )
         daemon._manifest_path = daemon_env["tmp_path"] / "watch-manifest.json"
-        dead = MagicMock()
+        dead = MagicMock(pid=999)
         dead.poll.return_value = 1
         daemon._manifest_child = dead
+        daemon._restarts["__manifest__"] = {
+            "count": 5,
+            "next_attempt": 0.0,
+            "started_at": time.monotonic() - 100000,
+        }
+
+        # reconcile runs before every health check and must not skip the delay
+        daemon.reconcile(config)
+        mock_popen.assert_not_called()
 
         daemon._check_manifest_health()
 
         assert mock_popen.call_count == 1
         assert daemon._manifest_child is mock_proc
+        assert daemon.restart_count("__manifest__") == 1, "a healthy run clears the count"
 
     @patch("code_review_graph.daemon.subprocess.Popen")
     @patch("code_review_graph.registry.Registry")
@@ -1216,6 +1226,47 @@ class TestWatchDaemon:
         mock_beta.terminate.assert_called_once()
         assert "beta" not in daemon._children
         assert "beta" not in daemon._current_repos
+
+    def test_reconcile_removes_before_the_initial_build(self, daemon_env):
+        """A removed repo must not keep its watcher while another one builds."""
+        daemon = daemon_env["daemon"]
+        config = daemon_env["config"]
+        daemon._state_path = daemon_env["tmp_path"] / "daemon-state.json"
+
+        mock_alpha = MagicMock()
+        mock_alpha.pid = 100
+        mock_alpha.poll.return_value = None
+        daemon._current_repos = {"alpha": config.repos[0]}
+        daemon._children = {"alpha": mock_alpha}
+
+        # beta has no graph.db, so adding it triggers an initial build
+        (Path(config.repos[1].path) / ".code-review-graph" / "graph.db").unlink()
+
+        watched_during_build: list[set[str]] = []
+
+        def build(*_args, **_kwargs):
+            watched_during_build.append(set(daemon._current_repos))
+            return MagicMock(returncode=0)
+
+        with (
+            patch(
+                "code_review_graph.daemon.subprocess.Popen",
+                return_value=MagicMock(pid=999),
+            ),
+            patch("code_review_graph.daemon.subprocess.run", side_effect=build),
+            patch("code_review_graph.registry.Registry"),
+        ):
+            daemon.reconcile(
+                DaemonConfig(
+                    session_name=config.session_name,
+                    log_dir=config.log_dir,
+                    repos=[config.repos[1]],
+                )
+            )
+
+        assert watched_during_build == [set()]
+        mock_alpha.terminate.assert_called_once()
+        assert set(daemon._current_repos) == {"beta"}
 
     def test_reconcile_noop(self, daemon_env):
         """No changes means no processes started or stopped."""
