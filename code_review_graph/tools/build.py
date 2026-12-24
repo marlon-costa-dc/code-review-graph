@@ -884,9 +884,9 @@ def build_or_update_graph(
         if not lock.acquire(blocking=wait_for_lock):
             return _write_skipped_response(db_path, lock.holder_pid())
         recovery_reason: str | None = None
+        _prepare_db_path(root, db_path)
         if not full_rebuild and not db_path.is_file():
             raise RuntimeError(_UPDATE_REQUIRES_GRAPH)
-        _prepare_db_path(root, db_path)
         store, root = _get_store(
             str(root), db_path=db_path, recover_corrupt=full_rebuild and recover_corrupt
         )
