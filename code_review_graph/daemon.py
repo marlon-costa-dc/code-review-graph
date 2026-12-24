@@ -106,6 +106,8 @@ def __dir__() -> list[str]:
 _HEALTH_CHECK_INTERVAL = 30
 # Seconds a watcher gets to stop after SIGTERM, and again after SIGKILL.
 _CHILD_STOP_GRACE_SECONDS = 5.0
+# Longest orderly stop: two 5 s thread joins, then both watcher grace periods.
+DAEMON_STOP_SECONDS = 10.0 + 2 * _CHILD_STOP_GRACE_SECONDS
 
 # Restarting a watcher costs a full initial update, so a repo that cannot stay
 # up must not be restarted every health check forever.  The delay doubles per
@@ -2236,12 +2238,10 @@ class WatchDaemon:
         The child clears its own health file on SIGTERM, but a killed or
         already-dead one cannot, and a leftover file reads as a stalled
         watcher forever — so the reaper clears it too, once the child is gone
-        and cannot publish another heartbeat.
+        and cannot publish another heartbeat. A child that could not be
+        stopped keeps its file, and so does a live replacement.
         """
-        try:
-            if proc.poll() is not None:
-                return  # already dead
-
+        if proc.poll() is None:
             logger.info("Terminating watcher '%s' (PID %d)", alias, proc.pid)
             if deadline is None:
                 proc.terminate()
@@ -2252,9 +2252,8 @@ class WatchDaemon:
                 logger.warning("Watcher '%s' did not stop — sending SIGKILL", alias)
                 proc.kill()
                 proc.wait(timeout=_CHILD_STOP_GRACE_SECONDS)
-        finally:
-            if repo_path:
-                clear_watch_health(repo_path)
+        if repo_path:
+            _clear_health_left_by(repo_path, proc.pid)
 
     def _initial_build(self, repo: WatchRepo) -> None:
         """Run a one-off graph build for a repo that has no database yet."""

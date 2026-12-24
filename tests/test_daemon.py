@@ -15,6 +15,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from code_review_graph.daemon import (
+    DAEMON_STOP_SECONDS,
     DaemonConfig,
     WatchDaemon,
     WatchRepo,
@@ -27,6 +28,7 @@ from code_review_graph.daemon import (
     read_pid,
     remove_repo_from_config,
     save_config,
+    watch_health_path,
     write_pid,
 )
 
@@ -1412,12 +1414,22 @@ class TestWatchDaemon:
         broken = MagicMock()
         broken.poll.return_value = None
         broken.terminate.side_effect = PermissionError("not ours")
+        broken.wait.side_effect = subprocess.TimeoutExpired("watch", 5)
         healthy = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        broken.pid = os.getpid()
         daemon._children = {"alpha": broken, "beta": healthy}
+        daemon._current_repos = {repo.alias: repo for repo in daemon_env["config"].repos}
+        health = {}
+        for alias, proc in daemon._children.items():
+            health[alias] = watch_health_path(daemon._current_repos[alias].path)
+            health[alias].parent.mkdir(parents=True, exist_ok=True)
+            health[alias].write_text(json.dumps({"pid": proc.pid, "updated_at": time.time()}))
         try:
             with pytest.raises(PermissionError, match="not ours"):
                 daemon.stop()
             assert healthy.returncode is not None
+            assert not health["beta"].exists(), "a stopped watcher leaves no health file"
+            assert health["alpha"].exists(), "a watcher still running keeps its health file"
         finally:
             if healthy.poll() is None:
                 healthy.kill()
@@ -1630,7 +1642,8 @@ class TestDaemonCLI:
             (pid, signal.SIGTERM),
             (pid, signal.SIGTERM),
         ]
-        assert mock_alive.call_count == 100
+        # Ten polls a second: the daemon's own stop budget, then 5 s after the kill.
+        assert mock_alive.call_count == DAEMON_STOP_SECONDS * 10 + 50
         mock_clear_pid.assert_not_called()
         assert exc_info.value.code == 1
 

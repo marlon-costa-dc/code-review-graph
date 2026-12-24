@@ -95,6 +95,7 @@ def _handle_start(args: argparse.Namespace) -> None:
 def _handle_stop(_args: argparse.Namespace) -> None:
     """Stop the running daemon process, and anything it left behind."""
     from .daemon import (
+        DAEMON_STOP_SECONDS,
         clear_pid,
         is_daemon_running,
         pid_alive,
@@ -140,8 +141,8 @@ def _handle_stop(_args: argparse.Namespace) -> None:
         return
 
     try:
-        # Wait up to 5 seconds for process to die.
-        for _ in range(50):
+        # Killing the daemon while it still stops its watchers orphans them.
+        for _ in range(int(DAEMON_STOP_SECONDS * 10)):
             if not pid_alive(pid):
                 stopped = True
                 break
