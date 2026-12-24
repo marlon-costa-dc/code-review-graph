@@ -1,5 +1,16 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+
+- An `update` refused because the repository has no graph no longer leaves an
+  untracked `.code-review-graph/write.lock`: the data directory gets its inner
+  `.gitignore` before the refusal.
+- An `update` in a repository that only has the legacy
+  `.code-review-graph.db` moves it into the data directory and updates it,
+  instead of asking for a new build.
+
 ## [2.4.0-dc.15] - 2026-12-03
 
 ### Fixed
