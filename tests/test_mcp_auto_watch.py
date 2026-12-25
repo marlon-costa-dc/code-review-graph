@@ -71,7 +71,10 @@ def test_start_watch_thread_forwards_callback_to_watch(tmp_path, monkeypatch):
             thread.join(timeout=5)
 
 
-@pytest.mark.parametrize("failure", [RuntimeError("no observer"), GraphStoreError("deleted")])
+@pytest.mark.parametrize(
+    "failure",
+    [RuntimeError("no observer"), GraphStoreError("deleted"), PermissionError("closed folder")],
+)
 def test_the_end_of_an_auto_watch_is_logged(tmp_path, monkeypatch, caplog, failure):
     monkeypatch.setattr(incremental, "watch", Mock(side_effect=failure))
 

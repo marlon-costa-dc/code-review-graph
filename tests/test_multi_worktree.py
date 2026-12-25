@@ -119,7 +119,8 @@ def test_a_worktree_whose_edits_cannot_be_read_stays_watched(
     repos = [WatchRepo(path=str(repo), alias="repo", discover_worktrees=True,
                        activity_ttl_seconds=10)]
     activity: dict = {}
-    watched = _watch_targets(repos, activity, {})
+    said: dict[str, str] = {}
+    watched = _watch_targets(repos, activity, {}, said)
     assert len(watched) == 2
 
     monkeypatch.setattr(
@@ -128,8 +129,8 @@ def test_a_worktree_whose_edits_cannot_be_read_stays_watched(
     later = time.time() + 60
     monkeypatch.setattr("code_review_graph.daemon.time.time", lambda: later)
     for _ in range(2):
-        assert _watch_targets(repos, activity, watched) == watched
-    assert "are unknown now" in caplog.text
+        assert _watch_targets(repos, activity, watched, said) == watched
+    assert caplog.text.count("are unknown now") == 1
 
 
 def test_daemon_expires_idle_worktree_and_readmits_new_revision(tmp_path: Path) -> None:

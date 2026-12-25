@@ -610,6 +610,7 @@ main()
         assert not watch_health_path(first).exists()
 
     @pytest.mark.skipif(sys.platform == "win32", reason="an open file cannot be deleted")
+    @pytest.mark.usefixtures("quick_retries")
     def test_a_graph_deleted_while_it_is_watched_is_noticed(self, tmp_path):
         """SQLite goes on in the deleted file: the edits would be lost in silence."""
         lost, lost_data = _repo(tmp_path, "lost")
@@ -619,7 +620,7 @@ main()
         with _running(manifest) as failures:
             _until(lambda: _watching(lost) and _watching(other), "both watchers")
             for graph in lost_data.glob("graph.db*"):
-                graph.unlink()
+                graph.unlink(missing_ok=True)  # SQLite removes its own files too
             _until(lambda: _failure_reported(lost), "the deleted graph")
 
             staged = tmp_path / "staged"
