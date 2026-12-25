@@ -22,7 +22,13 @@ class RepositoryRootRemovedError(GraphStoreError):
 
 def repository_root_is_removed(root: Path) -> bool:
     """Identify a missing leaf with an intact parent, excluding dangling links."""
-    return not root.exists() and not root.is_symlink() and root.parent.is_dir()
+    try:
+        root.lstat()
+    except FileNotFoundError:
+        return root.parent.is_dir()
+    except OSError:
+        pass  # Unreadable, on a dead mount for instance, is not removed.
+    return False
 
 
 def _remote_identity(root: Path, url: str) -> str | None:

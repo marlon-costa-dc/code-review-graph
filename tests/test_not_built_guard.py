@@ -307,6 +307,15 @@ def test_shared_read_reports_checkout_being_prepared(tmp_path, monkeypatch):
     assert result["status"] == "pending"
     assert result["repo"] == str(root)
     assert result["message"] == "profile_mismatch"
+    supervisor.report_health(
+        observer_alive=False, phase="failed", detail="database is locked", force=True,
+    )
+    result = query_graph(pattern="callers_of", target="anything", repo_root=str(root))
+    assert result["status"] == "error"
+    assert "failed and will start again: database is locked" in result["error"]
+    monkeypatch.setattr("code_review_graph.daemon.pid_alive", lambda _pid: False)
+    result = query_graph(pattern="callers_of", target="anything", repo_root=str(root))
+    assert "will start again" not in result["error"], "the watcher that would retry is gone"
 
 
 def _make_managed_shared_graph(tmp_path, monkeypatch):
