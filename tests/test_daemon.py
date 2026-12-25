@@ -827,6 +827,73 @@ class TestWatchDaemon:
 
     @patch("code_review_graph.daemon.subprocess.Popen")
     @patch("code_review_graph.registry.Registry")
+    def test_a_restarted_manifest_child_can_load_the_set_without_a_deleted_checkout(
+        self, mock_registry_cls, mock_popen, daemon_env
+    ):
+        """A new child knows no earlier watch set, so the manifest must be loadable alone."""
+        from code_review_graph.watch_set import load_manifest
+
+        base = daemon_env["config"]
+        config = DaemonConfig(
+            session_name=base.session_name,
+            log_dir=base.log_dir,
+            repos=base.repos,
+            consolidate=True,
+        )
+        daemon = WatchDaemon(
+            config=config, config_path=daemon_env["config_file"]
+        )
+        daemon._manifest_path = daemon_env["tmp_path"] / "watch-manifest.json"
+        loaded: list[set[Path]] = []
+
+        def spawn(*_args, **_kwargs):
+            loaded.append({target.repo for target in load_manifest(daemon._manifest_path)})
+            return MagicMock(pid=12345, **{"poll.return_value": 1})
+
+        mock_popen.side_effect = spawn
+        repo_a, repo_b = daemon_env["repo_a"], daemon_env["repo_b"]
+        aside = daemon_env["tmp_path"] / "aside"
+        daemon.start()
+        try:
+            repo_a.rename(aside)
+            daemon._check_manifest_health()
+            # The same path comes back as a new checkout, without a graph.
+            repo_a.mkdir()
+            daemon._restarts["__manifest__"]["next_attempt"] = 0.0
+            daemon._check_manifest_health()
+            repo_a.rmdir()
+            aside.rename(repo_a)
+            daemon._restarts["__manifest__"]["next_attempt"] = 0.0
+            daemon._check_manifest_health()
+        finally:
+            daemon.stop()
+
+        assert loaded == [{repo_a, repo_b}, {repo_b}, {repo_b}, {repo_a, repo_b}]
+
+    def test_a_failed_health_check_does_not_end_the_health_checker(
+        self, daemon_env, monkeypatch
+    ):
+        """The checker is the only owner of restarts, so a full disk cannot stop it."""
+        daemon = daemon_env["daemon"]
+        monkeypatch.setattr("code_review_graph.daemon._HEALTH_CHECK_INTERVAL", 0.01)
+        checks: list[int] = []
+        checked_again = threading.Event()
+
+        def check() -> None:
+            checks.append(1)
+            if len(checks) == 1:
+                raise OSError("disk full")
+            checked_again.set()
+
+        monkeypatch.setattr(daemon, "_check_health", check)
+        daemon.start_health_checker()
+        try:
+            assert checked_again.wait(5)
+        finally:
+            daemon.stop_health_checker()
+
+    @patch("code_review_graph.daemon.subprocess.Popen")
+    @patch("code_review_graph.registry.Registry")
     def test_status_consolidated_uses_the_manifest_child(
         self, mock_registry_cls, mock_popen, daemon_env
     ):
@@ -910,6 +977,8 @@ class TestWatchDaemon:
         daemon._manifest_path = daemon_env["tmp_path"] / "watch-manifest.json"
         daemon.start()
         daemon._manifest_child = mock_proc
+        build = MagicMock(pid=54321, **{"poll.return_value": None})
+        daemon._unseeded_build = build
         legacy = DaemonConfig(
             session_name=base.session_name,
             log_dir=base.log_dir,
@@ -918,6 +987,7 @@ class TestWatchDaemon:
         try:
             daemon.reconcile(legacy)
             clear_health.assert_any_call(base.repos[0].path)
+            build.terminate.assert_called_once()
         finally:
             daemon.stop()
 
