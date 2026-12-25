@@ -3901,8 +3901,8 @@ class _WatchDebouncer(threading.Thread):
     and that first wait is notified to nobody and then slept on.  The
     observer starts before startup work, so that event can be the only one.
     A batch and *settle* run with the condition released.  watchdog holds it
-    during a batch, so ``handle_event`` waits for the batch, and
-    ``watch --manifest`` calls it for every checkout from one thread.
+    during a batch, so ``handle_event`` would wait for the batch while the
+    kernel's queue of file notifications fills up.
     Identical immutable events share one queue entry; reconciliation reads the
     current filesystem rather than replaying each notification.
 
@@ -4387,9 +4387,13 @@ def _create_watch_handler(
             return paths
 
         def _remember_followed(self) -> None:
+            here = set(filter(os.path.isdir, self.outside_roots))
             tree = _followed_tree(repo_root, ignore_patterns)
             self.followed_links = set(tree.links)
-            self.outside_roots = _outermost(tree.outside)
+            # No link leads to a folder that is away. It may come back, even
+            # while the links are read.
+            away = self.outside_roots.difference(filter(os.path.isdir, here))
+            self.outside_roots = _outermost(away.union(tree.outside))
             self.inside_roots = _outermost(tree.inside)
 
         def _touches_followed(self, events: list[FileSystemEvent]) -> tuple[bool, bool]:
@@ -4564,12 +4568,6 @@ def _create_watch_handler(
                     if follow:
                         self._remember_followed()
                     debouncer.requeue(events)
-                except BaseException as exc:
-                    if not (
-                        isinstance(exc, KeyboardInterrupt)
-                        and cancellation is not None and cancellation.is_set()
-                    ):
-                        self.failure = exc
                 finally:
                     _WATCH_CANCELLATION.reset(token)
                     self.write_lock.release()
@@ -4606,11 +4604,24 @@ def _create_watch_handler(
                             if anchor is not None:
                                 store.publish_settled_communities(*anchor)
                     self.unsettled = False
-                except BaseException as exc:
-                    self.failure = exc
                 finally:
                     self.write_lock.release()
                 store.shrink_memory()
+                return True
+
+        def guarded(self, work: Callable[..., Any], *args: Any) -> Any:
+            """Run a pass, keeping what ends it for the watch loop to raise.
+
+            It would otherwise end the debouncer thread, which nobody watches.
+            """
+            try:
+                return work(*args)
+            except BaseException as exc:
+                if not (
+                    isinstance(exc, KeyboardInterrupt)
+                    and cancellation is not None and cancellation.is_set()
+                ):
+                    self.failure = exc
                 return True
 
         def raise_if_failed(self) -> None:
@@ -4619,7 +4630,10 @@ def _create_watch_handler(
 
     processor = WatchBatchProcessor()
     debouncer = _WatchDebouncer(
-        _DEBOUNCE_SECONDS, processor.process, processor.settle, _SETTLE_SECONDS,
+        _DEBOUNCE_SECONDS,
+        partial(processor.guarded, processor.process),
+        partial(processor.guarded, processor.settle),
+        _SETTLE_SECONDS,
     )
     write_lock_file = write_lock_path(store.db_path)
 
@@ -4644,7 +4658,7 @@ def _create_watch_handler(
             debouncer.join()
 
         def process(self, events: list[FileSystemEvent]) -> None:
-            processor.process(events)
+            processor.guarded(processor.process, events)
 
         def serialized(self) -> threading.Lock:
             """The lock event batches hold while they write to the graph."""
@@ -4683,9 +4697,15 @@ def _create_watch_handler(
 
 
 def _watch_roots(repo_root: Path, handler: Any) -> list[str]:
-    """The repository plus followed symlinked folders outside it (#269)."""
+    """The repository plus followed symlinked folders outside it (#269).
+
+    One that cannot be read is no root, or it would stop the watch.
+    """
     outside = getattr(handler, "outside_roots", None) or ()
-    return [str(repo_root), *sorted(outside)]
+    return [
+        str(repo_root),
+        *sorted(root for root in outside if os.path.isdir(root) and os.access(root, os.R_OK)),
+    ]
 
 
 def _wait_for_watch_write_lock(
@@ -4878,8 +4898,8 @@ def _watch(
             # the batch lock until reconciliation has accounted for them.
             with handler.serialized():
                 roots = _watch_roots(repo_root, handler)
+                registered = True  # A failed registration leaves its roots too.
                 watch_registry.register(owner, handler.dispatch, roots)
-                registered = True
                 if _wait_for_watch_write_lock(write_lock, stop_event, heartbeat):
                     try:
                         if shared_database() is not None:
@@ -4944,57 +4964,73 @@ def _watch(
         if handler_started:
             handler.stop()
         raise
-    supervisor.report_health(observer_alive=True, watched_paths=len(roots), force=True)
 
-    logger.info("Watching %s for changes... (Ctrl+C to stop)", repo_root)
     restore_sigterm = _install_sigterm_interrupt()
     try:
         import time as _time
 
-        # The build verbs end this way too. A watcher lives on, so heap it
-        # keeps here stays for as long as it runs. A full collection is slow:
-        # neither another writer nor the startup queue waits for it.
-        with handler.serialized():
-            store.shrink_memory()
-        reported_events = 0
+        from watchdog.events import DirCreatedEvent
+
+        reported_events: int | None = None
         while True:
-            if stop_event is not None:
-                if stop_event.wait(_WATCH_TICK_SECONDS):
-                    break
-            else:
-                _time.sleep(_WATCH_TICK_SECONDS)
             handler.raise_if_failed()
             current = _watch_roots(repo_root, handler)
             if current != roots:
                 # A followed symlink folder appeared or went away.
+                try:
+                    watch_registry.register(owner, handler.dispatch, current)
+                except RuntimeError:
+                    if current == _watch_roots(repo_root, handler):
+                        raise
+                    # It went away again: back to the roots of the last look.
+                    watch_registry.register(owner, handler.dispatch, roots)
+                    continue
+                for root in set(current).symmetric_difference(roots):
+                    # Nobody else reports that it moved, or what changed in it.
+                    handler.dispatch(DirCreatedEvent(root))
                 roots = current
-                watch_registry.register(owner, handler.dispatch, roots)
-            if not watch_registry.alive():
-                supervisor.report_health(
-                    observer_alive=False,
-                    last_event_at=handler.last_event_at,
-                    events_seen=handler.events_seen,
-                    dead_threads=("crg-watchfiles",),
-                    force=True,
-                )
+            if not watch_registry.alive(owner):
                 logger.error(
-                    "The shared file watcher thread crg-watchfiles stopped; %s would stop "
+                    "The file watcher thread crg-watchfiles stopped; %s would stop "
                     "updating silently, so this watcher is exiting for the daemon to restart it",
                     repo_root,
                 )
-                raise RuntimeError(f"the shared file watcher stopped while watching {repo_root}")
+                raise RuntimeError(f"the file watcher stopped while watching {repo_root}")
             events_seen = handler.events_seen
             supervisor.report_health(
                 observer_alive=True,
                 last_event_at=handler.last_event_at,
                 events_seen=events_seen,
                 watched_paths=len(roots),
-                force=store.checkout is not None and events_seen != reported_events,
+                force=reported_events is None
+                or store.checkout is not None and events_seen != reported_events,
             )
+            if reported_events is None:
+                logger.info("Watching %s for changes... (Ctrl+C to stop)", repo_root)
+                # The build verbs end this way too. A watcher lives on, so heap
+                # it keeps here stays for as long as it runs. A full collection
+                # is slow: neither another writer nor the startup queue waits
+                # for it.
+                with handler.serialized():
+                    store.shrink_memory()
             reported_events = events_seen
+            if stop_event is not None:
+                if stop_event.wait(_WATCH_TICK_SECONDS):
+                    break
+            else:
+                _time.sleep(_WATCH_TICK_SECONDS)
         supervisor.clear_health()
     except KeyboardInterrupt:
         supervisor.clear_health()
+    except Exception:
+        supervisor.report_health(
+            observer_alive=False,
+            last_event_at=handler.last_event_at,
+            events_seen=handler.events_seen,
+            dead_threads=() if watch_registry.alive(owner) else ("crg-watchfiles",),
+            force=True,
+        )
+        raise
     finally:
         restore_sigterm()
         watch_registry.unregister(owner)

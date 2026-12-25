@@ -352,7 +352,6 @@ def watch_set(
 
     from .incremental import _watch_health_path, _WatchSupervisor
     from .shared_seed import SeedUnavailableError
-    from .watch_registry import set_manifest_roots
 
     def run(watcher: _Watcher) -> None:
         store: GraphStore | None = None
@@ -440,7 +439,9 @@ def watch_set(
         except BaseException as failure:  # recorded for the main loop to raise
             if not (isinstance(failure, KeyboardInterrupt) and watcher.stop.is_set()):
                 cause = failure
-                while cause is not None and not isinstance(cause, RepositoryRootRemovedError):
+                while cause is not None and not isinstance(
+                    cause, (FileNotFoundError, RepositoryRootRemovedError),
+                ):
                     cause = cause.__cause__ or cause.__context__
                 if cause is not None and repository_root_is_removed(watcher.target.repo):
                     watcher.removed = True
@@ -491,9 +492,6 @@ def watch_set(
         # A repository still unwinding keeps its graph until it is reaped.
         pending = [target for repo, target in desired.items()
                    if repo not in watchers and repo not in unwinding]
-        set_manifest_roots(
-            str(repo) for repo in desired if repo not in watchers or not watchers[repo].removed
-        )
         for target in pending:
             start(target)
 
@@ -575,6 +573,5 @@ def watch_set(
                 # logged so it is not lost.
                 logger.error("Stopping the watchers also failed: %s", problem)
         finally:
-            set_manifest_roots(())
             if previous_handler is not None:
                 signal.signal(signal.SIGTERM, previous_handler)

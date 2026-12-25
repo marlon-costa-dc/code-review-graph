@@ -464,7 +464,10 @@ never create their own directory, so only a missing repository counts there.
 Repository edits, daemon configuration and workspace manifest changes reach
 their watchers only through kernel file notifications. There is no polling
 fallback: a host without a native notification backend, or with its
-notification quota exhausted, fails at start with the cause.
+notification quota exhausted, fails at start with the cause. On Linux each
+watched repository, and each followed symlink folder outside it, takes one
+inotify instance: `fs.inotify.max_user_instances` must be higher than their
+number.
 
 `watch --manifest` opens and migrates the shared checkout stores under the
 native writer lock before starting their observer threads. A failed open or
