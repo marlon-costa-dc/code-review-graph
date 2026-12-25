@@ -69,6 +69,7 @@ class _RootWatcher(threading.Thread):
     def follow(self) -> None:
         """Deliver changes until halted, setting ``armed`` once none is missed."""
         self.armed.set()  # watchfiles does not say when it is ready
+        top = os.path.realpath(self.root)
         # One unreadable directory anywhere under the root (a container's data
         # directory, say) would otherwise stop the watcher. It holds no file
         # this graph can parse, so it is left unwatched.
@@ -78,6 +79,13 @@ class _RootWatcher(threading.Thread):
             ignore_permission_denied=True,
         ):
             for change, path in changes:
+                # watchfiles follows links, and names a file it reaches both
+                # ways by the link alone.
+                folder = os.path.realpath(os.path.dirname(path))
+                if _is_below(folder, top):
+                    path = os.path.normpath(os.path.join(
+                        self.root, os.path.relpath(folder, top), os.path.basename(path),
+                    ))
                 self.deliver(change, path)
 
     def deliver(self, change: watchfiles.Change, path: str) -> None:
