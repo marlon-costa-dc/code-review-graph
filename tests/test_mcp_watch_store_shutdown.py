@@ -90,6 +90,9 @@ class InstrumentedStore:
     def invalidate_refresh(self) -> None:
         pass
 
+    def shrink_memory(self) -> None:
+        pass
+
     def close(self) -> None:
         with self._lock:
             snapshot = {"active": self.active, "watcher_threads_alive": self._watcher_threads()}

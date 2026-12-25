@@ -12,10 +12,11 @@ import subprocess
 import threading
 import time
 
-from code_review_graph import communities, flows, incremental
+from code_review_graph import communities, flows, graph, incremental
 from code_review_graph.daemon import read_watch_health
 from code_review_graph.graph import GraphStore
 from code_review_graph.incremental import full_build, watch
+from code_review_graph.locking import WriteLock
 from code_review_graph.postprocessing import run_post_processing
 
 _GIT = ["git", "-c", "user.email=t@e", "-c", "user.name=t", "-c", "commit.gpgsign=false"]
@@ -117,5 +118,73 @@ def test_one_file_edit_defers_leiden_to_one_quiet_pass(tmp_path, monkeypatch):
         stop.set()
         thread.join(timeout=20)
         reader.close()
+        store.close()
+    assert not thread.is_alive()
+
+
+def test_a_watcher_returns_its_free_memory_when_its_work_ends(tmp_path, monkeypatch):
+    """A build in the watcher ends like any other: its free heap goes back (crg-488.2)."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    module = repo / "mod.py"
+    module.write_text("def first():\n    return 1\n", encoding="utf-8")
+    for args in (["init", "-q"], ["add", "-A"], ["commit", "-qm", "init"]):
+        subprocess.run([*_GIT, *args], cwd=repo, check=True, capture_output=True)
+    database = tmp_path / "shared.db"
+    monkeypatch.setenv("CRG_SHARED_DB", str(database))
+    monkeypatch.setattr(incremental, "_SETTLE_SECONDS", 0.5)
+    work: list[str] = []
+    startup = threading.Lock()
+
+    def release() -> None:
+        # A full collection is slow in a large process: neither another writer nor the
+        # next checkout in the startup queue may wait for it.
+        probe = WriteLock(database)
+        if not probe.acquire():
+            work.append("release under the write lock")
+        elif startup.locked():
+            work.append("release in the startup slot")
+        else:
+            work.append("release")
+        probe.release()
+
+    monkeypatch.setattr(graph, "release_os_memory", release)
+
+    def record(store, **kwargs):
+        if kwargs.get("communities_only"):
+            work.append("quiet pass")
+        else:
+            work.append("batch" if kwargs.get("communities") is False else "refresh")
+        return run_post_processing(store, **kwargs)
+
+    stop = threading.Event()
+    store = GraphStore(database, checkout=repo, view_seed=False, watch_cache=True)
+    thread = threading.Thread(
+        target=watch, args=(repo, store),
+        kwargs={"on_files_updated": record, "stop_event": stop, "startup_lock": startup},
+        daemon=True,
+    )
+    thread.start()
+    try:
+        assert _wait_for(
+            lambda: (read_watch_health(str(repo)) or {}).get("phase") == "watching"
+        ), "the watcher never started"
+        assert _wait_for(lambda: len(work) == 2), work
+        assert work == ["refresh", "release"]
+
+        work.clear()
+        module.write_text("def second():\n    return 2\n", encoding="utf-8")
+        assert _wait_for(lambda: "release" in work), work
+        assert work == ["batch", "quiet pass", "release"]
+
+        work.clear()
+        subprocess.run([*_GIT, "commit", "-qam", "next"], cwd=repo, check=True,
+                       capture_output=True)
+        module.write_text("def third():\n    return 3\n", encoding="utf-8")
+        assert _wait_for(lambda: "release" in work), work
+        assert work == ["refresh", "release"], "a moved ref is refreshed whole"
+    finally:
+        stop.set()
+        thread.join(timeout=20)
         store.close()
     assert not thread.is_alive()
