@@ -28,6 +28,18 @@
 - `crg-daemon` no longer spawns a watcher in a directory that does not exist.
 - The restart delay of a watcher that keeps failing grows to its maximum and
   stays there. The wait itself used to count as uptime and reset the delay.
+- With `consolidate = true`, a deleted checkout no longer prevents the restart
+  of `watch --manifest`. The daemon leaves out of the manifest a checkout that
+  is missing, or that has no graph where one is required, and puts it back when
+  that ends.
+- With `consolidate = true` and a shared database, `crg-daemon` starts the
+  watchers without waiting for the first build of new checkouts. The watch
+  process seeds or builds them in its own queue. The daemon builds those that
+  no other checkout can seed, one at a time, beside the watch process, and
+  retries a failed one after the restart delay. Updates and startups of the
+  other checkouts wait while such a build writes.
+- An error in one health check no longer ends the health checker of
+  `crg-daemon`, which is the only owner of restarts.
 
 ## [2.4.0-dc.15] - 2026-12-03
 
