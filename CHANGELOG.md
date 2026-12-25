@@ -30,8 +30,9 @@
 - With `consolidate = true` and a shared database, `crg-daemon` starts the
   watchers without waiting for the first build of new checkouts. The watch
   process seeds or builds them in its own queue. The daemon builds those that
-  no other checkout can seed, one at a time, beside the watch process. Updates
-  and startups of the other checkouts wait while such a build writes.
+  no other checkout can seed, one at a time, beside the watch process, and
+  retries a failed one after the restart delay. Updates and startups of the
+  other checkouts wait while such a build writes.
 - An error in one health check no longer ends the health checker of
   `crg-daemon`, which is the only owner of restarts.
 

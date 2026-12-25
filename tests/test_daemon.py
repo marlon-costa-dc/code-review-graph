@@ -978,7 +978,8 @@ class TestWatchDaemon:
         daemon.start()
         daemon._manifest_child = mock_proc
         build = MagicMock(pid=54321, **{"poll.return_value": None})
-        daemon._unseeded_build = build
+        daemon._unseeded_build = base.repos[0].path, build
+        daemon._unseeded[base.repos[0].path] = float("inf")
         legacy = DaemonConfig(
             session_name=base.session_name,
             log_dir=base.log_dir,
@@ -988,6 +989,7 @@ class TestWatchDaemon:
             daemon.reconcile(legacy)
             clear_health.assert_any_call(base.repos[0].path)
             build.terminate.assert_called_once()
+            assert not daemon._unseeded, "an interrupted build may run again"
         finally:
             daemon.stop()
 

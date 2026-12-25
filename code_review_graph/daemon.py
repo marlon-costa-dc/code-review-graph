@@ -1380,8 +1380,9 @@ class WatchDaemon:
         self._children: dict[str, subprocess.Popen[bytes]] = {}
         self._manifest_child: subprocess.Popen[bytes] | None = None
         self._manifest_path: Path = default_manifest_path()
-        self._unseeded: set[str] = set()
-        self._unseeded_build: subprocess.Popen[bytes] | None = None
+        # When each checkout built without a seed may be built again.
+        self._unseeded: dict[str, float] = {}
+        self._unseeded_build: tuple[str, subprocess.Popen[bytes]] | None = None
         self._current_repos: dict[str, WatchRepo] = {}
         self._checkout_activity: dict[str, _CheckoutActivity] = {}
         self._config_watcher: ConfigWatcher | None = None
@@ -1864,44 +1865,53 @@ class WatchDaemon:
                     )
 
     def _build_unseeded(self) -> None:
-        """Build once each checkout that the manifest child cannot seed.
+        """Build each checkout that the manifest child cannot seed.
 
         The child never builds from source a project that the shared database
         already knows. These builds run beside it, one at a time. Updates and
-        startups of the other checkouts wait while a build writes.
+        startups of the other checkouts wait while a build writes. A failed
+        build is retried after the delay of a watcher that keeps dying.
         """
         present = [
             repo for repo in self._current_repos.values() if Path(repo.path).is_dir()
         ]
         # A checkout that is deleted and created again needs a new build.
-        self._unseeded &= {repo.path for repo in present}
+        for path in self._unseeded.keys() - {repo.path for repo in present}:
+            del self._unseeded[path]
+            self._restarts.pop(path, None)
+        now = time.monotonic()
         if self._unseeded_build is not None:
-            if self._unseeded_build.poll() is None:
+            path, build = self._unseeded_build
+            if build.poll() is None:
                 return
-            if self._unseeded_build.returncode != 0:
-                logger.warning("Build without a seed failed (rc=%d); see the log of its checkout",
-                               self._unseeded_build.returncode)
             self._unseeded_build = None
-        repo = next((
+            if build.returncode != 0 and path in self._unseeded:
+                delay = self._restart_delay(path)
+                self._unseeded[path] = now + delay
+                logger.warning("Build of %s failed (rc=%d); next attempt no sooner than %.0fs",
+                               path, build.returncode, delay)
+        # The longest due goes first, so failing builds never hold back a new one.
+        repo = min((
             repo for repo in present
-            if repo.path not in self._unseeded
+            if now >= self._unseeded.get(repo.path, 0.0)
             and (read_watch_health(repo.path) or {}).get("phase") == "waiting-for-seed"
-        ), None)
+        ), key=lambda repo: self._unseeded.get(repo.path, 0.0), default=None)
         if repo is None:
             return
         log_path = self._config.log_dir / f"{repo.alias}.log"
         log_path.parent.mkdir(parents=True, exist_ok=True)
         with open(log_path, "ab") as log:
-            self._unseeded_build = subprocess.Popen(
+            build = subprocess.Popen(
                 _build_command(repo),
                 env=watcher_env(repo),
                 stdout=log,
                 stderr=subprocess.STDOUT,
                 stdin=subprocess.DEVNULL,
             )
-        self._unseeded.add(repo.path)
+        self._unseeded_build = repo.path, build
+        self._unseeded[repo.path] = float("inf")
         if self._windows_job is not None:
-            self._windows_job.assign(self._unseeded_build)
+            self._windows_job.assign(build)
         logger.info("No peer can seed '%s'; building it from source — log: %s",
                     repo.alias, log_path)
 
@@ -2148,8 +2158,9 @@ class WatchDaemon:
     def _stop_manifest_watcher(self) -> None:
         """Stop the ``watch --manifest`` child and the build beside it."""
         if self._unseeded_build is not None:
-            build, self._unseeded_build = self._unseeded_build, None
-            self._terminate_child("__unseeded__", build)
+            (path, build), self._unseeded_build = self._unseeded_build, None
+            self._terminate_child(path, build)
+            self._unseeded.pop(path, None)
         if self._manifest_child is not None:
             manifest, self._manifest_child = self._manifest_child, None
             self._terminate_child("__manifest__", manifest)
