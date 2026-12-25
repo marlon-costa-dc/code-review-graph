@@ -4740,8 +4740,13 @@ def watch(
     *,
     initialize_embeddings: bool = False,
     seed_from: Path | None = None,
+    yield_on_superseded_startup: bool = False,
 ) -> None:
-    """Run a filesystem observer with exclusive checkout ownership."""
+    """Run a filesystem observer with exclusive checkout ownership.
+
+    A manifest scheduler can retire a superseded startup via its stop event
+    and receive the supersession after the writer and startup locks are released.
+    """
     from .daemon import watch_health_path
 
     repo_root = _canonical_repo_root(repo_root)
@@ -4757,6 +4762,8 @@ def watch(
         run = partial(_watch, initialize_embeddings=True) if initialize_embeddings else _watch
         if seed_from is not None:
             run = partial(run, seed_from=seed_from)
+        if yield_on_superseded_startup:
+            run = partial(run, yield_on_superseded_startup=True)
         run(repo_root, store, on_files_updated, stop_event, follow_symlinks, startup_lock)
     except KeyboardInterrupt:
         if manifest_stop is None or not manifest_stop.is_set():
@@ -4776,6 +4783,7 @@ def _watch(
     *,
     initialize_embeddings: bool = False,
     seed_from: Path | None = None,
+    yield_on_superseded_startup: bool = False,
 ) -> None:
     """Watch for file changes and auto-update the graph.
 
@@ -4810,7 +4818,11 @@ def _watch(
     # observer below is running: a batch captured meanwhile waits on the
     # processing lock, and batches skip the check (reconcile_stale=False), so
     # it would write to the refused graph as soon as startup let go.
-    _assert_graph_matches_root(repo_root, store)
+    # A manifest's stores share one SQLite cache, where a read fails at once
+    # while a peer changes the schema: they check under the writer lock below.
+    shares_cache = startup_lock is not None and store.checkout is not None
+    if not shares_cache:
+        _assert_graph_matches_root(repo_root, store)
     supervisor = _WatchSupervisor(repo_root, health_path=_watch_health_path(repo_root))
     # The first build of a large repository takes minutes.  Without a
     # heartbeat up front, ``crg-daemon status`` calls that healthy watcher
@@ -4832,6 +4844,17 @@ def _watch(
             # Bound directory planning and native registration as well as
             # parsing. Do not start an observer while another checkout builds.
             _check_watch_cancelled()
+            write_lock = WriteLock(store.db_path)
+            heartbeat = partial(
+                supervisor.report_health, observer_alive=True, phase="initial-build",
+            )
+            if shares_cache:
+                if not _wait_for_watch_write_lock(write_lock, stop_event, heartbeat):
+                    raise KeyboardInterrupt
+                try:
+                    _assert_graph_matches_root(repo_root, store)
+                finally:
+                    write_lock.release()
             handler.start()
             handler_started = True
             # Buffer notifications before reading the tree. Startup holds
@@ -4840,11 +4863,7 @@ def _watch(
                 roots = _watch_roots(repo_root, handler)
                 watch_registry.register(owner, handler.dispatch, roots)
                 registered = True
-                write_lock = WriteLock(store.db_path)
-                if _wait_for_watch_write_lock(
-                    write_lock, stop_event,
-                    lambda: supervisor.report_health(observer_alive=True, phase="initial-build"),
-                ):
+                if _wait_for_watch_write_lock(write_lock, stop_event, heartbeat):
                     try:
                         if shared_database() is not None:
                             from .tools.build import refresh_shared_watch
@@ -4859,6 +4878,10 @@ def _watch(
                                     break
                                 except _WatchPublicationSupersededError:
                                     _check_watch_cancelled()
+                                    if yield_on_superseded_startup and stop_event is not None:
+                                        # Stop buffered callbacks before releasing the locks.
+                                        stop_event.set()
+                                        raise
                         else:
                             base = store.get_metadata("git_head_sha")
                             previous_state = store.get_metadata(BUILD_STATE_KEY)
@@ -4897,7 +4920,7 @@ def _watch(
     except BaseException as failure:
         # Outside the lock, so a batch already waiting can finish; stopping the
         # debouncer joins it, and no writer outlives this call.
-        if isinstance(failure, KeyboardInterrupt):
+        if isinstance(failure, (KeyboardInterrupt, _WatchPublicationSupersededError)):
             supervisor.clear_health()
         if registered:
             watch_registry.unregister(owner)

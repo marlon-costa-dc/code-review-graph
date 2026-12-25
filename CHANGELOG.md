@@ -4,6 +4,13 @@
 
 ### Fixed
 
+- In shared-database mode, a checkout that changes during its first refresh
+  no longer holds the startup slot of `watch --manifest` until it stops
+  changing. It goes back to the queue, and the other checkouts start.
+- `watch --manifest` with a shared database no longer stops every watcher
+  with `database schema is locked` or `database table is locked` when one
+  checkout starts while another changes the database schema. The starting
+  checkout waits for the write lock.
 - An `update` refused because the repository has no graph no longer leaves an
   untracked `.code-review-graph/write.lock`: the data directory gets its inner
   `.gitignore` before the refusal.

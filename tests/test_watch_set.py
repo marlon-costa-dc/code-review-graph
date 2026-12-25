@@ -67,6 +67,26 @@ def _write_manifest(path: Path, entries: list[tuple[Path, Path]]) -> None:
     os.replace(staged, path)
 
 
+def _shared_seed_worktrees(tmp_path: Path, *branches: str) -> tuple[Path, tuple[Path, ...]]:
+    primary = tmp_path / "primary"
+    primary.mkdir()
+    (primary / "app.py").write_text("def initial(): return 1\n", encoding="utf-8")
+    for args in (
+        ("init", "-q", "-b", "main"),
+        ("add", "app.py"),
+        ("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init"),
+    ):
+        subprocess.run(["git", *args], cwd=primary, check=True)
+    lanes = tuple((tmp_path / branch).resolve() for branch in branches)
+    for branch, lane in zip(branches, lanes, strict=True):
+        subprocess.run(
+            ["git", "worktree", "add", "-q", "-b", branch, str(lane)],
+            cwd=primary, check=True,
+        )
+    cli_main_argv(["build", "--repo", str(primary)])
+    return primary, lanes
+
+
 def _until(predicate, what: str) -> None:
     deadline = time.monotonic() + _DEADLINE_SECONDS
     while not predicate():
@@ -909,18 +929,7 @@ main()
 
         database = tmp_path / "shared.db"
         monkeypatch.setenv("CRG_SHARED_DB", str(database))
-        primary = tmp_path / "primary"
-        primary.mkdir()
-        (primary / "app.py").write_text("def initial(): return 1\n", encoding="utf-8")
-        for args in (
-            ("init", "-q", "-b", "main"),
-            ("-c", "user.name=t", "-c", "user.email=t@t", "add", "app.py"),
-            ("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init"),
-            ("worktree", "add", "-q", str(tmp_path / "lane")),
-        ):
-            subprocess.run(["git", *args], cwd=primary, check=True)
-        lane = tmp_path / "lane"
-        cli_main_argv(["build", "--repo", str(primary)])
+        primary, (lane,) = _shared_seed_worktrees(tmp_path, "lane")
         seed = build_module.seed_checkout
         seeded: list[Path] = []
 
@@ -952,6 +961,110 @@ main()
             with GraphStore(database, checkout=lane, read_only=True) as store:
                 names = {node.name for node in store.get_all_nodes() if node.kind == "Function"}
             assert names == {"initial", "moved"}
+        finally:
+            stop.set()
+            thread.join(timeout=_DEADLINE_SECONDS)
+        assert not thread.is_alive()
+        assert failures == []
+
+    @pytest.mark.concurrency
+    def test_startup_waits_out_a_peer_writing_the_shared_cache(self, tmp_path, monkeypatch):
+        """A shared-cache read fails at once while a peer changes the schema."""
+        from code_review_graph.incremental import watch
+
+        database = tmp_path / "shared.db"
+        monkeypatch.setenv("CRG_SHARED_DB", str(database))
+        _, lanes = _shared_seed_worktrees(tmp_path, "writing", "starting")
+        starting = lanes[1]
+        writer = WriteLock(database)
+        assert writer.acquire()
+        peer, store = (
+            GraphStore(database, checkout=lane, view_seed=False, watch_cache=True)
+            for lane in lanes
+        )
+        stop = threading.Event()
+        failures: list[BaseException] = []
+
+        def run() -> None:
+            try:
+                watch(starting, store, stop_event=stop, startup_lock=threading.Lock())
+            except BaseException as failure:
+                failures.append(failure)
+
+        thread = threading.Thread(target=run, daemon=True)
+        try:
+            with peer.refresh():
+                peer._conn.execute("CREATE TABLE peer_schema_change (id INTEGER)")
+                thread.start()
+                _until(
+                    lambda: failures or incremental._ADMISSIONS.waiting,
+                    "the startup to wait for the writer",
+                )
+                assert failures == []
+                assert not _watching(starting)
+            writer.release()
+            _until(lambda: failures or _watching(starting), "the starting checkout")
+            assert failures == []
+        finally:
+            writer.release()
+            stop.set()
+            thread.join(timeout=_DEADLINE_SECONDS)
+            store.close()
+            peer.close()
+        assert not thread.is_alive()
+
+    @pytest.mark.concurrency
+    @pytest.mark.parametrize("mode", ["manifest-with-peer", "manifest-alone", "standalone"])
+    def test_startup_supersession_preserves_progress_for_peers_and_self(
+        self, tmp_path, monkeypatch, mode,
+    ):
+        from code_review_graph.incremental import watch
+        from code_review_graph.postprocessing import run_post_processing
+
+        database = tmp_path / "shared.db"
+        monkeypatch.setenv("CRG_SHARED_DB", str(database))
+        branches = ("changing", "stable") if mode == "manifest-with-peer" else ("changing",)
+        primary, lanes = _shared_seed_worktrees(tmp_path, *branches)
+        changing = lanes[0]
+        moving = changing / "app.py"
+        moving.write_text("def moving_0(): return 2\n", encoding="utf-8")
+        phases = []
+        failures: list[BaseException] = []
+        stop = threading.Event()
+        manifest = tmp_path / "watch.json"
+        _write_manifest(manifest, [(lane, tmp_path / "unused") for lane in lanes])
+
+        def process(store, **options):
+            result = run_post_processing(store, **options)
+            if store.checkout == changing and len(phases) < 4:
+                peer_health = read_watch_health(lanes[1]) if len(lanes) > 1 else None
+                phases.append((peer_health or {}).get("phase"))
+                if len(phases) < 4:
+                    moving.write_text(f"def moving_{len(phases)}(): return 2\n", encoding="utf-8")
+            return result
+
+        def run() -> None:
+            try:
+                if mode == "standalone":
+                    with GraphStore(database, checkout=changing) as graph:
+                        watch(changing, graph, process, stop_event=stop, seed_from=primary)
+                else:
+                    watch_set(manifest, on_files_updated=process, stop_event=stop)
+            except BaseException as failure:
+                failures.append(failure)
+
+        thread = threading.Thread(target=run, daemon=True)
+        thread.start()
+        try:
+            _until(lambda: failures or all(_watching(lane) for lane in lanes), "startup readiness")
+            assert failures == []
+            assert len(phases) == 4
+            if len(lanes) > 1:
+                assert phases[0] != "watching"
+                assert phases[1:] == ["watching"] * 3
+            with GraphStore(database, checkout=changing, read_only=True) as graph:
+                functions = {node.name for node in graph.get_nodes_by_kind(["Function"])}
+            assert functions == {"moving_3"}
         finally:
             stop.set()
             thread.join(timeout=_DEADLINE_SECONDS)

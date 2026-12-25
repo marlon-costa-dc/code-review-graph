@@ -34,7 +34,13 @@ from typing import Any
 
 from .daemon import ConfigWatcher
 from .graph import GraphStore
-from .incremental import _WATCH_STOP_TIMEOUT, _WATCH_TICK_SECONDS, _wait_for_watch_write_lock, watch
+from .incremental import (
+    _WATCH_STOP_TIMEOUT,
+    _WATCH_TICK_SECONDS,
+    _wait_for_watch_write_lock,
+    _WatchPublicationSupersededError,
+    watch,
+)
 from .locking import WriteLock
 from .repository_identity import RepositoryRootRemovedError, repository_root_is_removed
 from .shared_sqlite import shared_database
@@ -394,15 +400,17 @@ def watch_set(
             else:
                 store = GraphStore(watcher.target.data_dir / _DATABASE_NAME)
             while store is not None and not watcher.stop.is_set():
+                slot = watcher.slot
                 try:
                     watch(
                         watcher.target.repo,
                         store,
                         on_files_updated=on_files_updated,
-                        stop_event=watcher.slot.cancel,
-                        startup_lock=watcher.slot,
+                        stop_event=slot.cancel,
+                        startup_lock=slot,
                         initialize_embeddings=initialize_embeddings,
                         seed_from=watcher.target.seed_from,
+                        yield_on_superseded_startup=shared is not None,
                     )
                 except SeedUnavailableError as exc:
                     logger.warning("%s", exc)
@@ -414,15 +422,21 @@ def watch_set(
                     if watcher.stop.wait(30):
                         break
                     watcher.slot = startup.ticket(
-                        watcher.slot.generation, protected=watcher.slot.protected,
+                        slot.generation, protected=slot.protected,
                     )
                     continue
-                if watcher.stop.is_set() or not watcher.slot.cancel.is_set():
+                except _WatchPublicationSupersededError:
+                    if not watcher.stop.is_set():
+                        logger.info("Startup of %s changed before publication; requeued",
+                                    watcher.target.repo)
+                        watcher.slot = startup.ticket(slot.generation, protected=slot.protected)
+                        continue
+                if watcher.stop.is_set() or not slot.cancel.is_set():
                     break
                 # A newer admission preempted this startup; its refresh rolled
                 # back. Queue again behind it, in this checkout's own load.
                 logger.info("Startup of %s yielded to a newer checkout", watcher.target.repo)
-                watcher.slot = startup.ticket(watcher.slot.generation, protected=True)
+                watcher.slot = startup.ticket(slot.generation, protected=True)
         except BaseException as failure:  # recorded for the main loop to raise
             if not (isinstance(failure, KeyboardInterrupt) and watcher.stop.is_set()):
                 cause = failure
