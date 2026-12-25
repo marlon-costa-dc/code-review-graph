@@ -20,6 +20,7 @@ from code_review_graph.daemon import (
     WatchDaemon,
     WatchRepo,
     _serialize_toml,
+    _watch_targets,
     add_repo_to_config,
     clear_pid,
     is_daemon_running,
@@ -879,6 +880,178 @@ class TestWatchDaemon:
             unreadable.chmod(0o755)
         listed = json.loads(daemon._manifest_path.read_text(encoding="utf-8"))["repos"]
         assert [entry["repo"] for entry in listed] == [str(daemon_env["repo_b"])]
+
+    @pytest.mark.skipif(sys.platform == "win32" or not getattr(os, "geteuid", lambda: 1)(),
+                        reason="needs directory permissions that apply to this user")
+    @pytest.mark.parametrize("closed", ["checkout", "parent"])
+    @pytest.mark.parametrize("consolidate", [False, True])
+    def test_an_unreadable_repository_waits_while_the_others_are_watched(
+        self, daemon_env, monkeypatch, capsys, closed, consolidate
+    ):
+        """It stays configured, says why it waits, and comes back by itself."""
+        from code_review_graph.daemon_cli import _handle_status
+        from code_review_graph.registry import Registry
+
+        root = daemon_env["tmp_path"]
+        monkeypatch.setenv("CRG_HOME", str(root))
+        monkeypatch.setattr("code_review_graph.daemon._HEALTH_CHECK_INTERVAL", 0.05)
+        parent = root / "mount"
+        parent.mkdir()
+        alpha = daemon_env["repo_a"].rename(parent / "repo-a")
+        alias_of = {str(alpha): "alpha", str(daemon_env["repo_b"]): "beta"}
+        save_config(
+            DaemonConfig(
+                log_dir=root / "logs", consolidate=consolidate,
+                repos=[WatchRepo(path=path, alias=alias) for path, alias in alias_of.items()],
+            ),
+            daemon_env["config_file"],
+        )
+        popen = subprocess.Popen
+
+        def spawn(command, *args, **kwargs):
+            if "watch" in command:
+                return MagicMock(pid=12345, **{"poll.return_value": None})
+            return popen(command, *args, **kwargs)
+
+        monkeypatch.setattr("code_review_graph.daemon.subprocess.Popen", spawn)
+
+        def watched() -> set[str]:
+            if consolidate:
+                listed = json.loads((root / "watch-manifest.json").read_text(encoding="utf-8"))
+                return {alias_of[entry["repo"]] for entry in listed["repos"]}
+            return set(daemon._children)
+
+        def wait_for(expected: set[str]) -> None:
+            deadline = time.monotonic() + 10
+            while watched() != expected and time.monotonic() < deadline:
+                time.sleep(0.02)
+            assert watched() == expected
+
+        unreadable = alpha if closed == "checkout" else parent
+        unreadable.chmod(0)
+        daemon = WatchDaemon(config=load_config())
+        try:
+            daemon.start()
+            assert watched() == {"beta"}
+            capsys.readouterr()
+            _handle_status(MagicMock())
+            rows = {line.split()[0]: line for line in capsys.readouterr().out.splitlines()
+                    if line.split() and line.split()[0] in alias_of.values()}
+            assert rows["alpha"].endswith(f"{alpha}  (cannot be read)")
+            assert rows["beta"].endswith(str(daemon_env["repo_b"]))
+
+            unreadable.chmod(0o755)
+            wait_for({"alpha", "beta"})
+            assert {entry["alias"] for entry in Registry().list_repos()} == {"alpha", "beta"}
+
+            unreadable.chmod(0)
+            wait_for({"beta"})
+        finally:
+            unreadable.chmod(0o755)
+            daemon.stop()
+
+    def test_worktrees_git_cannot_list_stay_as_they_were(self, daemon_env, monkeypatch, caplog):
+        from code_review_graph.multi_worktree import MultiWorktreeError
+
+        root = daemon_env["repo_a"]
+        lane = daemon_env["repo_b"]
+        repos = [WatchRepo(path=str(root), alias="alpha", discover_worktrees=True)]
+        watched = {"alpha-wt-1": WatchRepo(path=str(lane), alias="alpha-wt-1"),
+                   "other": WatchRepo(path=str(lane), alias="other")}
+
+        def refuse(_root):
+            raise MultiWorktreeError("Git command failed: worktree list")
+
+        monkeypatch.setattr("code_review_graph.multi_worktree.discover_worktrees", refuse)
+
+        assert set(_watch_targets(repos, {}, {})) == {"alpha"}
+        assert set(_watch_targets(repos, {}, watched)) == {"alpha", "alpha-wt-1"}
+        assert "Worktrees of 'alpha' are unknown now" in caplog.text
+
+        named = [*repos, WatchRepo(path=str(lane), alias="lane")]
+        assert set(_watch_targets(named, {}, watched)) == {"alpha", "lane"}
+
+    @pytest.mark.parametrize("closed", ["folder", "data_dir"])
+    @pytest.mark.parametrize("consolidate", [False, True])
+    def test_a_graph_that_cannot_be_opened_leaves_out_only_its_repository(
+        self, daemon_env, monkeypatch, caplog, closed, consolidate
+    ):
+        """It is named once in the log, tried again, and watched when the graph is back."""
+        root = daemon_env["tmp_path"]
+        monkeypatch.setenv("CRG_HOME", str(root))
+        monkeypatch.setattr("code_review_graph.daemon._HEALTH_CHECK_INTERVAL", 0.05)
+        monkeypatch.setattr(
+            "code_review_graph.daemon.subprocess.Popen",
+            lambda *_args, **_kwargs: MagicMock(pid=12345, **{"poll.return_value": None}),
+        )
+        graph = daemon_env["repo_a"] / ".code-review-graph"
+        if closed == "folder" and (sys.platform == "win32" or not os.geteuid()):
+            pytest.skip("needs directory permissions that apply to this user")
+        data_dir = "" if closed == "folder" else str(root / "elsewhere")
+        daemon = WatchDaemon(config=DaemonConfig(
+            log_dir=root / "logs", consolidate=consolidate,
+            repos=[WatchRepo(path=str(daemon_env["repo_a"]), alias="alpha", data_dir=data_dir),
+                   WatchRepo(path=str(daemon_env["repo_b"]), alias="beta")],
+        ))
+        if closed == "folder":
+            graph.chmod(0)
+        try:
+            daemon.start()
+            assert set(daemon._current_repos) == {"beta"}
+            time.sleep(0.5)  # several rounds, each a chance to end a thread or to log again
+            assert caplog.text.count("'alpha' cannot be watched now") == 1
+
+            if closed == "folder":
+                graph.chmod(0o755)
+            else:
+                (root / "elsewhere").mkdir()
+                (root / "elsewhere" / "graph.db").touch()
+            deadline = time.monotonic() + 10
+            while set(daemon._current_repos) != {"alpha", "beta"}:
+                assert time.monotonic() < deadline
+                time.sleep(0.02)
+        finally:
+            graph.chmod(0o755)
+            daemon.stop()
+
+    def test_a_first_build_does_not_delay_the_restart_of_another_watcher(
+        self, daemon_env, monkeypatch
+    ):
+        root = daemon_env["tmp_path"]
+        monkeypatch.setenv("CRG_HOME", str(root))
+        monkeypatch.setattr("code_review_graph.daemon._HEALTH_CHECK_INTERVAL", 0.05)
+        started: list[str] = []
+
+        def spawn(command, **_kwargs):
+            started.append(Path(command[-1]).name)
+            return MagicMock(pid=12345, **{"poll.return_value": None})
+
+        monkeypatch.setattr("code_review_graph.daemon.subprocess.Popen", spawn)
+        daemon = daemon_env["daemon"]
+        building, built = threading.Event(), threading.Event()
+
+        def build(_repo):
+            building.set()
+            built.wait(30)
+
+        monkeypatch.setattr(daemon, "_initial_build", build)
+        alpha = daemon_env["repo_a"]
+        away = alpha.rename(root / "away")
+        try:
+            daemon.start()
+            assert started == ["repo-b"]
+            (away / ".code-review-graph" / "graph.db").unlink()
+            away.rename(alpha)
+            assert building.wait(10)
+
+            daemon._children["beta"].poll.return_value = 1
+            deadline = time.monotonic() + 10
+            while started != ["repo-b", "repo-b"]:
+                assert time.monotonic() < deadline
+                time.sleep(0.02)
+        finally:
+            built.set()
+            daemon.stop()
 
     @patch("code_review_graph.daemon.subprocess.Popen")
     @patch("code_review_graph.registry.Registry")

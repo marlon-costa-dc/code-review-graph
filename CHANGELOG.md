@@ -4,6 +4,16 @@
 
 ### Fixed
 
+- A repository that cannot be read no longer stops `crg-daemon status` and
+  `crg-daemon start`, nor the watchers of the others. It stays configured,
+  `status` says that it cannot be read, and it is watched once it can be. A
+  repository that was deleted comes back in the same way.
+- A repository whose worktrees Git cannot list keeps those already watched.
+  Before, that failure stopped `crg-daemon start`.
+- `watch` ends with an error when its graph is deleted or replaced. Before, it
+  went on writing to the deleted file and looked healthy.
+- `watch --manifest` keeps its watch set when a later manifest is refused.
+  Before, one wrong entry stopped every watcher.
 - In `watch --manifest`, a repository that fails no longer stops the watchers of
   all the others. It is logged by name, shown as `failed` by `crg-daemon status`,
   and starts again after a growing delay. The process still ends when the failure

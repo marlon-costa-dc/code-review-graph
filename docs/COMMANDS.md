@@ -482,7 +482,10 @@ while it is watched is not retried; it is watched again when it is back. One tha
 waits for its next attempt is found deleted only by that attempt, and one whose
 parent folder went with it is retried like an unreadable one. A
 repository that does not exist when the manifest first names it is an error in
-the manifest, which is then refused.
+the manifest, which is then refused. A manifest refused at the start ends the
+process; one refused later is logged, and the watch set stays as it was. A graph
+that is deleted or replaced while it is watched counts as a failure of its
+repository.
 
 The process stops every watcher and exits with the cause when the failure is its
 own (a corrupt shared database, no memory outside the parse of one file or the

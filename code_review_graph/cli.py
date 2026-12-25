@@ -3237,7 +3237,7 @@ def _dispatch() -> None:
                 entry = registry.register(args.path, alias=args.alias)
                 alias_info = f" (alias: {entry['alias']})" if entry.get("alias") else ""
                 print(f"Registered: {entry['path']}{alias_info}")
-            except ValueError as exc:
+            except (OSError, ValueError) as exc:
                 logging.error(str(exc))
                 sys.exit(1)
         elif args.command == "unregister":
