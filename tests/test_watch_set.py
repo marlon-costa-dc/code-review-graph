@@ -597,8 +597,8 @@ main()
         stop = threading.Event()
 
         class Store:
-            def __init__(self, path, *, checkout, view_seed):
-                assert not view_seed
+            def __init__(self, path, *, checkout, view_seed, watch_cache):
+                assert watch_cache and not view_seed
                 assert not WriteLock(path).acquire()
                 self.checkout = checkout
                 opens.append(checkout)
@@ -676,9 +676,14 @@ main()
         opened: list[Path] = []
         watch = watch_set_module.watch
 
-        def open_store(path: Path, *, checkout: Path, view_seed: bool) -> GraphStore:
+        def open_store(
+            path: Path, *, checkout: Path, view_seed: bool, watch_cache: bool,
+        ) -> GraphStore:
             assert not WriteLock(path).acquire(), "shared migration escaped the writer lock"
-            store = GraphStore(path, checkout=checkout, view_seed=view_seed)
+            assert watch_cache
+            store = GraphStore(
+                path, checkout=checkout, view_seed=view_seed, watch_cache=watch_cache,
+            )
             assert store.get_metadata("schema_version") == "16"
             opened.append(checkout)
             return store
@@ -961,6 +966,52 @@ main()
             thread.join(timeout=_DEADLINE_SECONDS)
         assert not thread.is_alive()
         assert failures == []
+
+    @pytest.mark.concurrency
+    def test_startup_waits_out_a_peer_writing_the_shared_cache(self, tmp_path, monkeypatch):
+        """A shared-cache read fails at once while a peer changes the schema."""
+        from code_review_graph.incremental import watch
+
+        database = tmp_path / "shared.db"
+        monkeypatch.setenv("CRG_SHARED_DB", str(database))
+        _, lanes = _shared_seed_worktrees(tmp_path, "writing", "starting")
+        starting = lanes[1]
+        writer = WriteLock(database)
+        assert writer.acquire()
+        peer, store = (
+            GraphStore(database, checkout=lane, view_seed=False, watch_cache=True)
+            for lane in lanes
+        )
+        stop = threading.Event()
+        failures: list[BaseException] = []
+
+        def run() -> None:
+            try:
+                watch(starting, store, stop_event=stop, startup_lock=threading.Lock())
+            except BaseException as failure:
+                failures.append(failure)
+
+        thread = threading.Thread(target=run, daemon=True)
+        try:
+            with peer.refresh():
+                peer._conn.execute("CREATE TABLE peer_schema_change (id INTEGER)")
+                thread.start()
+                _until(
+                    lambda: failures or incremental._ADMISSIONS.waiting,
+                    "the startup to wait for the writer",
+                )
+                assert failures == []
+                assert not _watching(starting)
+            writer.release()
+            _until(lambda: failures or _watching(starting), "the starting checkout")
+            assert failures == []
+        finally:
+            writer.release()
+            stop.set()
+            thread.join(timeout=_DEADLINE_SECONDS)
+            store.close()
+            peer.close()
+        assert not thread.is_alive()
 
     @pytest.mark.concurrency
     @pytest.mark.parametrize("mode", ["manifest-with-peer", "manifest-alone", "standalone"])

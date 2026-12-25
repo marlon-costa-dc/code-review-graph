@@ -507,6 +507,8 @@ The daemon reads `~/.code-review-graph/watch.toml` (or `$CRG_HOME/watch.toml`):
 [daemon]
 session_name = "crg-watch"   # logical daemon name
 log_dir = "/home/user/.code-review-graph/logs"   # absolute path; ~ is not expanded (default: ~/.code-review-graph/logs, or $CRG_HOME/logs)
+consolidate = true           # one `watch --manifest` child for the whole set (default: false)
+memory_budget_mib = 6144     # status warns above this resident+swap total (default: 0, off)
 
 [[repos]]
 path = "/home/user/project-a"
@@ -519,11 +521,17 @@ path = "/home/user/project-b"
 alias = "project-b"
 ```
 
-The daemon starts one `code-review-graph watch` child per repository. It
-reloads `watch.toml` when the file changes or is replaced atomically and
-starts or stops children as repositories are added or removed. At startup and
-reload, it reuses an existing graph in the registered data directory. A
-health check every 30 seconds restarts dead watchers.
+By default the daemon starts one `code-review-graph watch` child per
+repository. With `consolidate = true` it writes the whole set to
+`$CRG_HOME/watch-manifest.json` and runs a single `watch --manifest` child,
+whose threads watch every repository in one interpreter: measured 114 MiB for
+four repositories against 212 MiB for four separate children. The trade-off is
+that one watcher failure stops every watcher in that manifest; per-repository
+health files are still published, and the health checker restarts the manifest
+child. It reloads `watch.toml` or the manifest when either changes or is
+replaced atomically and starts or stops watchers as repositories are added or
+removed. At startup and reload, it reuses an existing graph in the registered
+data directory. A health check every 30 seconds restarts dead watchers.
 
 With `discover_worktrees`, startup, configuration reloads, and periodic health checks include
 live linked checkouts found by Git. Explicitly configured checkouts keep their

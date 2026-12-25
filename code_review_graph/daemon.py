@@ -56,6 +56,11 @@ def default_state_path() -> Path:
     return crg_home() / "daemon-state.json"
 
 
+def default_manifest_path() -> Path:
+    """Path to the consolidated watch manifest under the per-user state."""
+    return crg_home() / "watch-manifest.json"
+
+
 def default_log_dir() -> Path:
     """Directory for per-repo daemon logs."""
     return crg_home() / "logs"
@@ -99,6 +104,10 @@ def __dir__() -> list[str]:
 
 
 _HEALTH_CHECK_INTERVAL = 30
+# Seconds a watcher gets to stop after SIGTERM, and again after SIGKILL.
+_CHILD_STOP_GRACE_SECONDS = 5.0
+# Longest orderly stop: two 5 s thread joins, then both watcher grace periods.
+DAEMON_STOP_SECONDS = 10.0 + 2 * _CHILD_STOP_GRACE_SECONDS
 
 # Restarting a watcher costs a full initial update, so a repo that cannot stay
 # up must not be restarted every health check forever.  The delay doubles per
@@ -339,6 +348,23 @@ class DaemonConfig:
     repos: list[WatchRepo] = field(default_factory=list)
     """Repositories the daemon watches."""
 
+    consolidate: bool = False
+    """Run every repository as threads of one ``watch --manifest`` child.
+
+    Off keeps one ``watch --repo`` process per repository (the historic
+    behavior). On shares one interpreter and one set of imported modules
+    across the whole watch set, at the cost of a single failure stopping
+    every watcher in the manifest.
+    """
+
+    memory_budget_mib: int = 0
+    """Warn when the watcher family's PSS plus swap exceeds this; 0 disables."""
+
+    def __post_init__(self) -> None:
+        """Reject a budget no reader could honor, however it was constructed."""
+        if type(self.memory_budget_mib) is not int or self.memory_budget_mib < 0:
+            raise ValueError("memory_budget_mib must be a non-negative integer")
+
 
 # ---------------------------------------------------------------------------
 # Loading
@@ -376,6 +402,8 @@ def load_config(path: Path | None = None) -> DaemonConfig:
     daemon_section: dict[str, Any] = raw.get("daemon", {})
     session_name: str = daemon_section.get("session_name", "crg-watch")
     log_dir = Path(daemon_section.get("log_dir", str(DaemonConfig().log_dir)))
+    consolidate = bool(daemon_section.get("consolidate", False))
+    memory_budget_mib = daemon_section.get("memory_budget_mib", 0)
 
     # -- [[repos]] array ----------------------------------------------------
     repos: list[WatchRepo] = []
@@ -451,6 +479,8 @@ def load_config(path: Path | None = None) -> DaemonConfig:
         session_name=session_name,
         log_dir=log_dir,
         repos=repos,
+        consolidate=consolidate,
+        memory_budget_mib=memory_budget_mib,
     )
 
 
@@ -503,6 +533,10 @@ def _serialize_toml(config: DaemonConfig) -> str:
         f"session_name = {_toml_str(config.session_name)}",
         f"log_dir = {_toml_str(config.log_dir)}",
     ]
+    if config.consolidate:
+        lines.append("consolidate = true")
+    if config.memory_budget_mib:
+        lines.append(f"memory_budget_mib = {config.memory_budget_mib}")
     for repo in config.repos:
         lines.append("")
         lines.append("[[repos]]")
@@ -978,6 +1012,28 @@ def _is_pid_alive(pid: int) -> bool:
     return pid_alive(pid)
 
 
+def _process_memory(pid: int) -> tuple[int, int]:
+    """Read a process's resident and swapped bytes, best effort.
+
+    Returns:
+        ``(resident, swapped)``; ``(0, 0)`` when procfs is absent or the
+        process is gone. This is an observation for the status report, never
+        a decision that could fail a run.
+    """
+    resident = swapped = 0
+    try:
+        for line in Path(f"/proc/{pid}/status").read_text(
+            encoding="utf-8", errors="replace"
+        ).splitlines():
+            if line.startswith("VmRSS:"):
+                resident = int(line.split()[1]) * 1024
+            elif line.startswith("VmSwap:"):
+                swapped = int(line.split()[1]) * 1024
+    except (OSError, ValueError, IndexError):
+        return 0, 0
+    return resident, swapped
+
+
 def clear_state(path: Path | None = None) -> None:
     """Remove the persisted child-state file."""
     state_path = path or default_state_path()
@@ -1315,6 +1371,8 @@ class WatchDaemon:
         self._config_path: Path = config_path or default_config_path()
         self._state_path: Path = default_state_path()
         self._children: dict[str, subprocess.Popen[bytes]] = {}
+        self._manifest_child: subprocess.Popen[bytes] | None = None
+        self._manifest_path: Path = default_manifest_path()
         self._current_repos: dict[str, WatchRepo] = {}
         self._checkout_activity: dict[str, _CheckoutActivity] = {}
         self._config_watcher: ConfigWatcher | None = None
@@ -1348,12 +1406,17 @@ class WatchDaemon:
             if not _has_committed_graph(Path(repo.path)) and self._existing_watcher(repo) is None:
                 self._initial_build(repo)
 
-        # Spawn a watcher child for every repo
-        for repo in targets.values():
-            self._start_watcher(repo)
-
-        # Track current state
+        # Track current state before spawning: the manifest child logs it.
         self._current_repos = targets
+
+        # Spawn the watchers: one consolidated manifest child, or one child
+        # per repo.
+        if self._config.consolidate:
+            self._write_watch_manifest(targets)
+            self._start_manifest_watcher()
+        else:
+            for repo in targets.values():
+                self._start_watcher(repo)
 
         # Persist child PIDs to disk for cross-process status queries
         self._save_state()
@@ -1375,10 +1438,34 @@ class WatchDaemon:
             self.stop_health_checker()
 
             with self._lock:
-                for alias, proc in list(self._children.items()):
+                # Signal every watcher before waiting for any, so that stalled
+                # ones share one grace period instead of taking one each.
+                failure: Exception | None = None
+                for alias, proc in self._children.items():
+                    try:
+                        if proc.poll() is None:
+                            proc.terminate()
+                    except Exception as exc:
+                        logger.exception("Failed to signal watcher '%s'", alias)
+                        failure = failure or exc
+                deadline = time.monotonic() + _CHILD_STOP_GRACE_SECONDS
+                for alias, proc in self._children.items():
                     repo = self._current_repos.get(alias)
-                    self._terminate_child(alias, proc, repo.path if repo else None)
+                    try:
+                        self._terminate_child(
+                            alias, proc, repo.path if repo else None, deadline=deadline
+                        )
+                    except Exception as exc:
+                        logger.exception("Failed to stop watcher '%s'", alias)
+                        failure = failure or exc
+                if failure is not None:
+                    raise failure
                 self._children.clear()
+                if self._manifest_child is not None:
+                    manifest, self._manifest_child = self._manifest_child, None
+                    self._terminate_child("__manifest__", manifest, None)
+                    for repo in self._current_repos.values():
+                        clear_watch_health(repo.path)
 
             self._current_repos.clear()
             self._clear_state()
@@ -1405,6 +1492,17 @@ class WatchDaemon:
             self._config = new_config
 
         desired = _watch_targets(self._config.repos, self._checkout_activity)
+        if not self._config.consolidate:
+            self._restarts.pop("__manifest__", None)
+        if not self._config.consolidate and self._manifest_child is not None:
+            # Leaving consolidated mode: its child owned every repository, so
+            # the per-repo start below has to see them all as new.
+            with self._lock:
+                manifest, self._manifest_child = self._manifest_child, None
+                self._terminate_child("__manifest__", manifest, None)
+                for repo in self._current_repos.values():
+                    clear_watch_health(repo.path)
+                self._current_repos.clear()
         current: set[str] = set(self._current_repos.keys())
 
         to_add: set[str] = desired.keys() - current
@@ -1414,8 +1512,22 @@ class WatchDaemon:
             for alias in desired.keys() & current
             if desired[alias] != self._current_repos[alias]
         }
-        if not (to_add or to_remove or to_update):
+        if not (to_add or to_remove or to_update) and not self._config.consolidate:
             return
+
+        # Drop removed repos first: an initial build can take an hour, and
+        # until then the health check would keep restarting their watchers.
+        if to_remove and not self._config.consolidate:
+            with self._lock:
+                if self._health_stop.is_set():
+                    return
+                for alias in to_remove:
+                    proc = self._children.pop(alias, None)
+                    if proc is not None:
+                        self._terminate_child(alias, proc, self._current_repos[alias].path)
+                    self._restarts.pop(alias, None)
+                    del self._current_repos[alias]
+                self._save_state()
 
         # Register new/updated repos and build graphs *before* acquiring
         # the lock so that long-running builds don't block health checks.
@@ -1437,17 +1549,19 @@ class WatchDaemon:
                     return
                 self._initial_build(repo)
 
+        if self._config.consolidate:
+            self._reconcile_manifest(desired, to_remove)
+            logger.info(
+                "Reconcile complete (manifest) — added: %d, removed: %d, updated: %d",
+                len(to_add),
+                len(to_remove),
+                len(to_update),
+            )
+            return
+
         with self._lock:
             if self._health_stop.is_set():
                 return
-            # Remove stale watchers
-            for alias in to_remove:
-                proc = self._children.pop(alias, None)
-                if proc is not None:
-                    self._terminate_child(alias, proc, self._current_repos[alias].path)
-                self._restarts.pop(alias, None)
-                del self._current_repos[alias]
-
             # Add new watchers
             for alias in to_add:
                 repo = desired[alias]
@@ -1493,6 +1607,9 @@ class WatchDaemon:
                 for alias, repo in self._current_repos.items():
                     proc = self._children.get(alias)
                     alive = proc is not None and proc.poll() is None
+                    resident, swapped = (
+                        _process_memory(proc.pid) if proc is not None else (0, 0)
+                    )
                     repos.append(
                         {
                             "alias": alias,
@@ -1500,16 +1617,43 @@ class WatchDaemon:
                             "alive": alive,
                             "pid": proc.pid if proc is not None else None,
                             "restarts": self.restart_count(alias),
+                            "rss_bytes": resident,
+                            "swap_bytes": swapped,
+                            **_health_fields(repo.path, alive),
+                        }
+                    )
+            elif self._manifest_child is not None:
+                # In-process consolidated mode: one child covers every repo.
+                alive = self._manifest_child.poll() is None
+                resident, swapped = _process_memory(self._manifest_child.pid)
+                for alias, repo in self._current_repos.items():
+                    repos.append(
+                        {
+                            "alias": alias,
+                            "path": repo.path,
+                            "alive": alive,
+                            "pid": self._manifest_child.pid,
+                            "restarts": self.restart_count("__manifest__"),
+                            "rss_bytes": resident,
+                            "swap_bytes": swapped,
                             **_health_fields(repo.path, alive),
                         }
                     )
             else:
-                # Cross-process: read persisted state from disk
+                # Cross-process: read persisted state from disk. One PID can
+                # cover several rows (the manifest child), so measure each once.
                 state = load_state(self._state_path)
+                measured: dict[int, tuple[int, int]] = {}
                 for repo in self._config.repos:
                     entry = state.get(repo.alias, {})
                     pid: int | None = entry.get("pid")
                     alive = pid is not None and _is_pid_alive(pid)
+                    if pid is None:
+                        resident, swapped = 0, 0
+                    else:
+                        if pid not in measured:
+                            measured[pid] = _process_memory(pid)
+                        resident, swapped = measured[pid]
                     repos.append(
                         {
                             "alias": repo.alias,
@@ -1517,13 +1661,25 @@ class WatchDaemon:
                             "alive": alive,
                             "pid": pid,
                             "restarts": self.restart_count(repo.alias),
+                            "rss_bytes": resident,
+                            "swap_bytes": swapped,
                             **_health_fields(repo.path, alive),
                         }
                     )
+        resident = sum(row["rss_bytes"] for row in repos)
+        swapped = sum(row["swap_bytes"] for row in repos)
+        budget = self._config.memory_budget_mib * 1024 * 1024
         return {
             "session_name": self._config.session_name,
             "running": True,
             "repos": repos,
+            "memory": {
+                "rss_bytes": resident,
+                "swap_bytes": swapped,
+                "total_bytes": resident + swapped,
+                "budget_bytes": budget,
+                "over_budget": budget > 0 and resident + swapped > budget,
+            },
         }
 
     # ------------------------------------------------------------------
@@ -1595,6 +1751,17 @@ class WatchDaemon:
                     logger.exception("Periodic worktree reconciliation failed")
             self._check_health()
 
+    def _record_death(self, alias: str) -> None:
+        """Forget earlier failures when the watcher that just died ran long enough.
+
+        Called when a death is first seen: the time until the next restart is
+        waiting, not uptime, and must not make a failing watcher look healthy.
+        """
+        state = self._restarts.setdefault(alias, {"count": 0, "next_attempt": 0.0})
+        started_at = state.pop("started_at", None)
+        if started_at is not None and time.monotonic() - started_at >= _RESTART_HEALTHY_SECONDS:
+            state["count"] = 0
+
     def _restart_delay(self, alias: str) -> float:
         """Seconds to wait before the next restart of *alias*.
 
@@ -1604,10 +1771,6 @@ class WatchDaemon:
         watcher has stayed up long enough to count as healthy.
         """
         state = self._restarts.setdefault(alias, {"count": 0, "next_attempt": 0.0})
-        started_at = state.get("started_at")
-        if isinstance(started_at, (int, float)):
-            if time.monotonic() - started_at >= _RESTART_HEALTHY_SECONDS:
-                state["count"] = 0
         state["count"] = int(state["count"]) + 1
         delay = min(
             _RESTART_BACKOFF_BASE * (2 ** (state["count"] - 1)),
@@ -1619,6 +1782,80 @@ class WatchDaemon:
         """How many times *alias* has been restarted since it was last healthy."""
         return int(self._restarts.get(alias, {}).get("count", 0))
 
+    def _reconcile_manifest(
+        self,
+        desired: dict[str, WatchRepo],
+        removed: set[str],
+    ) -> None:
+        """Rewrite the manifest and keep its one child alive.
+
+        ``watch --manifest`` reloads the file on its own, so a changed watch
+        set is published atomically and the running child adopts it. The first
+        child starts here; the health check restarts a dead one, because only
+        it applies the restart delay. Per-repository health still comes from
+        the files each manifest thread publishes.
+        """
+        with self._lock:
+            if self._health_stop.is_set():
+                return
+            for alias in removed:
+                repo = self._current_repos.get(alias)
+                if repo is not None:
+                    clear_watch_health(repo.path)
+            if desired != self._current_repos or not self._manifest_path.is_file():
+                self._write_watch_manifest(desired)
+                self._current_repos = dict(desired)
+            # Migrate away from per-repo children left by an earlier mode.
+            for alias, proc in list(self._children.items()):
+                repo = self._current_repos.get(alias)
+                try:
+                    self._terminate_child(alias, proc, repo.path if repo else None)
+                except Exception:
+                    logger.exception("Failed to terminate legacy watcher '%s'", alias)
+            self._children.clear()
+            if self._manifest_child is None and "__manifest__" not in self._restarts:
+                self._start_manifest_watcher()
+            self._save_state()
+
+    def _check_manifest_health(self) -> None:
+        """Restart the manifest child when dead; report stalled repositories."""
+        restarted = False
+        with self._lock:
+            proc = self._manifest_child
+            if proc is None or proc.poll() is not None:
+                if proc is not None:
+                    self._record_death("__manifest__")
+                self._manifest_child = None
+                now = time.monotonic()
+                state = self._restarts.setdefault(
+                    "__manifest__", {"count": 0, "next_attempt": 0.0}
+                )
+                if now >= float(state.get("next_attempt", 0.0)):
+                    delay = self._restart_delay("__manifest__")
+                    state["next_attempt"] = now + delay
+                    logger.warning(
+                        "Manifest watcher is dead — restarting (attempt %d, "
+                        "next retry no sooner than %.0fs)",
+                        self.restart_count("__manifest__"),
+                        delay,
+                    )
+                    self._start_manifest_watcher()
+                    restarted = True
+            for alias, repo in self._current_repos.items():
+                health = read_watch_health(repo.path)
+                if health is not None and health.get("stalled"):
+                    age = health.get("age")
+                    logger.warning(
+                        "Watcher for '%s' is running but stalled "
+                        "(observer_alive=%s, last heartbeat %s) — "
+                        "the graph is not being updated",
+                        alias,
+                        health.get("observer_alive"),
+                        f"{age:.0f}s ago" if isinstance(age, (int, float)) else "unknown",
+                    )
+        if restarted:
+            self._save_state()
+
     def _check_health(self) -> None:
         """Check each watcher child and restart if dead.
 
@@ -1629,11 +1866,16 @@ class WatchDaemon:
         exits on its own when it detects that, and restarting on a stale
         heartbeat alone risks a restart loop.
         """
+        if self._config.consolidate:
+            self._check_manifest_health()
+            return
         restarted = False
         with self._lock:
             for alias, repo in list(self._current_repos.items()):
                 proc = self._children.get(alias)
                 if proc is None or proc.poll() is not None:
+                    if proc is not None:
+                        self._record_death(alias)
                     self._children.pop(alias, None)
                     if self._existing_watcher(repo) is not None:
                         continue
@@ -1773,12 +2015,25 @@ class WatchDaemon:
         running in a separate process can determine which watchers are alive.
         """
         state: dict[str, dict[str, Any]] = {}
-        for alias, proc in self._children.items():
-            repo = self._current_repos.get(alias)
-            state[alias] = {
-                "pid": proc.pid,
-                "path": repo.path if repo else "",
-            }
+        if self._config.consolidate and self._manifest_child is None:
+            # No consolidated child means nothing is running: an old state
+            # file would keep reporting live PIDs that no longer exist.
+            self._clear_state()
+            return
+        if self._config.consolidate and self._manifest_child is not None:
+            for alias, repo in self._current_repos.items():
+                state[alias] = {
+                    "pid": self._manifest_child.pid,
+                    "path": repo.path,
+                    "manifest": True,
+                }
+        else:
+            for alias, proc in self._children.items():
+                repo = self._current_repos.get(alias)
+                state[alias] = {
+                    "pid": proc.pid,
+                    "path": repo.path if repo else "",
+                }
         try:
             self._state_path.parent.mkdir(parents=True, exist_ok=True)
             self._state_path.write_text(json.dumps(state), encoding="utf-8")
@@ -1812,6 +2067,82 @@ class WatchDaemon:
             return None  # our own child, already accounted for
         return pid if is_our_watcher(pid, repo.path) else None
 
+    def _write_watch_manifest(self, targets: dict[str, WatchRepo]) -> None:
+        """Publish the whole watch set atomically for ``watch --manifest``."""
+        entries = [
+            {
+                "repo": repo.path,
+                "data_dir": repo.data_dir
+                or str(Path(repo.path) / ".code-review-graph"),
+            }
+            for repo in sorted(targets.values(), key=lambda item: item.alias)
+        ]
+        self._manifest_path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = self._manifest_path.with_suffix(".tmp")
+        temporary.write_text(
+            json.dumps({"repos": entries}, indent=2) + "\n", encoding="utf-8"
+        )
+        os.replace(temporary, self._manifest_path)
+
+    def _start_manifest_watcher(self) -> None:
+        """Spawn the single ``watch --manifest`` child for the whole set."""
+        crg_bin = shutil.which("code-review-graph")
+        if crg_bin:
+            command: list[str] = [
+                crg_bin,
+                "watch",
+                "--manifest",
+                str(self._manifest_path),
+            ]
+        else:
+            command = [
+                sys.executable,
+                "-m",
+                "code_review_graph",
+                "watch",
+                "--manifest",
+                str(self._manifest_path),
+            ]
+        log_path = self._config.log_dir / "manifest.log"
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            log_fd = open(log_path, "ab")  # noqa: SIM115
+        except OSError:
+            logger.exception("Failed to open manifest watcher log %s", log_path)
+            self._manifest_child = None
+            return
+        proc: subprocess.Popen[bytes] | None = None
+        try:
+            proc = subprocess.Popen(
+                command,
+                cwd=str(self._manifest_path.parent),
+                env=dict(os.environ),
+                stdout=log_fd,
+                stderr=subprocess.STDOUT,
+                stdin=subprocess.DEVNULL,
+            )
+            if self._windows_job is not None:
+                self._windows_job.assign(proc)
+        except Exception:
+            # The health checker owns retrying: a failed spawn is a logged
+            # state, never an exception that kills start() or the checker.
+            logger.exception("Failed to start manifest watcher")
+            if proc is not None and proc.poll() is None:
+                proc.kill()
+            self._manifest_child = None
+            return
+        finally:
+            log_fd.close()
+        self._manifest_child = proc
+        self._restarts.setdefault("__manifest__", {"count": 0, "next_attempt": 0.0})
+        self._restarts["__manifest__"]["started_at"] = time.monotonic()
+        logger.info(
+            "Started manifest watcher (PID %d) for %d repo(s) — log: %s",
+            proc.pid,
+            len(self._current_repos),
+            log_path,
+        )
+
     def _start_watcher(self, repo: WatchRepo) -> None:
         """Spawn a child process running ``code-review-graph watch`` for *repo*."""
         existing = self._existing_watcher(repo)
@@ -1822,6 +2153,13 @@ class WatchDaemon:
                 "a crashed daemon.",
                 repo.alias,
                 existing,
+            )
+            return
+        if not Path(repo.path).is_dir():
+            logger.warning(
+                "Not starting a watcher for '%s': its checkout %s is missing",
+                repo.alias,
+                repo.path,
             )
             return
 
@@ -1915,26 +2253,33 @@ class WatchDaemon:
         alias: str,
         proc: subprocess.Popen[bytes],
         repo_path: str | None = None,
+        *,
+        deadline: float | None = None,
     ) -> None:
         """Gracefully terminate a child process (SIGTERM, then SIGKILL).
 
+        A caller that already sent SIGTERM passes the monotonic *deadline* it
+        shares between its children; without one, the signal is sent here.
+
         The child clears its own health file on SIGTERM, but a killed or
         already-dead one cannot, and a leftover file reads as a stalled
-        watcher forever — so the reaper clears it too.
+        watcher forever — so the reaper clears it too, once the child is gone
+        and cannot publish another heartbeat. A child that could not be
+        stopped keeps its file, and so does a live replacement.
         """
+        if proc.poll() is None:
+            logger.info("Terminating watcher '%s' (PID %d)", alias, proc.pid)
+            if deadline is None:
+                proc.terminate()
+                deadline = time.monotonic() + _CHILD_STOP_GRACE_SECONDS
+            try:
+                proc.wait(timeout=max(0.0, deadline - time.monotonic()))
+            except subprocess.TimeoutExpired:
+                logger.warning("Watcher '%s' did not stop — sending SIGKILL", alias)
+                proc.kill()
+                proc.wait(timeout=_CHILD_STOP_GRACE_SECONDS)
         if repo_path:
-            clear_watch_health(repo_path)
-        if proc.poll() is not None:
-            return  # already dead
-
-        logger.info("Terminating watcher '%s' (PID %d)", alias, proc.pid)
-        proc.terminate()
-        try:
-            proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            logger.warning("Watcher '%s' did not stop — sending SIGKILL", alias)
-            proc.kill()
-            proc.wait(timeout=5)
+            _clear_health_left_by(repo_path, proc.pid)
 
     def _initial_build(self, repo: WatchRepo) -> None:
         """Run a one-off graph build for a repo that has no database yet."""

@@ -37,8 +37,8 @@ from .graph import GraphStore
 from .incremental import (
     _WATCH_STOP_TIMEOUT,
     _WATCH_TICK_SECONDS,
-    _WatchPublicationSupersededError,
     _wait_for_watch_write_lock,
+    _WatchPublicationSupersededError,
     watch,
 )
 from .locking import WriteLock
@@ -352,6 +352,7 @@ def watch_set(
 
     from .incremental import _watch_health_path, _WatchSupervisor
     from .shared_seed import SeedUnavailableError
+    from .watch_registry import set_manifest_roots
 
     def run(watcher: _Watcher) -> None:
         store: GraphStore | None = None
@@ -375,7 +376,8 @@ def watch_set(
                                 try:
                                     if not slot.cancel.is_set():
                                         store = GraphStore(
-                                            shared, checkout=watcher.target.repo, view_seed=False,
+                                            shared, checkout=watcher.target.repo,
+                                            view_seed=False, watch_cache=True,
                                         )
                                         if watcher.stop.is_set():
                                             retired, store = store, None
@@ -397,7 +399,7 @@ def watch_set(
                         )
             else:
                 store = GraphStore(watcher.target.data_dir / _DATABASE_NAME)
-            while not watcher.stop.is_set():
+            while store is not None and not watcher.stop.is_set():
                 slot = watcher.slot
                 try:
                     watch(
@@ -489,6 +491,9 @@ def watch_set(
         # A repository still unwinding keeps its graph until it is reaped.
         pending = [target for repo, target in desired.items()
                    if repo not in watchers and repo not in unwinding]
+        set_manifest_roots(
+            str(repo) for repo in desired if repo not in watchers or not watchers[repo].removed
+        )
         for target in pending:
             start(target)
 
@@ -570,5 +575,6 @@ def watch_set(
                 # logged so it is not lost.
                 logger.error("Stopping the watchers also failed: %s", problem)
         finally:
+            set_manifest_roots(())
             if previous_handler is not None:
                 signal.signal(signal.SIGTERM, previous_handler)

@@ -1120,6 +1120,27 @@ def test_update_missing_graph_requires_explicit_build(
             postprocess="none",
         )
 
+    # The refused update took the write lock, so its directory must be ignored.
+    assert _git_ok(repo, "status", "--porcelain").stdout == ""
+
+
+def test_update_migrates_a_legacy_graph(tmp_path: Path) -> None:
+    repo = _init_repo(tmp_path)
+    build_or_update_graph(full_rebuild=True, repo_root=str(repo), postprocess="none")
+    graph_path = repo / ".code-review-graph" / "graph.db"
+    legacy_path = repo / ".code-review-graph.db"
+    graph_path.rename(legacy_path)
+    _commit_file(repo, "beta")
+
+    result = build_or_update_graph(
+        full_rebuild=False, repo_root=str(repo), base="HEAD~1", postprocess="none"
+    )
+
+    assert result["build_type"] == "incremental"
+    assert result["changed_files"] == ["beta.py"]
+    assert graph_path.is_file()
+    assert not legacy_path.exists()
+
 
 def test_update_rejects_existing_empty_graph(
     tmp_path: Path,

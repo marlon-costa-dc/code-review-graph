@@ -95,6 +95,7 @@ def _handle_start(args: argparse.Namespace) -> None:
 def _handle_stop(_args: argparse.Namespace) -> None:
     """Stop the running daemon process, and anything it left behind."""
     from .daemon import (
+        DAEMON_STOP_SECONDS,
         clear_pid,
         is_daemon_running,
         pid_alive,
@@ -140,8 +141,8 @@ def _handle_stop(_args: argparse.Namespace) -> None:
         return
 
     try:
-        # Wait up to 5 seconds for process to die.
-        for _ in range(50):
+        # Killing the daemon while it still stops its watchers orphans them.
+        for _ in range(int(DAEMON_STOP_SECONDS * 10)):
             if not pid_alive(pid):
                 stopped = True
                 break
@@ -219,6 +220,7 @@ def _format_age(seconds: float | None) -> str:
 def _handle_status(_args: argparse.Namespace) -> None:
     """Show daemon status and configuration."""
     from .daemon import (
+        _process_memory,
         find_orphaned_watchers,
         is_daemon_running,
         load_config,
@@ -267,10 +269,13 @@ def _handle_status(_args: argparse.Namespace) -> None:
             f"{'-' * 6}  {'-' * 40}"
         )
         stalled = False
+        measured: dict[int, tuple[int, int]] = {}
         for repo in config.repos:
             entry = state.get(repo.alias, {})
             child_pid: int | None = entry.get("pid")
             alive = child_pid is not None and pid_alive(child_pid)
+            if alive and child_pid is not None and child_pid not in measured:
+                measured[child_pid] = _process_memory(child_pid)
             status_str = "alive" if alive else "dead"
             pid_str = str(child_pid) if child_pid is not None else "-"
             health = read_watch_health(repo.path)
@@ -286,6 +291,20 @@ def _handle_status(_args: argparse.Namespace) -> None:
                 f"  {repo.alias:<{alias_width}}  {status_str:<8}  {watcher:<8}  "
                 f"{pid_str:<8}  {event_str:<6}  {repo.path}"
             )
+        resident = sum(value[0] for value in measured.values())
+        swapped = sum(value[1] for value in measured.values())
+        total = resident + swapped
+        budget = config.memory_budget_mib * 1024 * 1024
+        line = (
+            f"  memory: {total / 2**30:.1f} GiB "
+            f"(resident {resident / 2**30:.1f} + swap {swapped / 2**30:.1f})"
+        )
+        if budget:
+            line += (
+                f", budget {budget / 2**30:.1f} GiB - "
+                f"{'OVER BUDGET' if total > budget else 'within budget'}"
+            )
+        print(line)
         if stalled:
             print()
             print(

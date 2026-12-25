@@ -197,6 +197,8 @@ def publish(
             generation = conn.execute(
                 "INSERT INTO crg_graph_generations (digest) VALUES (?)", (key,),
             ).lastrowid
+            if generation is None:
+                raise RuntimeError(f"SQLite returned no id for the new generation of {root}")
             _write_members(conn, generation, records, payloads)
         else:
             generation = row[0]
@@ -232,21 +234,22 @@ def _retire(conn: Connection, generation: int) -> None:
         "SELECT 1 FROM crg_generation_bindings WHERE generation_id=?", (generation,),
     ).fetchone():
         return
-    payloads = [row[0] for row in conn.execute(
-        "SELECT payload_id FROM crg_generation_members WHERE generation_id=?", (generation,),
-    )]
+    # Adjacent generations usually share nearly every payload. Only retain
+    # IDs that will lose their last reference when this generation is removed.
+    orphans = conn.execute(
+        "SELECT old.payload_id FROM crg_generation_members AS old "
+        "WHERE old.generation_id=? AND NOT EXISTS ("
+        "SELECT 1 FROM crg_generation_members AS other "
+        "WHERE other.payload_id=old.payload_id AND other.generation_id<>old.generation_id)",
+        (generation,),
+    ).fetchall()
     for table, column in (
         ("crg_generation_members", "generation_id"),
         ("crg_generation_unbound", "generation_id"),
         ("crg_graph_generations", "id"),
     ):
         conn.execute(f"DELETE FROM {table} WHERE {column}=?", (generation,))
-    # Payloads shared with any other generation stay interned.
-    conn.executemany(
-        "DELETE FROM crg_generation_payloads WHERE id=? AND NOT EXISTS "
-        "(SELECT 1 FROM crg_generation_members WHERE payload_id=?)",
-        ((payload, payload) for payload in payloads),
-    )
+    conn.executemany("DELETE FROM crg_generation_payloads WHERE id=?", orphans)
 
 
 def _binding(conn: Connection, root: Path, ref: str) -> tuple[int, str, str]:
@@ -410,7 +413,9 @@ def _publish_vector_projection(conn: Connection, checkout: bytes, ref: str) -> N
         )
 
 
-def publish_projections(conn: Connection, root: Path, ref: str) -> None:
+def publish_projections(
+    conn: Connection, root: Path, ref: str, *, communities_only: bool = False,
+) -> None:
     """Record the native search and flow state for the just-published binding."""
     conn.execute("""
         CREATE TABLE IF NOT EXISTS crg_generation_projections (
@@ -430,7 +435,8 @@ def publish_projections(conn: Connection, root: Path, ref: str) -> None:
         "ON crg_generation_projection_vectors(payload_id)",
     )
     checkout = _checkout_key(root)
-    _publish_vector_projection(conn, checkout, ref)
+    if not communities_only:
+        _publish_vector_projection(conn, checkout, ref)
     level = conn.execute(
         "SELECT value FROM metadata WHERE key='postprocess_level'",
     ).fetchone()
@@ -464,8 +470,9 @@ def publish_projections(conn: Connection, root: Path, ref: str) -> None:
     ).fetchone()
     conn.execute(
         "INSERT INTO crg_generation_projections VALUES (?, ?, ?) "
-        "ON CONFLICT(checkout, ref) DO UPDATE SET data=excluded.data",
-        (_checkout_key(root), ref, json.dumps(
+        "ON CONFLICT(checkout, ref) DO UPDATE SET data=excluded.data "
+        "WHERE data IS NOT excluded.data",
+        (checkout, ref, json.dumps(
             {
                 "flows": flows, "fts": bool(level and level[0] in ("full", "minimal")),
                 "communities": communities, "community_members": members,

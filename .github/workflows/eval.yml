@@ -6,8 +6,6 @@ name: Weekly Eval
 # co-change baseline has enough history to set thresholds against.
 
 on:
-  schedule:
-    - cron: "23 6 * * 1"  # Mondays 06:23 UTC (off-minute to dodge load spikes)
   workflow_dispatch:
 
 permissions:

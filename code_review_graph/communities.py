@@ -17,8 +17,11 @@ from pathlib import Path
 from typing import Any
 
 from .constants import env_int
-from .graph import GraphEdge, GraphNode, GraphStore, _sanitize_name
+from .graph import GraphEdge, GraphStore, _sanitize_name
 
+_CommunityNode = namedtuple(
+    "_CommunityNode", ("kind", "name", "qualified_name", "file_path", "language", "is_test"),
+)
 _CommunityEdge = namedtuple("_CommunityEdge", ("kind", "source_qualified", "target_qualified"))
 
 # Fixed seed for igraph's RNG so Leiden community detection is reproducible
@@ -123,18 +126,18 @@ _COMMON_WORDS = frozenset(
 # ---------------------------------------------------------------------------
 
 
-def _is_test_node(node: GraphNode) -> bool:
+def _is_test_node(node: _CommunityNode) -> bool:
     """Return whether a graph node represents test code."""
     return node.kind == "Test" or node.is_test
 
 
-def _naming_members(members: list[GraphNode]) -> list[GraphNode]:
+def _naming_members(members: list[_CommunityNode]) -> list[_CommunityNode]:
     """Prefer production nodes as the source of community name vocabulary."""
     production_members = [member for member in members if not _is_test_node(member)]
     return production_members or members
 
 
-def _generate_community_name(members: list[GraphNode]) -> str:
+def _generate_community_name(members: list[_CommunityNode]) -> str:
     """Generate a meaningful name for a community of nodes.
 
     Algorithm:
@@ -196,7 +199,7 @@ def _extract_file_prefix(file_paths: list[str]) -> str:
     return _to_slug(top_part)
 
 
-def _extract_keywords(members: list[GraphNode]) -> list[str]:
+def _extract_keywords(members: list[_CommunityNode]) -> list[str]:
     """Extract the most frequent meaningful keywords from member names."""
     word_counts: Counter[str] = Counter()
     for m in members:
@@ -314,10 +317,10 @@ def _compute_cohesion(
 
 def _reassign_test_nodes(
     clusters: list[list[int]],
-    idx_to_node: dict[int, GraphNode],
+    idx_to_node: dict[int, _CommunityNode],
     qn_to_idx: dict[str, int],
     edges: Sequence[GraphEdge | _CommunityEdge],
-    resolution_nodes: list[GraphNode] | None = None,
+    resolution_nodes: list[_CommunityNode] | None = None,
 ) -> list[list[int]]:
     """Move tests to the community containing most unique tested subjects.
 
@@ -419,7 +422,7 @@ def _load_igraph() -> bool:
 
 
 def _detect_leiden(
-    nodes: list[GraphNode],
+    nodes: list[_CommunityNode],
     edges: Sequence[GraphEdge | _CommunityEdge],
     min_size: int,
     adj: dict[str, list[str]] | None = None,
@@ -434,7 +437,7 @@ def _detect_leiden(
         return []
 
     qn_to_idx: dict[str, int] = {}
-    idx_to_node: dict[int, GraphNode] = {}
+    idx_to_node: dict[int, _CommunityNode] = {}
     for i, node in enumerate(nodes):
         qn_to_idx[node.qualified_name] = i
         idx_to_node[i] = node
@@ -505,7 +508,7 @@ def _detect_leiden(
         edges,
     )
 
-    pending: list[tuple[list[GraphNode], set[str]]] = []
+    pending: list[tuple[list[_CommunityNode], set[str]]] = []
     for cluster_ids in clusters:
         if len(cluster_ids) < min_size:
             continue
@@ -546,7 +549,7 @@ def _detect_leiden(
 
 
 def _detect_file_based(
-    nodes: list[GraphNode],
+    nodes: list[_CommunityNode],
     edges: Sequence[GraphEdge | _CommunityEdge],
     min_size: int,
     adj: dict[str, list[str]] | None = None,
@@ -573,8 +576,8 @@ def _detect_file_based(
             else:
                 break
 
-    def _group_at_depth(depth: int) -> dict[str, list[GraphNode]]:
-        groups: dict[str, list[GraphNode]] = defaultdict(list)
+    def _group_at_depth(depth: int) -> dict[str, list[_CommunityNode]]:
+        groups: dict[str, list[_CommunityNode]] = defaultdict(list)
         for n in nodes:
             parts = n.file_path.replace("\\", "/").split("/")
             dir_parts = [p for p in parts[:-1] if p]
@@ -602,7 +605,7 @@ def _detect_file_based(
     # sets so we can batch-compute all cohesions in a single O(edges) pass.
     # Without this, per-community cohesion is O(edges * files), which makes
     # community detection effectively hang on large repos.
-    pending: list[tuple[str, list[GraphNode], set[str]]] = []
+    pending: list[tuple[str, list[_CommunityNode], set[str]]] = []
     for dir_path, members in by_dir.items():
         if len(members) < min_size:
             continue
@@ -640,7 +643,7 @@ def _detect_file_based(
 
 def _split_oversized(
     communities: list[dict],
-    nodes: list[GraphNode],
+    nodes: list[_CommunityNode],
     edges: Sequence[GraphEdge | _CommunityEdge],
     threshold_pct: float = 0.25,
     min_split_size: int = 10,
@@ -780,7 +783,7 @@ def _split_oversized(
 
 def _dedupe_community_names(
     communities: list[dict[str, Any]],
-    nodes: list[GraphNode],
+    nodes: list[_CommunityNode],
 ) -> None:
     """Disambiguate exact duplicate names while keeping the largest unchanged."""
     communities_by_name: dict[str, list[tuple[int, dict[str, Any]]]] = defaultdict(list)
@@ -858,10 +861,16 @@ def detect_communities(store: GraphStore, min_size: int = 2) -> list[dict[str, A
         _CommunityEdge(row[0], row[1], row[2])
         for row in store._conn.execute(
             "SELECT kind, source_qualified, target_qualified FROM edges"
-        ).fetchall()
+        )
     ]
-    # Gather all nodes (exclude File nodes to focus on code entities)
-    unique_nodes = store.get_all_nodes(exclude_files=True)
+    # Keep signatures, docstrings and parser metadata out of the partitioner.
+    unique_nodes = [
+        _CommunityNode(*row)
+        for row in store._conn.execute(
+            "SELECT kind, name, qualified_name, file_path, COALESCE(language, ''), is_test "
+            "FROM nodes WHERE kind != 'File' ORDER BY id"
+        )
+    ]
 
     logger.debug(
         "Loaded %d unique nodes, %d edges",
@@ -1068,8 +1077,7 @@ def incremental_detect_communities(
 def store_communities(store: GraphStore, communities: list[dict[str, Any]]) -> int:
     """Store detected communities in the database.
 
-    Clears existing communities and community_id assignments, then inserts
-    the new communities and updates node community_id references.
+    Retain identical community rows and write only changed assignments.
 
     Args:
         store: The GraphStore instance.
@@ -1078,48 +1086,55 @@ def store_communities(store: GraphStore, communities: list[dict[str, Any]]) -> i
     Returns:
         Number of communities stored.
     """
-    # NOTE: store_communities uses _conn directly because it performs
-    # multi-statement batch writes (DELETE + INSERT loop + UPDATE loop)
-    # that are tightly coupled to the DB transaction lifecycle.
     conn = store._conn
 
     if conn.in_transaction:
         logger.warning("Rolling back uncommitted transaction before BEGIN IMMEDIATE")
         conn.rollback()
-    # Wrap in explicit transaction so the DELETE + INSERT + UPDATE
-    # sequence is atomic — no partial community data on crash.
+    # Publish the communities and their membership in one transaction.
     conn.execute("BEGIN IMMEDIATE")
     try:
-        conn.execute("DELETE FROM communities")
-        conn.execute("UPDATE nodes SET community_id = NULL")
+        existing: dict[tuple[Any, ...], list[int]] = defaultdict(list)
+        for row in conn.execute(
+            "SELECT id, name, level, cohesion, size, dominant_language, description, "
+            "parent_id FROM communities"
+        ):
+            existing[tuple(row)[1:]].append(row[0])
 
-        count = 0
+        assignments: dict[str, int] = {}
         for comm in communities:
-            cursor = conn.execute(
-                """INSERT INTO communities
-                   (name, level, cohesion, size, dominant_language, description)
-                   VALUES (?, ?, ?, ?, ?, ?)""",
-                (
-                    comm["name"],
-                    comm.get("level", 0),
-                    comm.get("cohesion", 0.0),
-                    comm["size"],
-                    comm.get("dominant_language", ""),
-                    comm.get("description", ""),
-                ),
+            values = (
+                comm["name"], comm.get("level", 0), comm.get("cohesion", 0.0),
+                comm["size"], comm.get("dominant_language", ""), comm.get("description", ""),
             )
-            community_id = cursor.lastrowid
-
-            # Batch update community_id on member nodes
-            member_qns = comm.get("members", [])
-            for j in range(0, len(member_qns), _SQL_BATCH):
-                batch = member_qns[j : j + _SQL_BATCH]
-                placeholders = ",".join("?" * len(batch))
-                conn.execute(
-                    f"UPDATE nodes SET community_id = ? WHERE qualified_name IN ({placeholders})",  # nosec B608
-                    [community_id] + batch,
+            matches = existing.get((*values, None))
+            if matches:
+                community_id = matches.pop()
+            else:
+                cursor = conn.execute(
+                    """INSERT INTO communities
+                       (name, level, cohesion, size, dominant_language, description)
+                       VALUES (?, ?, ?, ?, ?, ?)""",
+                    values,
                 )
-            count += 1
+                community_id = cursor.lastrowid
+                assert community_id is not None
+            assignments.update(dict.fromkeys(comm.get("members", []), community_id))
+
+        # Qualifiers are unique. Compare before writing to keep unchanged
+        # node and index pages out of the shared database's WAL.
+        changes = []
+        for node_id, name, previous in conn.execute(
+            "SELECT id, qualified_name, community_id FROM nodes"
+        ):
+            current = assignments.get(name)
+            if previous != current:
+                changes.append((current, node_id))
+        conn.executemany("UPDATE nodes SET community_id=? WHERE id=?", changes)
+        conn.executemany(
+            "DELETE FROM communities WHERE id=?",
+            ((key,) for ids in existing.values() for key in ids),
+        )
 
         # Recorded in the same transaction as the communities it describes,
         # so the two cannot disagree. Communities from a caller that does not
@@ -1140,7 +1155,7 @@ def store_communities(store: GraphStore, communities: list[dict[str, Any]]) -> i
     except BaseException:
         conn.rollback()
         raise
-    return count
+    return len(communities)
 
 
 def get_communities(

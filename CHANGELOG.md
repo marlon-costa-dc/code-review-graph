@@ -1,5 +1,29 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+
+- In shared-database mode, a checkout that changes during its first refresh
+  no longer holds the startup slot of `watch --manifest` until it stops
+  changing. It goes back to the queue, and the other checkouts start.
+- `watch --manifest` with a shared database no longer stops every watcher
+  with `database schema is locked` or `database table is locked` when one
+  checkout starts while another changes the database schema. The starting
+  checkout waits for the write lock.
+- An `update` refused because the repository has no graph no longer leaves an
+  untracked `.code-review-graph/write.lock`: the data directory gets its inner
+  `.gitignore` before the refusal.
+- An `update` in a repository that only has the legacy
+  `.code-review-graph.db` moves it into the data directory and updates it,
+  instead of asking for a new build.
+- With one watcher process per repository, `crg-daemon` stops the watcher of a
+  repository removed from its configuration before it runs the initial builds
+  of the new ones, not after them.
+- `crg-daemon` no longer spawns a watcher in a directory that does not exist.
+- The restart delay of a watcher that keeps failing grows to its maximum and
+  stays there. The wait itself used to count as uptime and reset the delay.
+
 ## [2.4.0-dc.15] - 2026-12-03
 
 ### Fixed

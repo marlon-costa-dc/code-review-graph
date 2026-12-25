@@ -848,7 +848,6 @@ def test_wheel_installs_and_runs_on_the_declared_python_floor(
 _CORPUS_PY = (
     "code_review_graph/config_keys.py",
     "code_review_graph/constants.py",
-    "code_review_graph/memory.py",
     "code_review_graph/graph_diff.py",
     "code_review_graph/python_resolver.py",
     "code_review_graph/hcl_resolver.py",
@@ -942,7 +941,7 @@ def _make_sample_repo(dest: Path) -> Path:
     _run(git + ["add", "-A"])
     _run(git + ["commit", "--quiet", "-m", "initial import"])
 
-    target = project / "memory.py"
+    target = project / "graph_diff.py"
     target.write_text(
         target.read_text(encoding="utf-8")
         + "\n\ndef packaging_gate_probe(value):\n    return normalise(value)\n",
@@ -1022,7 +1021,7 @@ def test_installed_distribution_smoke(
         "detect-changes did not surface the function added in the second "
         f"commit; payload keys: {sorted(changes)}"
     )
-    assert "memory.py" in blob
+    assert "graph_diff.py" in blob
 
     # --- visualize: the only reader of the vendored D3 asset -------------
     _run([str(env.script), "visualize"], cwd=repo, env=child)
