@@ -1671,7 +1671,7 @@ def test_a_checkout_deleted_before_it_is_watched_leaves_the_others(tmp_path, mon
 
 @pytest.mark.parametrize("shared", [False, True])
 def test_a_checkout_deleted_once_registered_retires_and_stays_deleted(
-    tmp_path, monkeypatch, caplog, shared,
+    tmp_path, monkeypatch, caplog, quick_retries, shared,
 ):
     """It retires once, whether its graph went with it or is in the shared database.
 
