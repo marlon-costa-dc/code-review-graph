@@ -4,6 +4,18 @@
 
 ### Fixed
 
+- In `watch --manifest`, a repository that fails no longer stops the watchers of
+  all the others. It is logged by name, shown as `failed` by `crg-daemon status`,
+  and starts again after a growing delay. The process still ends when the failure
+  is its own or when every repository is failing.
+- In `watch --manifest`, a repository that is unreadable, or that lost its
+  graph, no longer makes the whole manifest invalid. Only that repository fails.
+- In `watch --manifest`, a repository deleted while it is watched is watched
+  again when it is back. Before, a manifest that changed meanwhile left it out
+  until the next change.
+- A file whose parse fails with an error that has no text, such as running out
+  of memory, is reported as an error. Before, a parse worker's empty error text
+  counted as success, and the file was stored without its symbols.
 - `watch` returns the memory of a build or refresh to the system when that
   work ends, as `build` and `update` do. Before, one large checkout could
   leave the watcher holding hundreds of megabytes for as long as it ran.

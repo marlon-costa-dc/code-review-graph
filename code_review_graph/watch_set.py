@@ -8,9 +8,12 @@ keep their observers.  Initial builds run one at a time, so a host with many
 repositories never parses all of them at once; a repository added by a later
 manifest change starts ahead of those still queued from an earlier one.
 
-A watcher failure stops every watcher and exits non-zero, exactly as the
-single-repository ``watch`` does: the supervisor restarts the process instead
-of letting one graph go quietly stale.
+A repository whose watcher fails is logged, reports the ``failed`` phase in its
+health file and starts again after a growing delay; the others stay watched.
+A failure that belongs to the process, or every repository failing at once,
+stops every watcher and exits non-zero, exactly as the single-repository
+``watch`` does: the supervisor restarts the process instead of letting graphs
+go quietly stale.
 
 Manifest format (JSON, written atomically by its owner)::
 
@@ -23,17 +26,27 @@ import bisect
 import itertools
 import json
 import logging
+import os
 import signal
 import sys
 import threading
 import time
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from .daemon import ConfigWatcher
-from .graph import GraphStore
+from .constants import release_os_memory
+from .daemon import (
+    _RESTART_BACKOFF_BASE,
+    _RESTART_BACKOFF_MAX,
+    _RESTART_HEALTHY_SECONDS,
+    ConfigWatcher,
+    clear_watch_health,
+    pid_alive,
+    read_watch_health,
+)
+from .graph import _CORRUPTION_MESSAGES, GraphStore
 from .incremental import (
     _WATCH_STOP_TIMEOUT,
     _WATCH_TICK_SECONDS,
@@ -42,7 +55,7 @@ from .incremental import (
     watch,
 )
 from .locking import WriteLock
-from .repository_identity import RepositoryRootRemovedError, repository_root_is_removed
+from .repository_identity import repository_root_is_removed
 from .shared_sqlite import shared_database
 
 logger = logging.getLogger(__name__)
@@ -66,8 +79,8 @@ def load_manifest(
 
     Raises:
         ValueError: if the document is not the declared shape, a path is not
-            absolute, a database is missing, or a repository or data
-            directory appears twice.
+            absolute, or a repository or data directory appears twice.
+        FileNotFoundError: if a repository that was not watched does not exist.
     """
     observed = frozenset(root.resolve(strict=False) for root in previously_watched)
     document = json.loads(path.read_text(encoding="utf-8"))
@@ -89,23 +102,15 @@ def load_manifest(
         origin = entry.get("seed_from")
         if origin is not None and (not isinstance(origin, str) or not Path(origin).is_absolute()):
             raise ValueError(f"watch manifest {path}: seed_from must be an absolute checkout path")
+        resolved_repo = repo.resolve()
         try:
-            resolved_repo = repo.resolve(strict=True)
-        except FileNotFoundError:
-            if (
-                not repo.exists() and not repo.is_symlink() and repo.parent.is_dir()
-                and repo.resolve(strict=False) in observed
-            ):
-                continue
-            raise
-        target = WatchTarget(resolved_repo, data_dir.resolve(),
-                             Path(origin).resolve() if origin else None)
-        if shared is None and not (target.data_dir / _DATABASE_NAME).is_file():
-            raise ValueError(
-                f"watch manifest {path}: no graph at {target.data_dir / _DATABASE_NAME}; "
-                "build it before watching"
-            )
-        targets.append(target)
+            repo.resolve(strict=True)
+        except OSError as failure:
+            # The watcher of an unreadable or deleted repository waits for it.
+            if isinstance(failure, FileNotFoundError) and resolved_repo not in observed:
+                raise
+        targets.append(WatchTarget(resolved_repo, data_dir.resolve(),
+                                   Path(origin).resolve() if origin else None))
     for name, values in (
         ("repository", [target.repo for target in targets]),
         ("data directory", [target.data_dir for target in targets] if shared is None else []),
@@ -312,10 +317,29 @@ class _Watcher:
     thread: threading.Thread | None = None
     failure: BaseException | None = None
     removed: bool = False
+    #: Why this repository waits to start again. Text only: the exception would
+    #: keep the frames, and the open cursors, of a closed store.
+    failing: str = ""
+    retry_delay: float = 0.0
 
     def halt(self) -> None:
         self.stop.set()
         self.slot.cancel.set()
+
+
+def _causes(failure: BaseException | None) -> Iterator[BaseException]:
+    while failure is not None:
+        yield failure
+        failure = failure.__cause__ or failure.__context__
+
+
+def _stops_every_watcher(failure: BaseException, shared: Path | None) -> bool:
+    """True when *failure* belongs to the process, not to one repository."""
+    return not isinstance(failure, Exception) or any(
+        isinstance(cause, MemoryError)
+        or (shared and any(known in str(cause).lower() for known in _CORRUPTION_MESSAGES))
+        for cause in _causes(failure)
+    )
 
 
 def watch_set(
@@ -334,8 +358,8 @@ def watch_set(
         initialize_embeddings: Initialize indices of already-current checkouts.
 
     Raises:
-        RuntimeError: if any repository watcher fails; every other watcher is
-            stopped first and the first failure is the one raised.
+        RuntimeError: if a failure belongs to the process, or every repository
+            is failing; every other watcher is stopped first.
     """
     manifest = manifest.resolve(strict=True)
     stopping = stop_event if stop_event is not None else threading.Event()
@@ -352,11 +376,35 @@ def watch_set(
 
     from .incremental import _watch_health_path, _WatchSupervisor
     from .shared_seed import SeedUnavailableError
-    from .watch_registry import set_manifest_roots
+
+    def report(watcher: _Watcher, phase: str, detail: str, *, observer_alive: bool) -> None:
+        repo = watcher.target.repo
+        _WatchSupervisor(repo, health_path=_watch_health_path(repo)).report_health(
+            observer_alive=observer_alive, phase=phase, detail=detail, force=True,
+        )
 
     def run(watcher: _Watcher) -> None:
+        """Watch one repository, starting again after each failure of its own."""
+        attempt(watcher)
+        while watcher.failing:
+            # The failure and its frames are a cycle that holds open cursors.
+            release_os_memory()
+            if watcher.stop.wait(watcher.retry_delay):
+                break
+            watcher.failing = ""
+            watcher.slot = startup.ticket(watcher.slot.generation)
+            attempt(watcher)
+        repo = watcher.target.repo
+        if watcher.failure is None and (read_watch_health(repo) or {}).get("pid") == os.getpid():
+            clear_watch_health(repo)
+
+    def attempt(watcher: _Watcher) -> None:
         store: GraphStore | None = None
+        started_at = time.monotonic()
         try:
+            # Opening a store creates what is missing: a retry must not bring
+            # back a deleted checkout, or an empty graph in place of a lost one.
+            watcher.target.repo.resolve(strict=True)
             if shared is not None:
                 # Opening can migrate a checkout. Keep it off the manifest
                 # thread, under the same startup and writer locks as refresh.
@@ -398,7 +446,10 @@ def watch_set(
                             slot.generation, protected=slot.protected or slot.cancel.is_set(),
                         )
             else:
-                store = GraphStore(watcher.target.data_dir / _DATABASE_NAME)
+                graph = watcher.target.data_dir / _DATABASE_NAME
+                if not graph.is_file():
+                    raise FileNotFoundError(f"no graph at {graph}; build it before watching")
+                store = GraphStore(graph)
             while store is not None and not watcher.stop.is_set():
                 slot = watcher.slot
                 try:
@@ -414,11 +465,7 @@ def watch_set(
                     )
                 except SeedUnavailableError as exc:
                     logger.warning("%s", exc)
-                    supervisor = _WatchSupervisor(
-                        watcher.target.repo, health_path=_watch_health_path(watcher.target.repo),
-                    )
-                    supervisor.report_health(observer_alive=True, phase="waiting-for-seed",
-                                             detail=str(exc), force=True)
+                    report(watcher, "waiting-for-seed", str(exc), observer_alive=True)
                     if watcher.stop.wait(30):
                         break
                     watcher.slot = startup.ticket(
@@ -437,19 +484,37 @@ def watch_set(
                 # back. Queue again behind it, in this checkout's own load.
                 logger.info("Startup of %s yielded to a newer checkout", watcher.target.repo)
                 watcher.slot = startup.ticket(slot.generation, protected=True)
-        except BaseException as failure:  # recorded for the main loop to raise
-            if not (isinstance(failure, KeyboardInterrupt) and watcher.stop.is_set()):
-                cause = failure
-                while cause is not None and not isinstance(cause, RepositoryRootRemovedError):
-                    cause = cause.__cause__ or cause.__context__
-                if cause is not None and repository_root_is_removed(watcher.target.repo):
-                    watcher.removed = True
-                    from .daemon import clear_watch_health
-
-                    clear_watch_health(watcher.target.repo)
-                    logger.info("Stopped watching removed repository %s", watcher.target.repo)
-                else:
-                    watcher.failure = failure
+        except BaseException as failure:
+            repo = watcher.target.repo
+            if isinstance(failure, KeyboardInterrupt) and watcher.stop.is_set():
+                pass
+            elif _stops_every_watcher(failure, shared):
+                watcher.failure = failure  # recorded for the main loop to raise
+            elif repository_root_is_removed(repo):
+                watcher.removed = True
+                logger.info("Stopped watching removed repository %s", repo)
+            else:
+                health = read_watch_health(repo) or {}
+                publisher = health.get("pid")
+                ours = publisher == os.getpid()
+                # As for a watcher process, its whole life counts, and only a
+                # long one starts a new series of delays.
+                recovered = (
+                    ours and health.get("phase") == "watching"
+                    and time.monotonic() - started_at >= _RESTART_HEALTHY_SECONDS
+                )
+                watcher.retry_delay = max(_WATCH_TICK_SECONDS, min(
+                    _RESTART_BACKOFF_MAX,
+                    max(_RESTART_BACKOFF_BASE, 0.0 if recovered else watcher.retry_delay * 2),
+                ))
+                logger.error("Watch for %s failed; next attempt in %.0fs", repo,
+                             watcher.retry_delay, exc_info=failure)
+                reason = ": ".join(str(cause) or repr(cause) for cause in _causes(failure))
+                # A live watcher in another process publishes to the same file,
+                # and nothing at all during a long build.
+                if ours or type(publisher) is not int or not pid_alive(publisher):
+                    report(watcher, "failed", reason, observer_alive=False)
+                watcher.failing = reason
         finally:
             # A watcher stopped or failed while queued must not block the rest.
             watcher.slot.withdraw()
@@ -481,7 +546,7 @@ def watch_set(
     def reconcile() -> None:
         for repo, watcher in tuple(watchers.items()):
             target = desired.get(repo)
-            returned = watcher.removed and target == watcher.target and target.repo.exists()
+            returned = watcher.removed and target == watcher.target and os.path.exists(repo)
             if target != watcher.target or returned:
                 watchers.pop(repo)
                 watcher.halt()
@@ -491,9 +556,6 @@ def watch_set(
         # A repository still unwinding keeps its graph until it is reaped.
         pending = [target for repo, target in desired.items()
                    if repo not in watchers and repo not in unwinding]
-        set_manifest_roots(
-            str(repo) for repo in desired if repo not in watchers or not watchers[repo].removed
-        )
         for target in pending:
             start(target)
 
@@ -542,7 +604,13 @@ def watch_set(
             if not observer.is_alive():
                 raise RuntimeError(f"Manifest notification backend stopped: {manifest}")
             for watcher in watchers.values():
+                ended = watcher.thread is not None and not watcher.thread.is_alive()
                 raise_failure(watcher)
+                if ended and not watcher.removed:
+                    raise RuntimeError(f"watch for {watcher.target.repo} ended without a reason")
+            live = [watcher for watcher in watchers.values() if not watcher.removed]
+            if live and all(watcher.failing for watcher in live):
+                raise RuntimeError(f"watch for {live[0].target.repo} failed: {live[0].failing}")
             if notified:
                 changed.clear()
                 current = _manifest_version(manifest)
@@ -575,6 +643,5 @@ def watch_set(
                 # logged so it is not lost.
                 logger.error("Stopping the watchers also failed: %s", problem)
         finally:
-            set_manifest_roots(())
             if previous_handler is not None:
                 signal.signal(signal.SIGTERM, previous_handler)

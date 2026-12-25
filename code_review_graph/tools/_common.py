@@ -213,6 +213,11 @@ def _managed_watch_diagnosis(
             f"Watcher health for {root} has no valid process id (phase={phase}).",
             repo=str(root),
         )
+    if phase == "failed" and pid_alive(pid):
+        return _error_response(
+            f"Watcher for {root} failed and will start again: {health.get('detail')}",
+            repo=str(root),
+        )
     if health.get("stalled"):
         return _error_response(
             f"Watcher health for {root} is stale (phase={phase}, age={health.get('age')}).",

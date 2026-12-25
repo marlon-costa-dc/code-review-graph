@@ -3089,7 +3089,8 @@ def _parse_single_file(
             nodes, edges = parser.parse_bytes(abs_path, raw)
         return (rel_path, nodes, edges, None, fhash)
     except Exception as e:
-        return (rel_path, [], [], str(e), "")
+        # An empty text, as MemoryError has, would read as a parsed file.
+        return (rel_path, [], [], str(e) or repr(e), "")
 
 
 def _parse_shared_job(args: _ParseJob) -> tuple[_ParseResult, dict[int, str] | None]:
@@ -3184,7 +3185,7 @@ def full_build(
                     cpp_errors.add(rel_path)
             except Exception as e:
                 logger.warning("Error parsing %s: %s", rel_path, e)
-                errors.append({"file": rel_path, "error": str(e)})
+                errors.append({"file": rel_path, "error": str(e) or repr(e)})
                 if parser.detect_language(full_path) == "cpp":
                     cpp_errors.add(rel_path)
             if parsed is not None:
@@ -3695,7 +3696,7 @@ def incremental_update(
                 continue
             except Exception as e:
                 logger.warning("Error parsing %s: %s", rel_path, e)
-                errors.append({"file": rel_path, "error": str(e)})
+                errors.append({"file": rel_path, "error": str(e) or repr(e)})
                 continue
             # Parse succeeded: note this file's flows, then replace its nodes.
             # Same reasoning as the serial loop in full_build: a failed write
