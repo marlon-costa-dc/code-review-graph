@@ -968,6 +968,91 @@ class TestWatchDaemon:
         assert set(_watch_targets(repos, {}, watched)) == {"alpha", "alpha-wt-1"}
         assert "Worktrees of 'alpha' are unknown now" in caplog.text
 
+        named = [*repos, WatchRepo(path=str(lane), alias="lane")]
+        assert set(_watch_targets(named, {}, watched)) == {"alpha", "lane"}
+
+    @pytest.mark.parametrize("closed", ["folder", "data_dir"])
+    @pytest.mark.parametrize("consolidate", [False, True])
+    def test_a_graph_that_cannot_be_opened_leaves_out_only_its_repository(
+        self, daemon_env, monkeypatch, caplog, closed, consolidate
+    ):
+        """It is named once in the log, tried again, and watched when the graph is back."""
+        root = daemon_env["tmp_path"]
+        monkeypatch.setenv("CRG_HOME", str(root))
+        monkeypatch.setattr("code_review_graph.daemon._HEALTH_CHECK_INTERVAL", 0.05)
+        monkeypatch.setattr(
+            "code_review_graph.daemon.subprocess.Popen",
+            lambda *_args, **_kwargs: MagicMock(pid=12345, **{"poll.return_value": None}),
+        )
+        graph = daemon_env["repo_a"] / ".code-review-graph"
+        if closed == "folder" and (sys.platform == "win32" or not os.geteuid()):
+            pytest.skip("needs directory permissions that apply to this user")
+        data_dir = "" if closed == "folder" else str(root / "elsewhere")
+        daemon = WatchDaemon(config=DaemonConfig(
+            log_dir=root / "logs", consolidate=consolidate,
+            repos=[WatchRepo(path=str(daemon_env["repo_a"]), alias="alpha", data_dir=data_dir),
+                   WatchRepo(path=str(daemon_env["repo_b"]), alias="beta")],
+        ))
+        if closed == "folder":
+            graph.chmod(0)
+        try:
+            daemon.start()
+            assert set(daemon._current_repos) == {"beta"}
+            time.sleep(0.5)  # several rounds, each a chance to end a thread or to log again
+            assert caplog.text.count("'alpha' cannot be watched now") == 1
+
+            if closed == "folder":
+                graph.chmod(0o755)
+            else:
+                (root / "elsewhere").mkdir()
+                (root / "elsewhere" / "graph.db").touch()
+            deadline = time.monotonic() + 10
+            while set(daemon._current_repos) != {"alpha", "beta"}:
+                assert time.monotonic() < deadline
+                time.sleep(0.02)
+        finally:
+            graph.chmod(0o755)
+            daemon.stop()
+
+    def test_a_first_build_does_not_delay_the_restart_of_another_watcher(
+        self, daemon_env, monkeypatch
+    ):
+        root = daemon_env["tmp_path"]
+        monkeypatch.setenv("CRG_HOME", str(root))
+        monkeypatch.setattr("code_review_graph.daemon._HEALTH_CHECK_INTERVAL", 0.05)
+        started: list[str] = []
+
+        def spawn(command, **_kwargs):
+            started.append(Path(command[-1]).name)
+            return MagicMock(pid=12345, **{"poll.return_value": None})
+
+        monkeypatch.setattr("code_review_graph.daemon.subprocess.Popen", spawn)
+        daemon = daemon_env["daemon"]
+        building, built = threading.Event(), threading.Event()
+
+        def build(_repo):
+            building.set()
+            built.wait(30)
+
+        monkeypatch.setattr(daemon, "_initial_build", build)
+        alpha = daemon_env["repo_a"]
+        away = alpha.rename(root / "away")
+        try:
+            daemon.start()
+            assert started == ["repo-b"]
+            (away / ".code-review-graph" / "graph.db").unlink()
+            away.rename(alpha)
+            assert building.wait(10)
+
+            daemon._children["beta"].poll.return_value = 1
+            deadline = time.monotonic() + 10
+            while started != ["repo-b", "repo-b"]:
+                assert time.monotonic() < deadline
+                time.sleep(0.02)
+        finally:
+            built.set()
+            daemon.stop()
+
     @patch("code_review_graph.daemon.subprocess.Popen")
     @patch("code_review_graph.registry.Registry")
     def test_a_restarted_manifest_child_can_load_the_set_without_a_deleted_checkout(
@@ -1215,7 +1300,6 @@ class TestWatchDaemon:
 
         daemon = daemon_env["daemon"]
         repo = daemon_env["config"].repos[0]
-        daemon._config.repos = [repo]
         daemon._current_repos = {repo.alias: repo}
         daemon._windows_job = MagicMock()
         daemon._windows_job.assign.side_effect = OSError("job assignment failed")

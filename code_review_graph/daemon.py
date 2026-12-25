@@ -278,9 +278,11 @@ def _watch_targets(
         except MultiWorktreeError as failure:
             logger.warning("Worktrees of '%s' are unknown now: %s", repo.alias, failure)
             for alias, known in watched.items():
-                if alias.startswith(f"{repo.alias}-wt-") and alias not in targets:
+                root = Path(known.path)
+                if (alias.startswith(f"{repo.alias}-wt-") and alias not in targets
+                        and root not in roots):
                     targets[alias] = known
-                    roots.add(Path(known.path))
+                    roots.add(root)
             discovered.update(
                 (alias, state) for alias, state in activity.items()
                 if alias.startswith(f"{repo.alias}-wt-")
@@ -313,8 +315,13 @@ def _watch_targets(
                 else:
                     current = previous
                 if now - current.last_active >= repo.activity_ttl_seconds:
-                    stamp = worktree_edit_stamp(checkout.root)
-                    if current.idle_stamp is None:
+                    try:
+                        stamp = worktree_edit_stamp(checkout.root)
+                    except (MultiWorktreeError, OSError) as failure:
+                        # Not known to be idle, so it stays watched.
+                        logger.warning("Edits of '%s' are unknown now: %s", alias, failure)
+                        stamp = None
+                    if stamp is None or current.idle_stamp is None:
                         # Keep the observer through one more reconciliation.
                         # Edits after this baseline must survive retirement.
                         current = replace(current, idle_stamp=stamp)
@@ -1402,8 +1409,10 @@ class WatchDaemon:
         self._current_repos: dict[str, WatchRepo] = {}
         self._checkout_activity: dict[str, _CheckoutActivity] = {}
         self._config_watcher: ConfigWatcher | None = None
-        self._health_thread: threading.Thread | None = None
+        self._health_threads: list[threading.Thread] = []
         self._health_stop: threading.Event = threading.Event()
+        # Why each refused repository cannot be watched, so it is logged once.
+        self._refusals: dict[str, str] = {}
         self._lock: threading.Lock = threading.Lock()
         self._reconcile_lock = threading.Lock()
         self._restarts: dict[str, dict[str, float]] = {}
@@ -1419,18 +1428,11 @@ class WatchDaemon:
         """Spawn a watcher child process for each configured repo."""
         logger.info("Starting daemon '%s'", self._config.session_name)
 
-        # Auto-register repos in the central registry
-        from .registry import Registry
-
-        registry = Registry()
-        targets = _watch_targets(self._config.repos, self._checkout_activity, {})
-        for repo in targets.values():
-            registry.register(repo.path, alias=repo.alias, data_dir=repo.data_dir or None)
-
-        # Build initial graph for repos that lack a database
-        for repo in targets.values():
-            if self._needs_initial_build(repo):
-                self._initial_build(repo)
+        targets, unbuilt = self._admit(
+            _watch_targets(self._config.repos, self._checkout_activity, {})
+        )
+        for repo in unbuilt:
+            self._initial_build(repo)
 
         # Track current state before spawning: the manifest child logs it.
         self._current_repos = targets
@@ -1497,6 +1499,38 @@ class WatchDaemon:
             if self._windows_job is not None:
                 self._windows_job.close()
 
+    def _admit(
+        self, targets: dict[str, WatchRepo]
+    ) -> tuple[dict[str, WatchRepo], list[WatchRepo]]:
+        """Register what is new in *targets*.
+
+        A repository whose graph cannot be opened is left out and tried again
+        later: it must not keep the others from being watched.
+
+        Returns:
+            The targets that can be watched, and those that need a first build.
+        """
+        from .errors import CodeReviewGraphError
+        from .registry import Registry
+
+        registry = Registry()
+        admitted: dict[str, WatchRepo] = {}
+        unbuilt: list[WatchRepo] = []
+        for alias, repo in targets.items():
+            if repo != self._current_repos.get(alias):
+                try:
+                    registry.register(repo.path, alias=alias, data_dir=repo.data_dir or None)
+                    if self._needs_initial_build(repo):
+                        unbuilt.append(repo)
+                except (CodeReviewGraphError, OSError, ValueError) as failure:
+                    if self._refusals.get(alias) != str(failure):
+                        logger.warning("'%s' cannot be watched now: %s", alias, failure)
+                    self._refusals[alias] = str(failure)
+                    continue
+                self._refusals.pop(alias, None)
+            admitted[alias] = repo
+        return admitted, unbuilt
+
     def reconcile(self, new_config: DaemonConfig | None = None) -> None:
         """Serialize configuration reloads and periodic worktree discovery."""
         with self._reconcile_lock:
@@ -1526,6 +1560,7 @@ class WatchDaemon:
             with self._lock:
                 self._stop_manifest_watcher()
                 self._current_repos.clear()
+        desired, unbuilt = self._admit(desired)
         current: set[str] = set(self._current_repos.keys())
 
         to_add: set[str] = desired.keys() - current
@@ -1557,24 +1592,12 @@ class WatchDaemon:
                     del self._current_repos[alias]
                 self._save_state()
 
-        # Register new/updated repos and build graphs *before* acquiring
-        # the lock so that long-running builds don't block health checks.
-        if to_add or to_update:
-            from .registry import Registry
-
-            registry = Registry()
-
-            repos_needing_build: list[WatchRepo] = []
-            for alias in to_add | to_update:
-                repo = desired[alias]
-                registry.register(repo.path, alias=repo.alias, data_dir=repo.data_dir or None)
-                if self._needs_initial_build(repo):
-                    repos_needing_build.append(repo)
-
-            for repo in repos_needing_build:
-                if self._health_stop.is_set():
-                    return
-                self._initial_build(repo)
+        # Build graphs *before* acquiring the lock so that long-running builds
+        # don't block health checks.
+        for repo in unbuilt:
+            if self._health_stop.is_set():
+                return
+            self._initial_build(repo)
 
         if self._config.consolidate:
             self._reconcile_manifest(desired, to_remove)
@@ -1744,26 +1767,29 @@ class WatchDaemon:
     # ------------------------------------------------------------------
 
     def start_health_checker(self) -> None:
-        """Start the background health-check thread."""
+        """Start the threads that check the watchers and the configured repositories."""
         self._health_stop = threading.Event()
-        self._health_thread = threading.Thread(
-            target=self._health_loop,
-            daemon=True,
-            name="health-checker",
-        )
-        self._health_thread.start()
+        self._health_threads = [
+            threading.Thread(target=target, daemon=True, name=name)
+            for target, name in (
+                (self._health_loop, "health-checker"),
+                (self._reconcile_loop, "repository-checker"),
+            )
+        ]
+        for thread in self._health_threads:
+            thread.start()
         logger.info(
             "Health checker started (interval=%ds)",
             _HEALTH_CHECK_INTERVAL,
         )
 
     def stop_health_checker(self) -> None:
-        """Stop the health-check thread."""
-        if hasattr(self, "_health_stop"):
-            self._health_stop.set()
-        if hasattr(self, "_health_thread") and self._health_thread is not None:
-            self._health_thread.join(timeout=5)
-            self._health_thread = None
+        """Stop both threads; a build that still runs does not hold the stop."""
+        self._health_stop.set()
+        deadline = time.monotonic() + 5
+        for thread in self._health_threads:
+            thread.join(timeout=max(0.0, deadline - time.monotonic()))
+        self._health_threads = []
 
     def _health_loop(self) -> None:
         """Periodically check child processes and restart dead ones."""
@@ -1771,19 +1797,27 @@ class WatchDaemon:
             self._health_stop.wait(_HEALTH_CHECK_INTERVAL)
             if self._health_stop.is_set():
                 break
-            if any(
-                repo.discover_worktrees
-                or repository_is_readable(repo.path) != (repo.alias in self._current_repos)
-                for repo in self._config.repos
-            ):
-                try:
-                    self.reconcile()
-                except (RuntimeError, ValueError, OSError):
-                    logger.exception("Periodic reconciliation failed")
             try:
                 self._check_health()
-            except (RuntimeError, ValueError, OSError):
+            except Exception:
                 logger.exception("Health check failed")
+
+    def _reconcile_loop(self) -> None:
+        """Periodically look for new worktrees and for repositories that come or go.
+
+        Apart from the health check, because a repository that comes back without
+        a graph is built here: a watcher that dies meanwhile must not wait for it.
+        """
+        while not self._health_stop.wait(_HEALTH_CHECK_INTERVAL):
+            try:
+                if any(
+                    repo.discover_worktrees
+                    or repository_is_readable(repo.path) != (repo.alias in self._current_repos)
+                    for repo in self._config.repos
+                ):
+                    self.reconcile()
+            except Exception:
+                logger.exception("Periodic reconciliation failed")
 
     def _record_death(self, alias: str) -> None:
         """Forget earlier failures when the watcher that just died ran long enough.

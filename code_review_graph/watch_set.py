@@ -26,6 +26,7 @@ import bisect
 import itertools
 import json
 import logging
+import math
 import os
 import signal
 import sys
@@ -616,6 +617,7 @@ def watch_set(
     try:
         observer.start()
         version = _manifest_version(manifest)
+        read_again_at, refusal = math.inf, ""
         desired = {target.repo: target for target in load_manifest(manifest)}
         reconcile()
         logger.info("Watching %d repositories from one process", len(watchers))
@@ -633,17 +635,22 @@ def watch_set(
             live = [watcher for watcher in watchers.values() if not watcher.removed]
             if live and all(watcher.failing for watcher in live):
                 raise RuntimeError(f"watch for {live[0].target.repo} failed: {live[0].failing}")
-            if notified:
+            if notified or time.monotonic() >= read_again_at:
                 changed.clear()
+                read_again_at = math.inf
                 current = _manifest_version(manifest)
                 if current != version:
-                    version = current
                     observed = {*watchers, *(item.target.repo for item in retiring)}
                     try:
                         listed = load_manifest(manifest, previously_watched=observed)
-                    except (OSError, ValueError):
-                        logger.exception("Manifest refused; the watch set stays as it was")
+                    except (OSError, ValueError) as failure:
+                        # Its cause may pass without another write of the file.
+                        read_again_at = time.monotonic() + _RESTART_BACKOFF_BASE
+                        if str(failure) != refusal:
+                            logger.exception("Manifest refused; the watch set stays as it was")
+                        refusal = str(failure)
                     else:
+                        version, refusal = current, ""
                         desired = {target.repo: target for target in listed}
                         generation += 1
                         logger.info("Manifest reloaded: %d repositories", len(desired))
