@@ -591,9 +591,10 @@ def test_only_an_outside_folder_that_can_be_read_is_a_root(tmp_path: Path) -> No
     assert _watch_roots(tmp_path, handler) == [str(tmp_path), str(readable)]
 
 
+@pytest.mark.parametrize("watcher_class", ["_Watcher", "_RootWatcher"])
 @pytest.mark.parametrize("change", ["unreadable", "moved away", "moved, a link left"])
 def test_watch_reads_an_outside_folder_that_is_back(
-    repo: Path, outside: Path, tmp_path: Path, monkeypatch, change: str,
+    repo: Path, outside: Path, tmp_path: Path, monkeypatch, change: str, watcher_class: str,
 ) -> None:
     """Nobody saw what changed in it meanwhile."""
     from code_review_graph import incremental, watch_registry
@@ -604,8 +605,7 @@ def test_watch_reads_an_outside_folder_that_is_back(
     monkeypatch.setenv("CRG_HOME", str(tmp_path / "crg-home"))
     monkeypatch.setattr(incremental, "_WATCH_TICK_SECONDS", 0.05)
     monkeypatch.setattr(incremental, "_DEBOUNCE_SECONDS", 0.05)
-    for loop in ("app/home", "app/up"):
-        (repo / loop).unlink()  # watchfiles would name every file through them
+    monkeypatch.setattr(watch_registry, "_Watcher", getattr(watch_registry, watcher_class))
     aside = outside.with_name("aside")
     db = tmp_path / "graph.db"
     stop = threading.Event()
