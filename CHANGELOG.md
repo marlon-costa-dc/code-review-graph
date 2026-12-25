@@ -46,6 +46,11 @@
   graph when it is moved away or becomes unreadable, and reads and watches it
   again when it is back. One that was away or unreadable once could stay
   unwatched for good.
+- `watch` notices a folder that is deleted and created again, or replaced, at
+  the same path. For the repository it ends with an error, and
+  `watch --manifest` starts it again. A followed folder outside it is read and
+  watched again. Before, `watch` stayed with the old folder, received no edits
+  and looked healthy.
 - `watch` returns the memory of a build or refresh to the system when that
   work ends, as `build` and `update` do. Before, one large checkout could
   leave the watcher holding hundreds of megabytes for as long as it ran.

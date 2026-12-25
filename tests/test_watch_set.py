@@ -1209,6 +1209,26 @@ main()
             assert failures == []
 
     @pytest.mark.usefixtures("quick_retries")
+    def test_a_checkout_that_takes_the_place_of_another_is_watched(self, tmp_path, monkeypatch):
+        """Closing a lane and starting it again may show no moment without a folder."""
+        database = tmp_path / "shared.db"
+        monkeypatch.setenv("CRG_SHARED_DB", str(database))
+        _, (lane, other) = _shared_seed_worktrees(tmp_path, "lane", "other")
+        shutil.copytree(lane, tmp_path / "new")
+        manifest = tmp_path / "watch.json"
+        _write_manifest(manifest, [(lane, tmp_path / "a"), (other, tmp_path / "b")])
+        with _running(manifest) as failures:
+            _until(lambda: failures or _watching(lane) and _watching(other), "both checkouts")
+            lane.rename(tmp_path / "old")
+            (tmp_path / "new").rename(lane)
+            for name in ("one", "two"):  # the second with the new watcher in place
+                (lane / "app.py").write_text(f"def {name}(): return 1\n", encoding="utf-8")
+                _until(lambda: failures or _has_shared_function(database, lane, name),
+                       f"the edit {name}")
+                _until(lambda: failures or _watching(lane), "the new watcher")
+            assert failures == []
+
+    @pytest.mark.usefixtures("quick_retries")
     def test_a_retry_does_not_open_a_deleted_checkout(self, tmp_path, monkeypatch, caplog):
         """Opening it would create its tables in the shared database again."""
         monkeypatch.setenv("CRG_SHARED_DB", str(tmp_path / "shared.db"))
