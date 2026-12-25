@@ -4963,6 +4963,8 @@ def _watch(
             if _file_identity(store.db_path) != graph_file:
                 # SQLite keeps writing to the file it opened, which nobody reads.
                 raise GraphStoreError(f"the graph {store.db_path} was deleted or replaced")
+            # A folder created there again can have the same identity; none has this.
+            roots = roots | dict.fromkeys(watch_registry.deleted(owner), (0, 0))
             current = _watch_roots(repo_root, handler)
             if current[owner] != roots[owner]:
                 raise RuntimeError(f"{repo_root} was deleted or replaced")
@@ -4975,14 +4977,16 @@ def _watch(
                 except RuntimeError:
                     if current == _watch_roots(repo_root, handler):
                         raise
-                    # It went away again: back to the roots of the last look.
-                    watch_registry.register(owner, handler.dispatch, roots)
-                    continue
+                    # It went away again: the next look adds what is there then.
+                    current = {root: roots[root] for root in same}
+                    watch_registry.register(owner, handler.dispatch, current)
                 for root in {root for root, _ in current.items() ^ roots.items()}:
                     # Nobody else reports that it moved, or what changed in it.
                     handler.dispatch(DirCreatedEvent(root))
                 roots = current
             if not watch_registry.alive(owner):
+                if watch_registry.deleted(owner):
+                    continue  # Since the look above.
                 logger.error(
                     "The file watcher thread crg-watchfiles stopped; %s would stop "
                     "updating silently, so its watch ends here and has to be started again",

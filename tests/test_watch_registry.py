@@ -143,6 +143,21 @@ def test_deleted_directory_reaches_the_owner(tmp_path: Path) -> None:
 
 
 @either_way
+def test_a_deleted_root_ends_its_watcher(tmp_path: Path) -> None:
+    """The folder created there again can have the same inode number."""
+    root = tmp_path / "repo"
+    root.mkdir()
+    watch_registry.register("repo", _collector()[1], [str(root)])
+    try:
+        time.sleep(0.3)
+        root.rmdir()
+        root.mkdir()
+        _wait_until_dead("repo")
+    finally:
+        watch_registry.unregister("repo")
+
+
+@either_way
 @pytest.mark.filterwarnings("error::RuntimeWarning")
 def test_unreadable_directories_do_not_stop_the_watcher(tmp_path: Path) -> None:
     if os.geteuid() == 0:

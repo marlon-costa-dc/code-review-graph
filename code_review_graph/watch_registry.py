@@ -62,7 +62,9 @@ class _RootWatcher(threading.Thread):
             self.follow()
         except BaseException as failure:
             self.failure = failure
-            logger.error("The file watcher of %s failed: %s", self.root, failure)
+            # A deleted root is for its owner to judge: a closed checkout is no error.
+            level = logging.INFO if isinstance(failure, FileNotFoundError) else logging.ERROR
+            logger.log(level, "The file watcher of %s ended: %s", self.root, failure)
         finally:
             self.armed.set()
 
@@ -89,6 +91,10 @@ class _RootWatcher(threading.Thread):
                 self.deliver(change, path)
 
     def deliver(self, change: watchfiles.Change, path: str) -> None:
+        if change == watchfiles.Change.deleted and path == self.root:
+            # Nothing more arrives, also when the folder is created again. A new
+            # one can even get the inode number of the old one.
+            raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), path)
         with _lock:
             closer = any(
                 len(root) > len(self.root) and _is_below(path, root)
@@ -290,6 +296,15 @@ def alive(owner: str) -> bool:
     with _lock:
         watchers = list(_owners.get(owner, {}).values())
     return bool(watchers) and all(watcher.is_alive() for watcher in watchers)
+
+
+def deleted(owner: str) -> list[str]:
+    """Roots of *owner* whose folder was deleted while it was watched."""
+    with _lock:
+        return [
+            root for root, watcher in _owners.get(owner, {}).items()
+            if isinstance(watcher.failure, FileNotFoundError)
+        ]
 
 
 def watched_roots(owner: str) -> list[str]:
