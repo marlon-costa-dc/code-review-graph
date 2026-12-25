@@ -323,6 +323,13 @@ def _has_committed_graph(root: Path) -> bool:
         return False
 
 
+def _build_command(repo: WatchRepo) -> list[str]:
+    """Return the command that builds the graph of *repo*."""
+    crg_bin = shutil.which("code-review-graph")
+    program = [crg_bin] if crg_bin else [sys.executable, "-m", "code_review_graph"]
+    return [*program, "build", "--repo", repo.path]
+
+
 def watcher_env(repo: WatchRepo) -> dict[str, str]:
     """Build the child environment honoring per-repo overrides."""
     env = dict(os.environ)
@@ -1373,6 +1380,9 @@ class WatchDaemon:
         self._children: dict[str, subprocess.Popen[bytes]] = {}
         self._manifest_child: subprocess.Popen[bytes] | None = None
         self._manifest_path: Path = default_manifest_path()
+        # When each checkout built without a seed may be built again.
+        self._unseeded: dict[str, float] = {}
+        self._unseeded_build: tuple[str, subprocess.Popen[bytes]] | None = None
         self._current_repos: dict[str, WatchRepo] = {}
         self._checkout_activity: dict[str, _CheckoutActivity] = {}
         self._config_watcher: ConfigWatcher | None = None
@@ -1403,7 +1413,7 @@ class WatchDaemon:
 
         # Build initial graph for repos that lack a database
         for repo in targets.values():
-            if not _has_committed_graph(Path(repo.path)) and self._existing_watcher(repo) is None:
+            if self._needs_initial_build(repo):
                 self._initial_build(repo)
 
         # Track current state before spawning: the manifest child logs it.
@@ -1461,11 +1471,7 @@ class WatchDaemon:
                 if failure is not None:
                     raise failure
                 self._children.clear()
-                if self._manifest_child is not None:
-                    manifest, self._manifest_child = self._manifest_child, None
-                    self._terminate_child("__manifest__", manifest, None)
-                    for repo in self._current_repos.values():
-                        clear_watch_health(repo.path)
+                self._stop_manifest_watcher()
 
             self._current_repos.clear()
             self._clear_state()
@@ -1494,14 +1500,13 @@ class WatchDaemon:
         desired = _watch_targets(self._config.repos, self._checkout_activity)
         if not self._config.consolidate:
             self._restarts.pop("__manifest__", None)
-        if not self._config.consolidate and self._manifest_child is not None:
+        if not self._config.consolidate and (
+            self._manifest_child is not None or self._unseeded_build is not None
+        ):
             # Leaving consolidated mode: its child owned every repository, so
             # the per-repo start below has to see them all as new.
             with self._lock:
-                manifest, self._manifest_child = self._manifest_child, None
-                self._terminate_child("__manifest__", manifest, None)
-                for repo in self._current_repos.values():
-                    clear_watch_health(repo.path)
+                self._stop_manifest_watcher()
                 self._current_repos.clear()
         current: set[str] = set(self._current_repos.keys())
 
@@ -1540,8 +1545,7 @@ class WatchDaemon:
             for alias in to_add | to_update:
                 repo = desired[alias]
                 registry.register(repo.path, alias=repo.alias, data_dir=repo.data_dir or None)
-                if (not _has_committed_graph(Path(repo.path))
-                        and self._existing_watcher(repo) is None):
+                if self._needs_initial_build(repo):
                     repos_needing_build.append(repo)
 
             for repo in repos_needing_build:
@@ -1749,7 +1753,10 @@ class WatchDaemon:
                     self.reconcile()
                 except (RuntimeError, ValueError, OSError):
                     logger.exception("Periodic worktree reconciliation failed")
-            self._check_health()
+            try:
+                self._check_health()
+            except (RuntimeError, ValueError, OSError):
+                logger.exception("Health check failed")
 
     def _record_death(self, alias: str) -> None:
         """Forget earlier failures when the watcher that just died ran long enough.
@@ -1819,8 +1826,9 @@ class WatchDaemon:
 
     def _check_manifest_health(self) -> None:
         """Restart the manifest child when dead; report stalled repositories."""
-        restarted = False
         with self._lock:
+            # A checkout can be deleted or restored with no config change.
+            self._write_watch_manifest(self._current_repos)
             proc = self._manifest_child
             if proc is None or proc.poll() is not None:
                 if proc is not None:
@@ -1840,7 +1848,9 @@ class WatchDaemon:
                         delay,
                     )
                     self._start_manifest_watcher()
-                    restarted = True
+                    self._save_state()
+            else:
+                self._build_unseeded()
             for alias, repo in self._current_repos.items():
                 health = read_watch_health(repo.path)
                 if health is not None and health.get("stalled"):
@@ -1853,8 +1863,57 @@ class WatchDaemon:
                         health.get("observer_alive"),
                         f"{age:.0f}s ago" if isinstance(age, (int, float)) else "unknown",
                     )
-        if restarted:
-            self._save_state()
+
+    def _build_unseeded(self) -> None:
+        """Build each checkout that the manifest child cannot seed.
+
+        The child never builds from source a project that the shared database
+        already knows. These builds run beside it, one at a time. Updates and
+        startups of the other checkouts wait while a build writes. A failed
+        build is retried after the delay of a watcher that keeps dying.
+        """
+        present = [
+            repo for repo in self._current_repos.values() if Path(repo.path).is_dir()
+        ]
+        # A checkout that is deleted and created again needs a new build.
+        for path in self._unseeded.keys() - {repo.path for repo in present}:
+            del self._unseeded[path]
+            self._restarts.pop(path, None)
+        now = time.monotonic()
+        if self._unseeded_build is not None:
+            path, build = self._unseeded_build
+            if build.poll() is None:
+                return
+            self._unseeded_build = None
+            if build.returncode != 0 and path in self._unseeded:
+                delay = self._restart_delay(path)
+                self._unseeded[path] = now + delay
+                logger.warning("Build of %s failed (rc=%d); next attempt no sooner than %.0fs",
+                               path, build.returncode, delay)
+        # The longest due goes first, so failing builds never hold back a new one.
+        repo = min((
+            repo for repo in present
+            if now >= self._unseeded.get(repo.path, 0.0)
+            and (read_watch_health(repo.path) or {}).get("phase") == "waiting-for-seed"
+        ), key=lambda repo: self._unseeded.get(repo.path, 0.0), default=None)
+        if repo is None:
+            return
+        log_path = self._config.log_dir / f"{repo.alias}.log"
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        with open(log_path, "ab") as log:
+            build = subprocess.Popen(
+                _build_command(repo),
+                env=watcher_env(repo),
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                stdin=subprocess.DEVNULL,
+            )
+        self._unseeded_build = repo.path, build
+        self._unseeded[repo.path] = float("inf")
+        if self._windows_job is not None:
+            self._windows_job.assign(build)
+        logger.info("No peer can seed '%s'; building it from source — log: %s",
+                    repo.alias, log_path)
 
     def _check_health(self) -> None:
         """Check each watcher child and restart if dead.
@@ -2068,24 +2127,51 @@ class WatchDaemon:
         return pid if is_our_watcher(pid, repo.path) else None
 
     def _write_watch_manifest(self, targets: dict[str, WatchRepo]) -> None:
-        """Publish the whole watch set atomically for ``watch --manifest``."""
-        entries = [
-            {
-                "repo": repo.path,
-                "data_dir": repo.data_dir
-                or str(Path(repo.path) / ".code-review-graph"),
-            }
-            for repo in sorted(targets.values(), key=lambda item: item.alias)
-        ]
+        """Publish a changed watch set atomically for ``watch --manifest``.
+
+        A checkout that is missing, or that lacks a graph it needs, is left out:
+        ``load_manifest`` refuses the whole file for it, and the child then
+        watches nothing.
+        """
+        from .shared_sqlite import shared_database
+
+        shared = shared_database() is not None
+        entries = []
+        left_out = []
+        for repo in sorted(targets.values(), key=lambda item: item.alias):
+            data_dir = repo.data_dir or str(Path(repo.path) / ".code-review-graph")
+            if Path(repo.path).is_dir() and (shared or (Path(data_dir) / "graph.db").is_file()):
+                entries.append({"repo": repo.path, "data_dir": data_dir})
+            else:
+                left_out.append(repo.alias)
+        document = json.dumps({"repos": entries}, indent=2) + "\n"
+        if (self._manifest_path.is_file()
+                and self._manifest_path.read_text(encoding="utf-8") == document):
+            return
+        if left_out:
+            logger.warning("Not watched, checkout or graph is missing: %s", ", ".join(left_out))
         self._manifest_path.parent.mkdir(parents=True, exist_ok=True)
         temporary = self._manifest_path.with_suffix(".tmp")
-        temporary.write_text(
-            json.dumps({"repos": entries}, indent=2) + "\n", encoding="utf-8"
-        )
+        temporary.write_text(document, encoding="utf-8")
         os.replace(temporary, self._manifest_path)
+
+    def _stop_manifest_watcher(self) -> None:
+        """Stop the ``watch --manifest`` child and the build beside it."""
+        if self._unseeded_build is not None:
+            (path, build), self._unseeded_build = self._unseeded_build, None
+            self._terminate_child(path, build)
+            self._unseeded.pop(path, None)
+        if self._manifest_child is not None:
+            manifest, self._manifest_child = self._manifest_child, None
+            self._terminate_child("__manifest__", manifest)
+            for repo in self._current_repos.values():
+                clear_watch_health(repo.path)
 
     def _start_manifest_watcher(self) -> None:
         """Spawn the single ``watch --manifest`` child for the whole set."""
+        # The health a killed child left says nothing about this one.
+        for repo in self._current_repos.values():
+            clear_watch_health(repo.path)
         crg_bin = shutil.which("code-review-graph")
         if crg_bin:
             command: list[str] = [
@@ -2281,25 +2367,25 @@ class WatchDaemon:
         if repo_path:
             _clear_health_left_by(repo_path, proc.pid)
 
+    def _needs_initial_build(self, repo: WatchRepo) -> bool:
+        """Whether *repo* needs a graph before its watcher can start.
+
+        Over a shared database, the manifest child seeds or builds a cold
+        checkout in its own startup queue, and ``_build_unseeded`` covers those
+        it refuses. A build here would delay the whole watch set.
+        """
+        from .shared_sqlite import shared_database
+
+        if self._config.consolidate and shared_database() is not None:
+            return False
+        return not _has_committed_graph(Path(repo.path)) and self._existing_watcher(repo) is None
+
     def _initial_build(self, repo: WatchRepo) -> None:
         """Run a one-off graph build for a repo that has no database yet."""
         logger.info("Building initial graph for %s...", repo.alias)
 
-        crg_bin = shutil.which("code-review-graph")
-        if crg_bin:
-            cmd: list[str] = [crg_bin, "build", "--repo", repo.path]
-        else:
-            cmd = [
-                sys.executable,
-                "-m",
-                "code_review_graph",
-                "build",
-                "--repo",
-                repo.path,
-            ]
-
         result = subprocess.run(
-            cmd,
+            _build_command(repo),
             capture_output=True,
             env=watcher_env(repo),
             text=True,

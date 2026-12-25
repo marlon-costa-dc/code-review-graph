@@ -6,7 +6,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -16,8 +16,10 @@ from code_review_graph.daemon import (
     WatchRepo,
     default_state_path,
     read_watch_health,
+    watch_health_path,
 )
 from code_review_graph.graph import GraphStore
+from code_review_graph.incremental import _WatchSupervisor
 from code_review_graph.locking import WriteLock
 from code_review_graph.registry import Registry
 
@@ -105,6 +107,117 @@ def test_shared_admission_builds_only_the_unindexed_checkout(tmp_path, monkeypat
             build.assert_called_once_with(repos[1])
     finally:
         daemon.stop()
+
+
+@pytest.mark.parametrize("operation", ["start", "reconcile"])
+@pytest.mark.parametrize("shared", [True, False])
+def test_consolidated_daemon_leaves_first_builds_to_a_shared_database_child(
+    tmp_path, monkeypatch, operation, shared,
+):
+    """The child queues cold checkouts itself; a build here would keep every one unwatched."""
+    if shared:
+        monkeypatch.setenv("CRG_SHARED_DB", str(tmp_path / "shared.db"))
+    else:
+        monkeypatch.delenv("CRG_SHARED_DB", raising=False)
+    fresh = tmp_path / "fresh"
+    (fresh / ".git").mkdir(parents=True)
+    repo = WatchRepo(path=str(fresh), alias="fresh")
+    daemon = WatchDaemon(
+        DaemonConfig(repos=[repo], consolidate=True), config_path=tmp_path / "watch.toml",
+    )
+    daemon._manifest_path = tmp_path / "watch-manifest.json"
+
+    def built(target):
+        with GraphStore(Path(target.path) / ".code-review-graph" / "graph.db"):
+            pass
+
+    try:
+        with (
+            patch.object(daemon, "_initial_build", side_effect=built) as build,
+            patch.object(daemon, "_start_manifest_watcher") as watch,
+            patch.object(daemon, "start_config_watcher"),
+            patch.object(daemon, "start_health_checker"),
+        ):
+            getattr(daemon, operation)()
+            # Without a shared database, the manifest needs an existing graph.
+            assert build.call_count == (0 if shared else 1)
+            watch.assert_called_once_with()
+        entries = json.loads(daemon._manifest_path.read_text(encoding="utf-8"))["repos"]
+        assert [entry["repo"] for entry in entries] == [str(fresh)]
+    finally:
+        daemon.stop()
+
+
+def test_a_checkout_that_no_peer_can_seed_is_built_beside_the_child(tmp_path, monkeypatch):
+    """The child waits for a seed and never builds a known project from source."""
+    monkeypatch.setenv("CRG_SHARED_DB", str(tmp_path / "shared.db"))
+    names = ("alpha", "beta", "gamma")
+    repos = [WatchRepo(path=str(tmp_path / name), alias=name) for name in names]
+
+    def wait_for_seed(repo):
+        _WatchSupervisor(
+            Path(repo.path), health_path=watch_health_path(repo.path),
+        ).report_health(observer_alive=True, phase="waiting-for-seed", force=True)
+
+    for repo in repos:
+        (Path(repo.path) / ".git").mkdir(parents=True)
+    for repo in repos[:2]:
+        wait_for_seed(repo)
+    daemon = WatchDaemon(
+        DaemonConfig(repos=repos, consolidate=True, log_dir=tmp_path / "logs"),
+        config_path=tmp_path / "watch.toml",
+    )
+    daemon._manifest_path = tmp_path / "watch-manifest.json"
+    daemon._current_repos = {repo.alias: repo for repo in repos}
+    daemon._manifest_child = MagicMock(pid=1, **{"poll.return_value": None})
+    builds: list[tuple[str, MagicMock]] = []
+
+    def spawn(command, **_kwargs):
+        build = MagicMock(pid=2, returncode=None, **{"poll.return_value": None})
+        builds.append((command[-1], build))
+        return build
+
+    def finish(build, code):
+        build.poll.return_value = build.returncode = code
+
+    def built():
+        return [Path(path).name for path, _ in builds]
+
+    alpha = Path(repos[0].path)
+    with patch("code_review_graph.daemon.subprocess.Popen", side_effect=spawn):
+        daemon._check_manifest_health()
+        daemon._check_manifest_health()
+        assert built() == ["alpha"], "one build at a time"
+        finish(builds[0][1], 1)
+        daemon._check_manifest_health()
+        assert built() == ["alpha", "beta"], "a failed build waits; the next one does not"
+        finish(builds[1][1], 0)
+        daemon._check_manifest_health()
+        assert built() == ["alpha", "beta"], "the failed build is retried after its delay"
+        assert daemon.restart_count(str(alpha)) == 1
+        daemon._unseeded[str(alpha)] = 1.0
+        wait_for_seed(repos[2])
+        daemon._check_manifest_health()
+        assert built()[2:] == ["gamma"], "a retry does not go before a first build"
+        finish(builds[2][1], 0)
+        daemon._check_manifest_health()
+        assert built()[3:] == ["alpha"]
+        finish(builds[3][1], 0)
+        daemon._check_manifest_health()
+        assert len(builds) == 4, "a finished build is not repeated"
+
+        alpha.rename(tmp_path / "aside")
+        daemon._check_manifest_health()
+        assert len(builds) == 4, "a deleted checkout is not built"
+        (tmp_path / "aside").rename(alpha)
+        daemon._check_manifest_health()
+        assert built()[4:] == ["alpha"], "it came back without a graph"
+        daemon._manifest_child.poll.return_value = 1
+        daemon._check_manifest_health()
+        assert read_watch_health(alpha) is None, "a killed child left it"
+        daemon.stop()
+    builds[4][1].terminate.assert_called_once()
+    builds[0][1].terminate.assert_not_called()
 
 
 @pytest.mark.parametrize("operation", ["start", "reconcile"])
