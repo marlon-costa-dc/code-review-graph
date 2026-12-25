@@ -26,6 +26,7 @@ import bisect
 import itertools
 import json
 import logging
+import math
 import os
 import signal
 import sys
@@ -333,7 +334,7 @@ def _causes(failure: BaseException | None) -> Iterator[BaseException]:
         failure = failure.__cause__ or failure.__context__
 
 
-def _stops_every_watcher(failure: BaseException, shared: Path | None) -> bool:
+def stops_every_watcher(failure: BaseException, shared: Path | None) -> bool:
     """True when *failure* belongs to the process, not to one repository.
 
     ``KeyboardInterrupt`` as a cause does not count: it cancels one watcher, and
@@ -513,7 +514,7 @@ def watch_set(
             repo = watcher.target.repo
             if isinstance(failure, KeyboardInterrupt) and watcher.stop.is_set():
                 pass
-            elif _stops_every_watcher(failure, shared):
+            elif stops_every_watcher(failure, shared):
                 watcher.failure = failure  # recorded for the main loop to raise
             elif repository_root_is_removed(repo):
                 watcher.removed = True
@@ -616,6 +617,7 @@ def watch_set(
     try:
         observer.start()
         version = _manifest_version(manifest)
+        read_again_at, refusal = math.inf, ""
         desired = {target.repo: target for target in load_manifest(manifest)}
         reconcile()
         logger.info("Watching %d repositories from one process", len(watchers))
@@ -633,18 +635,25 @@ def watch_set(
             live = [watcher for watcher in watchers.values() if not watcher.removed]
             if live and all(watcher.failing for watcher in live):
                 raise RuntimeError(f"watch for {live[0].target.repo} failed: {live[0].failing}")
-            if notified:
+            if notified or time.monotonic() >= read_again_at:
                 changed.clear()
+                read_again_at = math.inf
                 current = _manifest_version(manifest)
                 if current != version:
-                    version = current
                     observed = {*watchers, *(item.target.repo for item in retiring)}
-                    desired = {
-                        target.repo: target
-                        for target in load_manifest(manifest, previously_watched=observed)
-                    }
-                    generation += 1
-                    logger.info("Manifest reloaded: %d repositories", len(desired))
+                    try:
+                        listed = load_manifest(manifest, previously_watched=observed)
+                    except (OSError, ValueError) as failure:
+                        # Its cause may pass without another write of the file.
+                        read_again_at = time.monotonic() + _RESTART_BACKOFF_BASE
+                        if str(failure) != refusal:
+                            logger.exception("Manifest refused; the watch set stays as it was")
+                        refusal = str(failure)
+                    else:
+                        version, refusal = current, ""
+                        desired = {target.repo: target for target in listed}
+                        generation += 1
+                        logger.info("Manifest reloaded: %d repositories", len(desired))
             reconcile()
     except KeyboardInterrupt:
         stopping.set()

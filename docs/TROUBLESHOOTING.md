@@ -696,6 +696,10 @@ the age of the last event each watcher processed:
   predates this feature). With `consolidate = true`, also a repository that is
   not watched because it, or its graph, is missing or unreadable; `daemon.log`
   names it.
+- `(cannot be read)` after the path: there is no repository at this path now, or
+  this user has no permission to read it. The others stay watched. The daemon
+  looks again every 30 seconds, and builds a missing graph before it starts the
+  watchers of the repositories that came back.
 - `dead`: the process exited. The daemon restarts it with exponential backoff,
   so a repository that cannot start does not repeat a full initial build every
   30 seconds.

@@ -31,6 +31,25 @@ def default_registry_path() -> Path:
     return crg_home() / "registry.json"
 
 
+def require_repository(root: Path) -> None:
+    """Check that *root* is a repository this process can read.
+
+    Raises:
+        ValueError: *root* is not a directory, or holds no repository marker.
+        OSError: *root* cannot be read.
+    """
+    try:
+        # The trailing dot asks for the permission to enter, not only to list.
+        names = os.listdir(os.path.join(root, "."))
+    except (FileNotFoundError, NotADirectoryError) as missing:
+        raise ValueError(f"Path is not a directory: {root}") from missing
+    if {".git", ".svn", ".code-review-graph"}.isdisjoint(names):
+        raise ValueError(
+            f"Path does not look like a repository "
+            f"(no .git, .svn, or .code-review-graph): {root}"
+        )
+
+
 class Registry:
     """Manages a JSON-based registry of code-review-graph repositories.
 
@@ -115,20 +134,10 @@ class Registry:
 
         Raises:
             ValueError: If the path is not a valid repository.
+            OSError: If the repository cannot be read.
         """
         resolved = Path(path).resolve()
-        if not resolved.is_dir():
-            raise ValueError(f"Path is not a directory: {resolved}")
-        has_repo_marker = (
-            (resolved / ".git").exists()
-            or (resolved / ".svn").exists()
-            or (resolved / ".code-review-graph").exists()
-        )
-        if not has_repo_marker:
-            raise ValueError(
-                f"Path does not look like a repository "
-                f"(no .git, .svn, or .code-review-graph): {resolved}"
-            )
+        require_repository(resolved)
 
         with self._lock, self._file_lock:
             self._load()

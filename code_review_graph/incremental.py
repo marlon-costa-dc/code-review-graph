@@ -4744,6 +4744,15 @@ class StartupSlot(Protocol):
     def release(self) -> None: ...
 
 
+def _file_identity(path: Path) -> tuple[int, int] | None:
+    """The file behind *path*, or None while there is none."""
+    try:
+        found = os.stat(path)
+    except FileNotFoundError:
+        return None
+    return found.st_dev, found.st_ino
+
+
 def watch(
     repo_root: Path,
     store: GraphStore,
@@ -4823,9 +4832,11 @@ def _watch(
     Raises:
         RuntimeError: if a watch update fails, if the filesystem observer
             stops running, or if the host has no kernel notification backend.
+        GraphStoreError: if the graph's file is deleted or replaced.
     """
     from . import watch_registry
 
+    graph_file = _file_identity(store.db_path)
     # Refuse a graph built for another root before anything can queue a write
     # to it.  Startup reconciliation checks this too, but only once the
     # observer below is running: a batch captured meanwhile waits on the
@@ -4950,6 +4961,9 @@ def _watch(
         reported_events: int | None = None
         while True:
             handler.raise_if_failed()
+            if _file_identity(store.db_path) != graph_file:
+                # SQLite keeps writing to the file it opened, which nobody reads.
+                raise GraphStoreError(f"the graph {store.db_path} was deleted or replaced")
             current = _watch_roots(repo_root, handler)
             if current != roots:
                 # A followed symlink folder appeared or went away.
@@ -5042,7 +5056,7 @@ def start_watch_thread(
                     repo_root, store,
                     on_files_updated=on_files_updated, stop_event=stop_event,
                 )
-        except RuntimeError as exc:
+        except (OSError, RuntimeError, GraphStoreError) as exc:
             logger.error("Auto-watch for %s stopped: %s", repo_root, exc)
 
     thread = threading.Thread(

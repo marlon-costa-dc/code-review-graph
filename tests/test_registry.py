@@ -3,7 +3,9 @@
 import asyncio
 import json
 import multiprocessing
+import os
 import sqlite3
+import sys
 import tempfile
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -40,6 +42,22 @@ class TestRegistry:
         import shutil
 
         shutil.rmtree(self.tmp_dir, ignore_errors=True)
+
+    @pytest.mark.skipif(sys.platform == "win32" or not getattr(os, "geteuid", lambda: 1)(),
+                        reason="needs directory permissions that apply to this user")
+    def test_the_command_refuses_a_folder_it_cannot_list(self, monkeypatch, caplog):
+        from code_review_graph.cli import main
+
+        monkeypatch.setenv("CRG_HOME", self.tmp_dir)
+        monkeypatch.setattr(sys, "argv", ["code-review-graph", "register", str(self.repo1)])
+        self.repo1.chmod(0o311)
+        try:
+            with pytest.raises(SystemExit) as refusal:
+                main()
+        finally:
+            self.repo1.chmod(0o755)
+        assert refusal.value.code == 1
+        assert "Permission denied" in caplog.text
 
     def test_register_and_list(self):
         """Register repos and list them back."""
