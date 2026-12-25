@@ -34,6 +34,7 @@ else:
         tomllib = None  # type: ignore[assignment]
 
 from .constants import crg_home, env_float, release_os_memory
+from .registry import require_repository
 
 logger = logging.getLogger(__name__)
 
@@ -242,11 +243,26 @@ class _CheckoutActivity:
     idle_stamp: bytes | None = None
 
 
+def repository_is_readable(path: str) -> bool:
+    """True when *path* is, right now, a repository this process can read."""
+    try:
+        require_repository(Path(path))
+    except (OSError, ValueError):
+        return False
+    return True
+
+
 def _watch_targets(
-    repos: list[WatchRepo], activity: dict[str, _CheckoutActivity],
+    repos: list[WatchRepo],
+    activity: dict[str, _CheckoutActivity],
+    watched: dict[str, WatchRepo],
 ) -> dict[str, WatchRepo]:
-    """Expand opted-in roots without inheriting a parent's database directory."""
-    from .multi_worktree import discover_worktrees, worktree_edit_stamp
+    """Expand opted-in roots without inheriting a parent's database directory.
+
+    A repository that is missing or unreadable now is left out. One whose
+    worktrees Git cannot list keeps those already *watched*.
+    """
+    from .multi_worktree import MultiWorktreeError, discover_worktrees, worktree_edit_stamp
 
     targets = {repo.alias: repo for repo in repos}
     roots = {Path(repo.path).resolve() for repo in repos}
@@ -257,7 +273,20 @@ def _watch_targets(
             continue
         if os.environ.get("CRG_DATA_DIR", "").strip():
             raise ValueError("discover_worktrees cannot use a shared CRG_DATA_DIR override")
-        for checkout in discover_worktrees(Path(repo.path)):
+        try:
+            checkouts = discover_worktrees(Path(repo.path))
+        except MultiWorktreeError as failure:
+            logger.warning("Worktrees of '%s' are unknown now: %s", repo.alias, failure)
+            for alias, known in watched.items():
+                if alias.startswith(f"{repo.alias}-wt-") and alias not in targets:
+                    targets[alias] = known
+                    roots.add(Path(known.path))
+            discovered.update(
+                (alias, state) for alias, state in activity.items()
+                if alias.startswith(f"{repo.alias}-wt-")
+            )
+            continue
+        for checkout in checkouts:
             if checkout.root in roots:
                 continue
             path = str(checkout.root)
@@ -301,7 +330,9 @@ def _watch_targets(
             )
     activity.clear()
     activity.update(discovered)
-    return targets
+    return {
+        alias: target for alias, target in targets.items() if repository_is_readable(target.path)
+    }
 
 
 def _has_committed_graph(root: Path) -> bool:
@@ -426,21 +457,13 @@ def load_config(path: Path | None = None) -> DaemonConfig:
 
         repo_path = Path(repo_path_str).expanduser().resolve()
 
-        if not repo_path.is_dir():
-            logger.warning("Skipping repo %s — directory does not exist", repo_path)
+        try:
+            require_repository(repo_path)
+        except ValueError as refusal:
+            logger.warning("Skipping repo — %s", refusal)
             continue
-
-        has_repo_marker = (
-            (repo_path / ".git").exists()
-            or (repo_path / ".svn").exists()
-            or (repo_path / ".code-review-graph").exists()
-        )
-        if not has_repo_marker:
-            logger.warning(
-                "Skipping repo %s — no .git, .svn, or .code-review-graph directory found",
-                repo_path,
-            )
-            continue
+        except OSError as failure:
+            logger.warning("Not watched until it can be read: %s", failure)
 
         alias: str = entry.get("alias", "") or repo_path.name
 
@@ -449,7 +472,7 @@ def load_config(path: Path | None = None) -> DaemonConfig:
         replaced = by_alias.get(alias)
         if replaced is not None:
             kept = Path(repos[replaced].path)
-            if not ((kept / ".git").is_file() and not (repo_path / ".git").is_file()):
+            if not os.path.isfile(kept / ".git") or os.path.isfile(repo_path / ".git"):
                 logger.warning(
                     "Skipping duplicate alias '%s' for repo %s (kept %s)", alias, repo_path, kept
                 )
@@ -603,17 +626,7 @@ def add_repo_to_config(
         ValueError: If the path is not a valid repository directory.
     """
     resolved = Path(repo_path).expanduser().resolve()
-
-    if not resolved.is_dir():
-        raise ValueError(f"Not a directory: {resolved}")
-
-    has_repo_marker = (
-        (resolved / ".git").exists()
-        or (resolved / ".svn").exists()
-        or (resolved / ".code-review-graph").exists()
-    )
-    if not has_repo_marker:
-        raise ValueError(f"No .git, .svn, or .code-review-graph directory in {resolved}")
+    require_repository(resolved)
 
     effective_alias = alias or resolved.name
 
@@ -1410,7 +1423,7 @@ class WatchDaemon:
         from .registry import Registry
 
         registry = Registry()
-        targets = _watch_targets(self._config.repos, self._checkout_activity)
+        targets = _watch_targets(self._config.repos, self._checkout_activity, {})
         for repo in targets.values():
             registry.register(repo.path, alias=repo.alias, data_dir=repo.data_dir or None)
 
@@ -1500,7 +1513,9 @@ class WatchDaemon:
         if new_config is not None:
             self._config = new_config
 
-        desired = _watch_targets(self._config.repos, self._checkout_activity)
+        desired = _watch_targets(
+            self._config.repos, self._checkout_activity, self._current_repos
+        )
         if not self._config.consolidate:
             self._restarts.pop("__manifest__", None)
         if not self._config.consolidate and (
@@ -1522,6 +1537,11 @@ class WatchDaemon:
         }
         if not (to_add or to_remove or to_update) and not self._config.consolidate:
             return
+        for alias in to_remove.intersection(repo.alias for repo in self._config.repos):
+            logger.warning(
+                "'%s' is not watched until its checkout %s is back and can be read",
+                alias, self._current_repos[alias].path,
+            )
 
         # Drop removed repos first: an initial build can take an hour, and
         # until then the health check would keep restarting their watchers.
@@ -1751,11 +1771,15 @@ class WatchDaemon:
             self._health_stop.wait(_HEALTH_CHECK_INTERVAL)
             if self._health_stop.is_set():
                 break
-            if any(repo.discover_worktrees for repo in self._config.repos):
+            if any(
+                repo.discover_worktrees
+                or repository_is_readable(repo.path) != (repo.alias in self._current_repos)
+                for repo in self._config.repos
+            ):
                 try:
                     self.reconcile()
                 except (RuntimeError, ValueError, OSError):
-                    logger.exception("Periodic worktree reconciliation failed")
+                    logger.exception("Periodic reconciliation failed")
             try:
                 self._check_health()
             except (RuntimeError, ValueError, OSError):
@@ -2252,7 +2276,7 @@ class WatchDaemon:
                 existing,
             )
             return
-        if not Path(repo.path).is_dir():
+        if not os.path.isdir(repo.path):
             logger.warning(
                 "Not starting a watcher for '%s': its checkout %s is missing",
                 repo.alias,

@@ -639,12 +639,14 @@ def watch_set(
                 if current != version:
                     version = current
                     observed = {*watchers, *(item.target.repo for item in retiring)}
-                    desired = {
-                        target.repo: target
-                        for target in load_manifest(manifest, previously_watched=observed)
-                    }
-                    generation += 1
-                    logger.info("Manifest reloaded: %d repositories", len(desired))
+                    try:
+                        listed = load_manifest(manifest, previously_watched=observed)
+                    except (OSError, ValueError):
+                        logger.exception("Manifest refused; the watch set stays as it was")
+                    else:
+                        desired = {target.repo: target for target in listed}
+                        generation += 1
+                        logger.info("Manifest reloaded: %d repositories", len(desired))
             reconcile()
     except KeyboardInterrupt:
         stopping.set()

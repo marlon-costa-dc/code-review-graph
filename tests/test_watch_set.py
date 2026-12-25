@@ -609,6 +609,51 @@ main()
         assert failures == []
         assert not watch_health_path(first).exists()
 
+    @pytest.mark.skipif(sys.platform == "win32", reason="an open file cannot be deleted")
+    def test_a_graph_deleted_while_it_is_watched_is_noticed(self, tmp_path):
+        """SQLite goes on in the deleted file: the edits would be lost in silence."""
+        lost, lost_data = _repo(tmp_path, "lost")
+        other, other_data = _repo(tmp_path, "other")
+        manifest = tmp_path / "watch.json"
+        _write_manifest(manifest, [(lost, lost_data), (other, other_data)])
+        with _running(manifest) as failures:
+            _until(lambda: _watching(lost) and _watching(other), "both watchers")
+            for graph in lost_data.glob("graph.db*"):
+                graph.unlink()
+            _until(lambda: _failure_reported(lost), "the deleted graph")
+
+            staged = tmp_path / "staged"
+            staged.mkdir()
+            with GraphStore(staged / "graph.db") as store:
+                full_build(lost, store)
+            (staged / "graph.db").rename(lost_data / "graph.db")
+            _until(lambda: _watching(lost), "the graph that is back")
+            (lost / "added.py").write_text("def added_later():\n    return 2\n", encoding="utf-8")
+            _until(lambda: _has_function(lost_data, "added_later"), "the edit in the new graph")
+            assert _watching(other)
+        assert failures == []
+
+    def test_a_refused_manifest_leaves_the_watch_set_as_it_was(self, tmp_path, caplog):
+        """A repository named by a link that is gone must not stop the others."""
+        first, first_data = _repo(tmp_path, "first")
+        second, second_data = _repo(tmp_path, "second")
+        link = tmp_path / "link"
+        link.symlink_to(second)
+        manifest = tmp_path / "watch.json"
+        _write_manifest(manifest, [(first, first_data), (link, second_data)])
+        with _running(manifest) as failures:
+            _until(lambda: _watching(first) and _watching(second), "both watchers")
+            link.unlink()
+            _write_manifest(manifest, [(link, second_data), (first, first_data)])
+            _until(lambda: "Manifest refused" in caplog.text, "the refusal")
+            (first / "added.py").write_text("def added_later():\n    return 2\n", encoding="utf-8")
+            _until(lambda: _has_function(first_data, "added_later"), "the edit in first")
+
+            _write_manifest(manifest, [(first, first_data)])
+            _until(lambda: not watch_health_path(second).exists(), "second to stop")
+            assert _watching(first)
+        assert failures == []
+
     @pytest.mark.parametrize("readmit", [False, True])
     def test_removed_checkout_open_does_not_block_manifest_reload(
         self, tmp_path, monkeypatch, readmit,
