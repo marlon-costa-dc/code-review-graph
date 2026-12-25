@@ -479,6 +479,24 @@ def test_a_directory_is_listed_once_it_is_watched(tmp_path: Path, monkeypatch) -
         watch_registry.unregister("owner")
 
 
+@either_way
+@pytest.mark.parametrize("name", ["repo", "alias"])
+def test_a_file_a_link_also_leads_to_keeps_its_own_path(tmp_path: Path, name: str) -> None:
+    (tmp_path / "repo" / "app").mkdir(parents=True)
+    (tmp_path / "repo" / "app" / "home").symlink_to(tmp_path, target_is_directory=True)
+    (tmp_path / "alias").symlink_to("repo", target_is_directory=True)
+    root = tmp_path / name
+    events, dispatch = _collector()
+    watch_registry.register("linked", dispatch, [str(root)])
+    try:
+        time.sleep(0.3)
+        for path in (root / "app" / "main.py", root / "top.py"):
+            path.write_text("x = 1\n")
+            assert _wait_for(events, str(path)) is not None
+    finally:
+        watch_registry.unregister("linked")
+
+
 @native
 def test_directory_registration_prunes_venvs_and_follows_new_subtrees(tmp_path: Path) -> None:
     ignored = tmp_path / ".venv" / "lib" / "site-packages"
