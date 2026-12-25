@@ -4471,6 +4471,7 @@ def _create_watch_handler(
                         from .tools.build import refresh_shared_watch
 
                         refresh_shared_watch(repo_root, store, follow, on_files_updated)
+                        store.shrink_memory()
                         ignore_patterns[:] = _load_ignore_patterns(repo_root)
                         if follow:
                             self._remember_followed()
@@ -4590,6 +4591,7 @@ def _create_watch_handler(
                             if anchor is not None:
                                 store.publish_settled_communities(*anchor)
                     self.unsettled = False
+                    store.shrink_memory()
                 except BaseException as exc:
                     self.failure = exc
                 finally:
@@ -4912,6 +4914,9 @@ def _watch(
                                 store.set_metadata(BUILD_STATE_KEY, BUILD_COMPLETE)
                             elif previous_state == BUILD_COMPLETE and not rows_changed:
                                 store.set_metadata(BUILD_STATE_KEY, BUILD_COMPLETE)
+                        # The build verbs end this way too. A watcher lives on,
+                        # so heap it keeps here stays for as long as it runs.
+                        store.shrink_memory()
                     finally:
                         write_lock.release()
         finally:
