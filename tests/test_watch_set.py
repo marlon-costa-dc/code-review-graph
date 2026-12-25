@@ -3,19 +3,22 @@
 Real repositories, real graphs, the real watchdog observer: the tests prove
 that both repositories are watched by this one process, that an edit reaches
 the right graph, that replacing the manifest stops and starts watchers live,
-and that a manifest naming an unbuilt graph is refused before anything runs.
+and that a repository that fails leaves the others watched.
 """
 
 from __future__ import annotations
 
+import errno
+import gc
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
 import threading
 import time
-from collections.abc import Iterator
+import weakref
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -23,7 +26,8 @@ import pytest
 
 import code_review_graph.incremental as incremental
 import code_review_graph.watch_set as watch_set_module
-from code_review_graph.daemon import read_watch_health, watch_health_path
+from code_review_graph import watch_registry
+from code_review_graph.daemon import read_watch_health, watch_health_path, watcher_status
 from code_review_graph.graph import GraphStore
 from code_review_graph.incremental import full_build
 from code_review_graph.locking import WriteLock
@@ -48,6 +52,14 @@ _DEADLINE_SECONDS = 60.0
 def _isolated_home(tmp_path, monkeypatch):
     monkeypatch.setenv("CRG_HOME", str(tmp_path / "crg-home"))
     monkeypatch.setenv("CRG_SERIAL_PARSE", "1")
+
+
+@pytest.fixture
+def quick_retries(monkeypatch):
+    """Failed checkouts start again after 0.1 s, the first delay and its floor."""
+    monkeypatch.setattr(watch_set_module, "_RESTART_BACKOFF_BASE", 0.1)
+    monkeypatch.setattr(watch_set_module, "_RESTART_BACKOFF_MAX", 0.3)
+    monkeypatch.setattr(watch_set_module, "_WATCH_TICK_SECONDS", 0.1)
 
 
 def _repo(root: Path, name: str) -> tuple[Path, Path]:
@@ -103,6 +115,33 @@ def _watching(repo: Path) -> bool:
     return bool(health) and health.get("phase") == "watching"
 
 
+def _failure_reported(repo: Path) -> str:
+    """The reason in the health file of a repository that waits to start again."""
+    health = read_watch_health(repo) or {}
+    return health["detail"] if health.get("phase") == "failed" else ""
+
+
+@contextmanager
+def _running(manifest: Path):
+    """Run ``watch_set`` on a thread; yield the failures that end it."""
+    stop, failures = threading.Event(), []
+
+    def run() -> None:
+        try:
+            watch_set(manifest, stop_event=stop)
+        except BaseException as failure:  # surfaced to the test thread
+            failures.append(failure)
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    try:
+        yield failures
+    finally:
+        stop.set()
+        thread.join(timeout=_DEADLINE_SECONDS)
+    assert not thread.is_alive()
+
+
 def _has_function(data_dir: Path, name: str) -> bool:
     with GraphStore(data_dir / "graph.db", read_only=True) as store:
         return any(node.name == name for node in store.get_all_nodes())
@@ -155,26 +194,21 @@ def test_repository_identity_distinguishes_missing_leaf_from_invalid_paths(tmp_p
     assert not isinstance(ancestor_error.value, RepositoryRootRemovedError)
 
 
-def test_manifest_skips_only_a_previously_watched_missing_leaf(tmp_path, monkeypatch):
-    monkeypatch.setenv("CRG_SHARED_DB", str(tmp_path / "shared.db"))
-    known = tmp_path / "known"
-    known.mkdir()
-    survivor, data_dir = _repo(tmp_path, "survivor")
+def test_manifest_keeps_a_missing_repository_only_if_it_was_watched(tmp_path):
+    """A name that never existed is a mistake; a deleted repository may come back."""
+    known, link = tmp_path / "parent" / "known", tmp_path / "link"
+    known.mkdir(parents=True)
+    link.symlink_to(known)
     manifest = tmp_path / "watch.json"
-    _write_manifest(manifest, [(known, tmp_path / "known-graph"),
-                              (survivor, data_dir)])
-    assert len(load_manifest(manifest)) == 2
-    known.rmdir()
+    _write_manifest(manifest, [(link, tmp_path / "graph")])
+    watched = [target.repo for target in load_manifest(manifest)]
+    shutil.rmtree(known.parent)
 
-    targets = load_manifest(manifest, previously_watched={known})
-
-    assert [target.repo for target in targets] == [survivor.resolve()]
-
-    dangling = tmp_path / "dangling"
-    dangling.symlink_to(tmp_path / "missing-target")
-    _write_manifest(manifest, [(dangling, tmp_path / "dangling-graph")])
     with pytest.raises(FileNotFoundError):
-        load_manifest(manifest, previously_watched={dangling})
+        load_manifest(manifest)
+    kept = load_manifest(manifest, previously_watched=watched)
+
+    assert [target.repo for target in kept] == watched == [known.resolve()]
 
 
 class TestWatchSet:
@@ -970,6 +1004,455 @@ main()
         assert not thread.is_alive()
         assert failures == []
 
+    @pytest.mark.usefixtures("quick_retries")
+    def test_a_checkout_that_always_fails_leaves_the_others_watched(self, tmp_path):
+        """One bad graph is reported by name, retried and kept from its peers."""
+        broken, healthy, added = (_repo(tmp_path, name) for name in ("broken", "healthy", "added"))
+        intact = (broken[1] / "graph.db").read_bytes()
+        (broken[1] / "graph.db").write_bytes(b"not a sqlite database")
+        manifest = tmp_path / "watch.json"
+        _write_manifest(manifest, [broken, healthy])
+        with _running(manifest) as failures:
+            _until(lambda: failures or _watching(healthy[0]), "the healthy checkout")
+            _until(lambda: failures or _failure_reported(broken[0]), "the reported failure")
+            assert failures == []
+            assert "not a database" in _failure_reported(broken[0])
+            health = read_watch_health(broken[0])
+            assert watcher_status(True, health) == "failed" and not health["observer_alive"]
+            (healthy[0] / "app.py").write_text("def second(): return 2\n", encoding="utf-8")
+            _until(lambda: failures or _has_function(healthy[1], "second"), "the healthy edit")
+            (broken[1] / "graph.db").unlink()
+            _until(lambda: failures or "no graph at" in _failure_reported(broken[0]),
+                   "the lost graph")
+            _write_manifest(manifest, [broken, healthy, added])
+            _until(lambda: failures or _watching(added[0]), "the checkout added meanwhile")
+            assert not (broken[1] / "graph.db").exists()
+            (broken[1] / "graph.db").touch()
+            time.sleep(1)  # several attempts
+            assert not (broken[1] / "graph.db").stat().st_size, "an empty file is no graph"
+            (broken[1] / "graph.db").write_bytes(intact)
+            _until(lambda: failures or _watching(broken[0]), "the repaired checkout")
+            assert failures == []
+
+    @pytest.mark.skipif(sys.platform == "win32" or not getattr(os, "geteuid", lambda: 1)(),
+                        reason="needs directory permissions that apply to this user")
+    @pytest.mark.usefixtures("quick_retries")
+    def test_a_retry_looks_at_the_checkout_again(self, tmp_path):
+        """Unreadable is a failure to retry; deleted is an end, not a new graph."""
+        mount = tmp_path / "mount"
+        mount.mkdir()
+        broken, healthy = _repo(mount, "broken")[0], _repo(tmp_path, "healthy")
+        inside = broken / ".code-review-graph"
+        inside.mkdir()
+        (inside / "graph.db").write_bytes(b"not a sqlite database")
+        manifest = tmp_path / "watch.json"
+        _write_manifest(manifest, [(broken, inside), healthy])
+        with _running(manifest) as failures:
+            _until(lambda: failures or _failure_reported(broken), "the first failure")
+            mount.chmod(0)
+            try:
+                _until(lambda: failures or "Permission denied" in _failure_reported(broken),
+                       "the unreadable checkout")
+            finally:
+                mount.chmod(0o755)
+            _until(lambda: failures or "not a database" in _failure_reported(broken),
+                   "the readable checkout")
+            shutil.rmtree(broken)
+            _until(lambda: failures or read_watch_health(broken) is None, "the deleted checkout")
+            assert failures == []
+            assert not broken.exists()
+            mount.chmod(0)
+            try:
+                time.sleep(0.5)  # several looks at whether the checkout is back
+            finally:
+                mount.chmod(0o755)
+            assert failures == []
+            assert _watching(healthy[0])
+
+    @pytest.mark.skipif(sys.platform == "win32" or not getattr(os, "geteuid", lambda: 1)(),
+                        reason="needs directory permissions that apply to this user")
+    @pytest.mark.parametrize("closed", ["mount", "mount/sealed"])
+    @pytest.mark.usefixtures("quick_retries")
+    def test_an_unreadable_checkout_does_not_keep_the_others_from_starting(
+        self, tmp_path, closed,
+    ):
+        (tmp_path / "mount").mkdir()
+        sealed = _repo(tmp_path / "mount", "sealed")
+        healthy, added = _repo(tmp_path, "healthy"), _repo(tmp_path, "added")
+        manifest = tmp_path / "watch.json"
+        _write_manifest(manifest, [sealed, healthy])
+        mount = tmp_path / closed
+        mount.chmod(0)
+        try:
+            with _running(manifest) as failures:
+                _until(lambda: failures or _watching(healthy[0]), "the healthy checkout")
+                _until(lambda: failures or "Permission denied" in _failure_reported(sealed[0]),
+                       "the unreadable checkout")
+                _write_manifest(manifest, [sealed, healthy, added])
+                _until(lambda: failures or _watching(added[0]), "the added checkout")
+                mount.chmod(0o755)
+                assert _has_function(sealed[1], "first"), "unreadable files are not deleted files"
+                _until(lambda: failures or _watching(sealed[0]), "the readable checkout")
+                (sealed[0] / "app.py").write_text("def second(): return 2\n", encoding="utf-8")
+                _until(lambda: failures or _has_function(sealed[1], "second"), "its next edit")
+                assert failures == []
+        finally:
+            mount.chmod(0o755)
+
+    @pytest.mark.usefixtures("quick_retries")
+    def test_a_host_limit_fails_only_the_checkout_it_reaches(self, tmp_path, monkeypatch):
+        limited, healthy = _repo(tmp_path, "limited"), _repo(tmp_path, "healthy")
+        manifest = tmp_path / "watch.json"
+        _write_manifest(manifest, [limited, healthy])
+        full = threading.Event()
+        full.set()
+        follow = watch_registry._Watcher.follow
+
+        def within_the_limit(watcher) -> None:
+            if full.is_set() and watcher.root == str(limited[0]):
+                raise OSError(errno.EMFILE, "inotify instance limit reached")
+            follow(watcher)
+
+        monkeypatch.setattr(watch_registry._Watcher, "follow", within_the_limit)
+        with _running(manifest) as failures:
+            _until(lambda: failures or "instance limit" in _failure_reported(limited[0]),
+                   "the reported limit")
+            _until(lambda: failures or _watching(healthy[0]), "the healthy checkout")
+            full.clear()
+            _until(lambda: failures or _watching(limited[0]), "the next attempt")
+            (limited[0] / "app.py").write_text("def second(): return 2\n", encoding="utf-8")
+            _until(lambda: failures or _has_function(limited[1], "second"), "its next edit")
+            assert failures == []
+
+    @pytest.mark.parametrize(("lost", "names"), [
+        ("mount/gone", ["gone"]), ("mount", ["gone", "other"]),
+    ])
+    @pytest.mark.usefixtures("quick_retries")
+    def test_a_deleted_checkout_is_watched_when_it_is_back(
+        self, tmp_path, monkeypatch, caplog, lost, names,
+    ):
+        """A reload meanwhile, or no other watched checkout, does not change that."""
+        mount, aside = tmp_path / "mount", tmp_path / "aside"
+        mount.mkdir()
+        repos = [_repo(mount if name == "gone" else tmp_path, name) for name in names]
+        gone = repos[0][0].resolve()
+        watched: list[Path] = []
+
+        def watch(repo, store, *, stop_event, **_kwargs):
+            watched.append(repo)
+            if watched.count(gone) == 1 and repo == gone:
+                (tmp_path / lost).rename(aside)
+                raise OSError("its files are gone")
+            stop_event.wait()
+
+        monkeypatch.setattr(watch_set_module, "watch", watch)
+        manifest = tmp_path / "watch.json"
+        _write_manifest(manifest, repos)
+        with caplog.at_level("INFO"), _running(manifest) as failures:
+            _until(lambda: failures or aside.exists(), "the deletion")
+            _write_manifest(manifest, repos)
+            _until(lambda: failures or "Manifest reloaded" in caplog.text, "the reload")
+            aside.rename(tmp_path / lost)
+            _until(lambda: failures or watched.count(gone) == 2, "the restored checkout")
+            assert failures == []
+
+    @pytest.mark.usefixtures("quick_retries")
+    def test_a_retry_does_not_open_a_deleted_checkout(self, tmp_path, monkeypatch, caplog):
+        """Opening it would create its tables in the shared database again."""
+        monkeypatch.setenv("CRG_SHARED_DB", str(tmp_path / "shared.db"))
+        (gone, _), healthy = _repo(tmp_path, "gone"), _repo(tmp_path, "healthy")
+        opened: list[Path] = []
+
+        class Store(GraphStore):
+            def __init__(self, path, *, checkout, **options):
+                opened.append(checkout)
+                super().__init__(path, checkout=checkout, **options)
+
+        def watch(repo, store, *, stop_event, **_kwargs):
+            if repo == gone.resolve():
+                raise OSError("first attempt")
+            stop_event.wait()
+
+        monkeypatch.setattr(watch_set_module, "GraphStore", Store)
+        monkeypatch.setattr(watch_set_module, "watch", watch)
+        # Between the failure and the retry.
+        monkeypatch.setattr(
+            watch_set_module, "release_os_memory", lambda: gone.rename(tmp_path / "aside"),
+        )
+        manifest = tmp_path / "watch.json"
+        _write_manifest(manifest, [(gone, tmp_path / "unused"), healthy])
+        with caplog.at_level("INFO"), _running(manifest) as failures:
+            _until(lambda: failures or "Stopped watching removed" in caplog.text, "the end")
+            assert failures == []
+        assert opened.count(gone.resolve()) == 1
+
+    @pytest.mark.parametrize(("healthy_after", "phase", "base", "expected"), [
+        (600.0, "watching", 0.0, [0.1, 0.2, 0.3, 0.3]),
+        (0.0, "watching", 0.15, [0.15, 0.15, 0.15, 0.15]),
+        (0.0, "initial-build", 0.1, [0.1, 0.2, 0.3, 0.3]),
+    ])
+    @pytest.mark.usefixtures("quick_retries")
+    def test_the_delay_grows_until_a_watch_lasts(
+        self, tmp_path, monkeypatch, caplog, healthy_after, phase, base, expected,
+    ):
+        """Failing on the first batch after a good start is no recovery."""
+        monkeypatch.setattr(watch_set_module, "_RESTART_BACKOFF_BASE", base)
+        monkeypatch.setattr(watch_set_module, "_RESTART_HEALTHY_SECONDS", healthy_after)
+        bad, good = _repo(tmp_path, "bad"), _repo(tmp_path, "good")
+
+        def watch(repo, store, *, stop_event, **_kwargs):
+            if repo == bad[0].resolve():
+                incremental._WatchSupervisor(
+                    repo, health_path=watch_health_path(repo),
+                ).report_health(observer_alive=True, phase=phase, force=True)
+                raise RuntimeError("watch update failed") from OSError("first batch")
+            stop_event.wait()
+
+        monkeypatch.setattr(watch_set_module, "watch", watch)
+        manifest = tmp_path / "watch.json"
+        _write_manifest(manifest, [bad, good])
+
+        def attempts():
+            return [item for item in caplog.records if "next attempt in" in item.msg]
+
+        with _running(manifest) as failures:
+            _until(lambda: failures or len(attempts()) > len(expected), "the attempts")
+        assert failures == []
+        logged = attempts()[:len(expected) + 1]
+        assert [item.args[1] for item in logged[:-1]] == pytest.approx(expected)
+        for delay, before, after in zip(expected, logged, logged[1:], strict=False):
+            assert after.created - before.created >= delay
+        assert logged[0].args[0] == bad[0].resolve()
+        assert str(logged[0].exc_info[1].__cause__) == "first batch"
+
+    @pytest.mark.usefixtures("quick_retries")
+    def test_a_retry_waits_its_turn_and_leaves_no_health_behind(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("CRG_SHARED_DB", str(tmp_path / "shared.db"))
+        bad, busy = _repo(tmp_path, "bad"), _repo(tmp_path, "busy")
+        admissions, holding = [], threading.Event()
+        queue_ticket = watch_set_module._StartupQueue.ticket
+
+        def ticket(queue, generation, **options):
+            admissions.append(options.get("admission", False))
+            return queue_ticket(queue, generation, **options)
+
+        def watch(repo, store, *, stop_event, startup_lock, **_kwargs):
+            startup_lock.acquire()
+            if repo == bad[0].resolve():
+                startup_lock.release()
+                holding.wait(_DEADLINE_SECONDS)
+                raise RuntimeError("bad batch")
+            holding.set()
+            stop_event.wait()
+            startup_lock.release()
+
+        monkeypatch.setattr(watch_set_module._StartupQueue, "ticket", ticket)
+        monkeypatch.setattr(watch_set_module, "watch", watch)
+        manifest = tmp_path / "watch.json"
+        _write_manifest(manifest, [bad, busy])
+        with _running(manifest) as failures:
+            _until(lambda: failures or len(admissions) == 3, "the queued retry")
+            assert admissions == [True, True, False], "only a new checkout may preempt"
+            assert _failure_reported(bad[0]) == "bad batch"
+        assert failures == []
+        assert read_watch_health(bad[0]) is None
+
+    @pytest.mark.usefixtures("quick_retries")
+    @pytest.mark.parametrize(
+        "publisher", [{}, {"pid": 2**22 + 1}, {"pid": os.getppid()}],
+        ids=["unnamed", "dead", "another program"],
+    )
+    def test_a_failure_replaces_the_health_nobody_publishes(self, tmp_path, publisher):
+        broken, good = _repo(tmp_path, "broken"), _repo(tmp_path, "good")
+        (broken[1] / "graph.db").write_bytes(b"not a sqlite database")
+        health = watch_health_path(broken[0])
+        health.parent.mkdir(parents=True)
+        left = {"phase": "watching", "observer_alive": True, "updated_at": time.time()}
+        health.write_text(json.dumps({**left, **publisher}), encoding="utf-8")
+        manifest = tmp_path / "watch.json"
+        _write_manifest(manifest, [broken, good])
+        with _running(manifest) as failures:
+            _until(lambda: failures or _failure_reported(broken[0]), "the reported failure")
+            assert failures == []
+
+    @pytest.mark.parametrize("ends", ["deleted", "stopped"])
+    def test_a_watcher_that_ends_leaves_no_health(self, tmp_path, monkeypatch, caplog, ends):
+        """Nor the file of an earlier watcher, and no attempt is promised."""
+        (repo, data), other = _repo(tmp_path, "repo"), _repo(tmp_path, "other")
+        health = watch_health_path(repo)
+        health.parent.mkdir(parents=True)
+        health.write_text(json.dumps({"phase": "watching", "pid": 2**22 + 1}), encoding="utf-8")
+
+        started = threading.Event()
+
+        def watch(root, store, *, stop_event, **_kwargs):
+            if root == repo.resolve():
+                started.set()
+            if root != repo.resolve() or ends == "stopped":
+                stop_event.wait()
+            else:
+                shutil.rmtree(repo)
+            if root == repo.resolve():
+                failure = OSError("the cleanup failed")
+                failure.__context__ = KeyboardInterrupt()  # how a watcher is cancelled
+                raise failure
+
+        monkeypatch.setattr(watch_set_module, "watch", watch)
+        manifest = tmp_path / "watch.json"
+        _write_manifest(manifest, [(repo, data), other])
+        with _running(manifest) as failures:
+            assert started.wait(_DEADLINE_SECONDS)
+            if ends == "deleted":
+                _until(lambda: failures or not health.exists(), "the dropped health")
+        assert failures == [] and not health.exists()
+        assert "next attempt" not in caplog.text
+        assert ("failed while it stopped" in caplog.text) is (ends == "stopped")
+
+    @pytest.mark.usefixtures("quick_retries")
+    def test_a_checkout_another_watcher_owns_keeps_its_health(self, tmp_path, monkeypatch, caplog):
+        """Also when its owner publishes nothing for a while, as in a long build."""
+        monkeypatch.setattr(watch_set_module, "_RESTART_HEALTHY_SECONDS", 0.0)
+        owned, good = _repo(tmp_path, "owned"), _repo(tmp_path, "good")
+        health = watch_health_path(owned[0])
+        health.parent.mkdir(parents=True)
+        owner = WriteLock(owned[1] / "graph.db", owner_path=health.with_suffix(".lock"))
+        assert owner.acquire()
+        published = json.dumps({
+            "repo": str(owned[0]), "pid": os.getppid(), "phase": "watching",
+            "observer_alive": True, "updated_at": 1.0,
+        })
+        health.write_text(published, encoding="utf-8")
+        assert read_watch_health(owned[0])["stalled"]
+        manifest = tmp_path / "watch.json"
+        _write_manifest(manifest, [owned, good])
+        try:
+            with _running(manifest) as failures:
+                _until(lambda: failures or "Another watcher already owns" in caplog.text,
+                       "the refusal")
+                (owned[1] / "graph.db").write_bytes(b"not a sqlite database")
+                _until(lambda: failures or "file is not a database" in caplog.text,
+                       "a failure before the refusal")
+                assert failures == []
+                assert health.read_text(encoding="utf-8") == published
+            assert health.read_text(encoding="utf-8") == published
+        finally:
+            owner.release()
+        delays = [item.args[1] for item in caplog.records if "next attempt in" in item.msg]
+        assert delays[1] > delays[0], "the health of its owner says nothing about this watcher"
+
+    def test_a_waiting_checkout_holds_no_open_graph(self, tmp_path, monkeypatch):
+        # Every logged traceback stays referenced by pytest's own handlers.
+        monkeypatch.setattr(watch_set_module.logger, "disabled", True)
+        bad, good = _repo(tmp_path, "bad"), _repo(tmp_path, "good")
+        opened: list[weakref.ref] = []
+
+        def watch(repo, store, *, stop_event, **_kwargs):
+            if repo == bad[0].resolve():
+                opened.append(weakref.ref(store))
+                raise RuntimeError("bad batch")
+            stop_event.wait()
+
+        monkeypatch.setattr(watch_set_module, "watch", watch)
+        manifest = tmp_path / "watch.json"
+        _write_manifest(manifest, [bad, good])
+        gc.disable()
+        try:
+            with _running(manifest) as failures:
+                _until(lambda: failures or opened and opened[0]() is None, "the released graph")
+                assert _failure_reported(bad[0]) == "bad batch"
+        finally:
+            gc.enable()
+        assert failures == []
+
+    @pytest.mark.parametrize(("ends", "message"), [
+        (lambda repo: None, "ended without a reason"),
+        (lambda repo: next(iter(())), "failed: StopIteration()"),
+        (lambda repo: next(iter(())) if repo.name == "one" else shutil.rmtree(repo) or repo.stat(),
+         "one failed: StopIteration()"),
+    ], ids=["silent", "every checkout", "every checkout left"])
+    def test_no_watched_checkout_ends_the_process(self, tmp_path, monkeypatch, ends, message):
+        monkeypatch.setattr(watch_set_module, "watch", lambda repo, *_args, **_kwargs: ends(repo))
+        manifest = tmp_path / "watch.json"
+        _write_manifest(manifest, [_repo(tmp_path, "one"), _repo(tmp_path, "two")])
+        with _running(manifest) as failures:
+            _until(lambda: failures, "the process to end")
+        assert message in str(failures[0])
+
+    @pytest.mark.parametrize(("cause", "link"), [
+        (MemoryError("no memory"), "__cause__"),
+        (MemoryError("no memory"), "__context__"),
+        (sqlite3.DatabaseError("database disk image is malformed"), "__cause__"),
+        (SystemExit(2), "__cause__"),
+        (SystemExit(2), None),
+    ])
+    def test_a_failure_of_the_process_stops_every_watcher(
+        self, tmp_path, monkeypatch, cause, link,
+    ):
+        """What one retry cannot repair ends the process for its supervisor."""
+        monkeypatch.setenv("CRG_SHARED_DB", str(tmp_path / "shared.db"))
+        bad, good = _repo(tmp_path, "bad"), _repo(tmp_path, "good")
+        failure = cause
+        if link is not None:
+            failure = RuntimeError("watch update failed")
+            setattr(failure, link, cause)
+
+        def watch(repo, store, *, stop_event, **_kwargs):
+            if repo == bad[0].resolve():
+                incremental._WatchSupervisor(
+                    repo, health_path=watch_health_path(repo),
+                ).report_health(observer_alive=False, force=True)
+                raise failure
+            stop_event.wait()
+
+        monkeypatch.setattr(watch_set_module, "watch", watch)
+        manifest = tmp_path / "watch.json"
+        _write_manifest(manifest, [bad, good])
+        with _running(manifest) as failures:
+            _until(lambda: failures, "the process to end")
+        assert str(failures[0]) == f"watch for {bad[0].resolve()} failed"
+        assert failures[0].__cause__ is failure
+        last = read_watch_health(bad[0])
+        assert last is not None and not last["observer_alive"], "the last state stays to read"
+
+    @pytest.mark.concurrency
+    @pytest.mark.usefixtures("quick_retries")
+    def test_a_writer_outside_the_lock_fails_only_the_checkout_it_blocks(
+        self, tmp_path, monkeypatch,
+    ):
+        """SQLite's "database is locked" must not stop the other checkouts."""
+        database = tmp_path / "shared.db"
+        monkeypatch.setenv("CRG_SHARED_DB", str(database))
+        _, (blocked, quiet) = _shared_seed_worktrees(tmp_path, "blocked", "quiet")
+        manifest = tmp_path / "watch.json"
+        _write_manifest(manifest, [(blocked, tmp_path / "a"), (quiet, tmp_path / "b")])
+        with _running(manifest) as failures:
+            _until(lambda: failures or _watching(blocked) and _watching(quiet), "both checkouts")
+            holder = subprocess.Popen(
+                [sys.executable, "-c",
+                 "import sqlite3, sys\n"
+                 "held = sqlite3.connect(sys.argv[1], isolation_level=None)\n"
+                 "held.execute('BEGIN IMMEDIATE')\n"
+                 "print('held', flush=True)\n"
+                 "sys.stdin.read()\n", str(database)],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+            )
+            try:
+                assert holder.stdout.readline() == "held\n"
+                (blocked / "app.py").write_text("def edited(): return 2\n", encoding="utf-8")
+                _until(lambda: failures or _failure_reported(blocked), "the blocked batch")
+                assert failures == []
+                assert "database is locked" in _failure_reported(blocked)
+                assert _watching(quiet)
+            finally:
+                holder.communicate()
+            (quiet / "app.py").write_text("def other(): return 3\n", encoding="utf-8")
+            _until(
+                lambda: failures or _has_shared_function(database, quiet, "other")
+                and _has_shared_function(database, blocked, "edited"),
+                "the edits of both checkouts",
+            )
+            assert failures == []
+
     @pytest.mark.concurrency
     def test_startup_waits_out_a_peer_writing_the_shared_cache(self, tmp_path, monkeypatch):
         """A shared-cache read fails at once while a peer changes the schema."""
@@ -1082,7 +1565,7 @@ main()
         manifest = tmp_path / "watch.json"
         _write_manifest(manifest, [(repo, empty)])
 
-        with pytest.raises(ValueError, match="build it before watching"):
+        with pytest.raises(RuntimeError, match="build it before watching"):
             watch_set(manifest, stop_event=threading.Event())
         assert not watch_health_path(repo).exists()
 
@@ -1161,28 +1644,6 @@ class TestQueuedWatcherLiveness:
         assert isinstance(failures[0], KeyboardInterrupt)
 
 
-@contextmanager
-def _running(manifest: Path) -> Iterator[None]:
-    stop = threading.Event()
-    failures: list[BaseException] = []
-
-    def run() -> None:
-        try:
-            watch_set(manifest, stop_event=stop)
-        except BaseException as failure:
-            failures.append(failure)
-
-    thread = threading.Thread(target=run, daemon=True)
-    thread.start()
-    try:
-        yield
-    finally:
-        stop.set()
-        thread.join(timeout=_DEADLINE_SECONDS)
-    assert not thread.is_alive()
-    assert failures == []
-
-
 def test_a_checkout_deleted_before_it_is_watched_leaves_the_others(tmp_path, monkeypatch):
     gone, gone_data = _repo(tmp_path, "gone")
     stays, stays_data = _repo(tmp_path, "stays")
@@ -1197,7 +1658,7 @@ def test_a_checkout_deleted_before_it_is_watched_leaves_the_others(tmp_path, mon
         return handler
 
     monkeypatch.setattr(incremental, "_create_watch_handler", delete_after)
-    with _running(manifest):
+    with _running(manifest) as failures:
         _until(
             lambda: not gone.exists() and not watch_health_path(gone).exists(),
             "the deleted checkout to retire",
@@ -1205,6 +1666,7 @@ def test_a_checkout_deleted_before_it_is_watched_leaves_the_others(tmp_path, mon
         _until(lambda: _watching(stays), "the other checkout")
         (stays / "late.py").write_text("def late(): return 1\n")
         _until(lambda: _has_function(stays_data, "late"), "an edit in the other checkout")
+    assert not failures
 
 
 def test_a_checkout_made_again_while_its_watcher_waits_is_watched(tmp_path, monkeypatch):
@@ -1225,7 +1687,7 @@ def test_a_checkout_made_again_while_its_watcher_waits_is_watched(tmp_path, monk
         watch(root, store, startup_lock=startup_lock, **kwargs)
 
     monkeypatch.setattr(watch_set_module, "watch", put_back_once)
-    with _running(manifest):
+    with _running(manifest) as failures:
         try:
             assert waiting.wait(_DEADLINE_SECONDS)
             _until(lambda: _watching(other), "the other checkout")
@@ -1236,6 +1698,7 @@ def test_a_checkout_made_again_while_its_watcher_waits_is_watched(tmp_path, monk
         _until(lambda: _watching(repo), "the next attempt")
         (repo / "late.py").write_text("def late(): return 1\n")
         _until(lambda: _has_function(data, "late"), "an edit in the new checkout")
+    assert not failures
 
 
 def test_startup_queue_preemption_and_fairness_across_generations():
