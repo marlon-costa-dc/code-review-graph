@@ -4387,14 +4387,10 @@ def _create_watch_handler(
                     try:
                         relative = candidate.relative_to(lexical_root).as_posix()
                     except ValueError:
-                        spelled = normalize_file_path(candidate)
-                        if any(
-                            spelled == root or spelled.startswith(root.rstrip("/") + "/")
-                            for root in self.outside_roots
-                        ):
-                            contents_changed = True
-                            if os.path.islink(candidate):
-                                links_changed = True
+                        # Only a followed folder is watched outside, though it
+                        # may have been away when the links were last read.
+                        contents_changed = True
+                        links_changed = links_changed or os.path.islink(candidate)
                         continue
                     if relative == "." or _should_ignore(relative, ignore_patterns):
                         continue
@@ -4673,16 +4669,18 @@ def _create_watch_handler(
     return GraphUpdateHandler()
 
 
-def _watch_roots(repo_root: Path, handler: Any) -> list[str]:
+def _watch_roots(repo_root: Path, handler: Any) -> dict[str, tuple[int, int] | None]:
     """The repository plus followed symlinked folders outside it (#269).
 
-    One that cannot be read is no root, or it would stop the watch.
+    One that cannot be read is no root, or it would stop the watch. Each comes
+    with the folder that is there now: a watcher stays with the one it opened.
     """
     outside = getattr(handler, "outside_roots", None) or ()
-    return [
+    roots = [
         str(repo_root),
         *sorted(root for root in outside if os.path.isdir(root) and os.access(root, os.R_OK)),
     ]
+    return {root: _file_identity(Path(root)) for root in roots}
 
 
 def _wait_for_watch_write_lock(
@@ -4831,7 +4829,8 @@ def _watch(
 
     Raises:
         RuntimeError: if a watch update fails, if the filesystem observer
-            stops running, or if the host has no kernel notification backend.
+            stops running, if the repository's folder is deleted or replaced,
+            or if the host has no kernel notification backend.
         GraphStoreError: if the graph's file is deleted or replaced.
     """
     from . import watch_registry
@@ -4965,9 +4964,13 @@ def _watch(
                 # SQLite keeps writing to the file it opened, which nobody reads.
                 raise GraphStoreError(f"the graph {store.db_path} was deleted or replaced")
             current = _watch_roots(repo_root, handler)
+            if current[owner] != roots[owner]:
+                raise RuntimeError(f"{repo_root} was deleted or replaced")
             if current != roots:
-                # A followed symlink folder appeared or went away.
+                # A followed symlink folder appeared, went away or was replaced.
+                same = [root for root in roots if current.get(root, roots[root]) == roots[root]]
                 try:
+                    watch_registry.register(owner, handler.dispatch, same)
                     watch_registry.register(owner, handler.dispatch, current)
                 except RuntimeError:
                     if current == _watch_roots(repo_root, handler):
@@ -4975,7 +4978,7 @@ def _watch(
                     # It went away again: back to the roots of the last look.
                     watch_registry.register(owner, handler.dispatch, roots)
                     continue
-                for root in set(current).symmetric_difference(roots):
+                for root in {root for root, _ in current.items() ^ roots.items()}:
                     # Nobody else reports that it moved, or what changed in it.
                     handler.dispatch(DirCreatedEvent(root))
                 roots = current
