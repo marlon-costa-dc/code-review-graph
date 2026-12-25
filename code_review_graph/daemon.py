@@ -1492,6 +1492,8 @@ class WatchDaemon:
             self._config = new_config
 
         desired = _watch_targets(self._config.repos, self._checkout_activity)
+        if not self._config.consolidate:
+            self._restarts.pop("__manifest__", None)
         if not self._config.consolidate and self._manifest_child is not None:
             # Leaving consolidated mode: its child owned every repository, so
             # the per-repo start below has to see them all as new.
@@ -1512,6 +1514,20 @@ class WatchDaemon:
         }
         if not (to_add or to_remove or to_update) and not self._config.consolidate:
             return
+
+        # Drop removed repos first: an initial build can take an hour, and
+        # until then the health check would keep restarting their watchers.
+        if to_remove and not self._config.consolidate:
+            with self._lock:
+                if self._health_stop.is_set():
+                    return
+                for alias in to_remove:
+                    proc = self._children.pop(alias, None)
+                    if proc is not None:
+                        self._terminate_child(alias, proc, self._current_repos[alias].path)
+                    self._restarts.pop(alias, None)
+                    del self._current_repos[alias]
+                self._save_state()
 
         # Register new/updated repos and build graphs *before* acquiring
         # the lock so that long-running builds don't block health checks.
@@ -1546,14 +1562,6 @@ class WatchDaemon:
         with self._lock:
             if self._health_stop.is_set():
                 return
-            # Remove stale watchers
-            for alias in to_remove:
-                proc = self._children.pop(alias, None)
-                if proc is not None:
-                    self._terminate_child(alias, proc, self._current_repos[alias].path)
-                self._restarts.pop(alias, None)
-                del self._current_repos[alias]
-
             # Add new watchers
             for alias in to_add:
                 repo = desired[alias]
@@ -1743,6 +1751,17 @@ class WatchDaemon:
                     logger.exception("Periodic worktree reconciliation failed")
             self._check_health()
 
+    def _record_death(self, alias: str) -> None:
+        """Forget earlier failures when the watcher that just died ran long enough.
+
+        Called when a death is first seen: the time until the next restart is
+        waiting, not uptime, and must not make a failing watcher look healthy.
+        """
+        state = self._restarts.setdefault(alias, {"count": 0, "next_attempt": 0.0})
+        started_at = state.pop("started_at", None)
+        if started_at is not None and time.monotonic() - started_at >= _RESTART_HEALTHY_SECONDS:
+            state["count"] = 0
+
     def _restart_delay(self, alias: str) -> float:
         """Seconds to wait before the next restart of *alias*.
 
@@ -1752,10 +1771,6 @@ class WatchDaemon:
         watcher has stayed up long enough to count as healthy.
         """
         state = self._restarts.setdefault(alias, {"count": 0, "next_attempt": 0.0})
-        started_at = state.get("started_at")
-        if isinstance(started_at, (int, float)):
-            if time.monotonic() - started_at >= _RESTART_HEALTHY_SECONDS:
-                state["count"] = 0
         state["count"] = int(state["count"]) + 1
         delay = min(
             _RESTART_BACKOFF_BASE * (2 ** (state["count"] - 1)),
@@ -1775,9 +1790,10 @@ class WatchDaemon:
         """Rewrite the manifest and keep its one child alive.
 
         ``watch --manifest`` reloads the file on its own, so a changed watch
-        set is published atomically and the running child adopts it. A dead
-        child is restarted here; per-repository health still comes from the
-        files each manifest thread publishes.
+        set is published atomically and the running child adopts it. The first
+        child starts here; the health check restarts a dead one, because only
+        it applies the restart delay. Per-repository health still comes from
+        the files each manifest thread publishes.
         """
         with self._lock:
             if self._health_stop.is_set():
@@ -1797,8 +1813,7 @@ class WatchDaemon:
                 except Exception:
                     logger.exception("Failed to terminate legacy watcher '%s'", alias)
             self._children.clear()
-            if self._manifest_child is None or self._manifest_child.poll() is not None:
-                self._manifest_child = None
+            if self._manifest_child is None and "__manifest__" not in self._restarts:
                 self._start_manifest_watcher()
             self._save_state()
 
@@ -1808,6 +1823,8 @@ class WatchDaemon:
         with self._lock:
             proc = self._manifest_child
             if proc is None or proc.poll() is not None:
+                if proc is not None:
+                    self._record_death("__manifest__")
                 self._manifest_child = None
                 now = time.monotonic()
                 state = self._restarts.setdefault(
@@ -1857,6 +1874,8 @@ class WatchDaemon:
             for alias, repo in list(self._current_repos.items()):
                 proc = self._children.get(alias)
                 if proc is None or proc.poll() is not None:
+                    if proc is not None:
+                        self._record_death(alias)
                     self._children.pop(alias, None)
                     if self._existing_watcher(repo) is not None:
                         continue
@@ -2134,6 +2153,13 @@ class WatchDaemon:
                 "a crashed daemon.",
                 repo.alias,
                 existing,
+            )
+            return
+        if not Path(repo.path).is_dir():
+            logger.warning(
+                "Not starting a watcher for '%s': its checkout %s is missing",
+                repo.alias,
+                repo.path,
             )
             return
 
