@@ -1669,6 +1669,35 @@ def test_a_checkout_deleted_before_it_is_watched_leaves_the_others(tmp_path, mon
     assert not failures
 
 
+@pytest.mark.parametrize("shared", [False, True])
+def test_a_checkout_deleted_once_registered_retires_and_stays_deleted(
+    tmp_path, monkeypatch, caplog, shared,
+):
+    """Its startup still needs the write lock of the graph that went with it."""
+    if shared:
+        monkeypatch.setenv("CRG_SHARED_DB", str(tmp_path / "shared.db"))
+    gone, stays = tmp_path / "gone", tmp_path / "stays"
+    for repo in (gone, stays):
+        repo.mkdir()
+        (repo / "app.py").write_text("def first(): return 1\n", encoding="utf-8")
+        cli_main_argv(["build", "--repo", str(repo)])
+    manifest = tmp_path / "watch.json"
+    _write_manifest(manifest, [(repo, repo / ".code-review-graph") for repo in (gone, stays)])
+    register = watch_registry.register
+
+    def delete_after(owner, *args):
+        register(owner, *args)
+        if owner == str(gone.resolve()):
+            shutil.rmtree(gone)
+
+    monkeypatch.setattr(watch_registry, "register", delete_after)
+    with caplog.at_level("INFO"), _running(manifest) as failures:
+        _until(lambda: failures or f"removed repository {gone}" in caplog.text, "its retirement")
+        _until(lambda: failures or _watching(stays), "the other checkout")
+        assert failures == []
+    assert not gone.exists()
+
+
 def test_a_checkout_made_again_while_its_watcher_waits_is_watched(tmp_path, monkeypatch):
     repo, data = _repo(tmp_path, "repo")
     other, other_data = _repo(tmp_path, "other")
