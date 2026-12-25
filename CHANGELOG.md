@@ -4,6 +4,9 @@
 
 ### Fixed
 
+- `watch` returns the memory of a build or refresh to the system when that
+  work ends, as `build` and `update` do. Before, one large checkout could
+  leave the watcher holding hundreds of megabytes for as long as it ran.
 - In shared-database mode, a checkout that changes during its first refresh
   no longer holds the startup slot of `watch --manifest` until it stops
   changing. It goes back to the queue, and the other checkouts start.
