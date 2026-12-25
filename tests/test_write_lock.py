@@ -3,6 +3,7 @@
 import errno
 import os
 import sqlite3
+import subprocess
 import sys
 from contextlib import closing
 from threading import Event
@@ -132,6 +133,43 @@ def test_contended_writers_leave_database_files_untouched(tmp_path, monkeypatch,
         assert sidecar.read_bytes() == b"owned by the active writer"
     finally:
         lock.release()
+
+
+def test_the_lock_leaves_a_clean_repository_clean(tmp_path):
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    lock = WriteLock(tmp_path / ".code-review-graph" / "graph.db")
+
+    assert lock.acquire()
+    lock.release()
+
+    status = subprocess.run(
+        ["git", "-C", str(tmp_path), "status", "--porcelain"],
+        check=True, capture_output=True, text=True,
+    )
+    assert status.stdout == ""
+
+
+@pytest.mark.parametrize("existing", [True, False])
+def test_the_lock_never_ignores_a_folder_it_did_not_create(tmp_path, existing):
+    folder = tmp_path / "graphs" / "one"
+    if existing:
+        folder.mkdir(parents=True)
+    lock = WriteLock(folder / "graph.db")
+
+    assert lock.acquire()
+    lock.release()
+
+    assert (folder / ".gitignore").exists() is not existing
+
+
+def test_the_lock_of_an_open_graph_never_recreates_a_removed_checkout(tmp_path):
+    checkout = tmp_path / "removed"
+    lock = WriteLock(checkout / ".code-review-graph" / "graph.db", create=False)
+
+    with pytest.raises(FileNotFoundError):
+        lock.acquire()
+
+    assert not checkout.exists()
 
 
 @pytest.mark.parametrize("location", ["environment", "cli"])

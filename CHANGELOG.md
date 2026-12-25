@@ -48,7 +48,11 @@
   takes long no longer stops the delivery of events to all the other checkouts.
 - An `update` refused because the repository has no graph no longer leaves an
   untracked `.code-review-graph/write.lock`: the data directory gets its inner
-  `.gitignore` before the refusal.
+  `.gitignore` before the refusal. The write lock itself now writes that file
+  when it creates the directory, so no other failure can leave the lock
+  untracked.
+- A watcher no longer creates a removed checkout again when its next batch
+  takes the write lock.
 - An `update` in a repository that only has the legacy
   `.code-review-graph.db` moves it into the data directory and updates it,
   instead of asking for a new build.
