@@ -4474,6 +4474,7 @@ def _create_watch_handler(
                 # from a watcher whose repository is simply quiet.
                 self.last_event_at = time.time()
                 token = _WATCH_CANCELLATION.set(cancellation)
+                refreshed = False
                 try:
                     anchor = _git_branch_info(repo_root) if store.checkout is not None else None
                     if anchor is not None and anchor != (
@@ -4483,6 +4484,7 @@ def _create_watch_handler(
                         from .tools.build import refresh_shared_watch
 
                         refresh_shared_watch(repo_root, store, follow, on_files_updated)
+                        refreshed = True
                         ignore_patterns[:] = _load_ignore_patterns(repo_root)
                         if follow:
                             self._remember_followed()
@@ -4572,6 +4574,8 @@ def _create_watch_handler(
                     _WATCH_CANCELLATION.reset(token)
                     self.write_lock.release()
                     self.events_seen += len(events)
+                    if refreshed:
+                        store.shrink_memory()
 
         def settle(self) -> bool:
             """Run the whole-graph pass the quiet burst deferred; False retries."""
@@ -4606,6 +4610,7 @@ def _create_watch_handler(
                     self.failure = exc
                 finally:
                     self.write_lock.release()
+                store.shrink_memory()
                 return True
 
         def raise_if_failed(self) -> None:
@@ -4946,6 +4951,11 @@ def _watch(
     try:
         import time as _time
 
+        # The build verbs end this way too. A watcher lives on, so heap it
+        # keeps here stays for as long as it runs. A full collection is slow:
+        # neither another writer nor the startup queue waits for it.
+        with handler.serialized():
+            store.shrink_memory()
         reported_events = 0
         while True:
             if stop_event is not None:
