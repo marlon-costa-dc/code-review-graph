@@ -360,8 +360,9 @@ class DaemonConfig:
 
     Off keeps one ``watch --repo`` process per repository (the historic
     behavior). On shares one interpreter and one set of imported modules
-    across the whole watch set, at the cost of a single failure stopping
-    every watcher in the manifest.
+    across the whole watch set. A repository that fails starts again by
+    itself; a failure of the process, or of every repository at once, stops
+    every watcher.
     """
 
     memory_budget_mib: int = 0
@@ -1247,11 +1248,13 @@ def clear_watch_health(repo_root: str | Path) -> None:
 
 
 def watcher_status(alive: bool, health: dict[str, Any] | None) -> str:
-    """Summarise one watcher: ``dead``, ``stalled``, ``unknown`` or ``ok``."""
+    """Summarise one watcher: ``dead``, ``failed``, ``stalled``, ``unknown`` or ``ok``."""
     if not alive:
         return "dead"
     if health is None:
         return "unknown"
+    if health.get("phase") == "failed":
+        return "failed"
     if health.get("stalled"):
         return "stalled"
     return "ok"
@@ -1602,7 +1605,7 @@ class WatchDaemon:
 
         A live process is not the same as a working watcher, so every entry
         also carries the watcher health the child publishes: ``watcher``
-        (ok/stalled/unknown/dead), ``observer_alive`` and ``last_event_at``.
+        (ok/failed/stalled/unknown/dead), ``observer_alive`` and ``last_event_at``.
         """
         repos: list[dict[str, Any]] = []
         with self._lock:
@@ -1853,7 +1856,8 @@ class WatchDaemon:
                 self._build_unseeded()
             for alias, repo in self._current_repos.items():
                 health = read_watch_health(repo.path)
-                if health is not None and health.get("stalled"):
+                # The child logs each failure it retries.
+                if health is not None and watcher_status(True, health) == "stalled":
                     age = health.get("age")
                     logger.warning(
                         "Watcher for '%s' is running but stalled "
@@ -1874,7 +1878,7 @@ class WatchDaemon:
         """
         phases = {
             repo.path: (read_watch_health(repo.path) or {}).get("phase")
-            for repo in self._current_repos.values() if Path(repo.path).is_dir()
+            for repo in self._current_repos.values() if os.path.isdir(repo.path)
         }
         # A checkout that was deleted, or watched, needs a new build when it
         # waits again. Other phases also come between two failed seeds.
@@ -2133,9 +2137,9 @@ class WatchDaemon:
     def _write_watch_manifest(self, targets: dict[str, WatchRepo]) -> None:
         """Publish a changed watch set atomically for ``watch --manifest``.
 
-        A checkout that is missing, or that lacks a graph it needs, is left out:
-        ``load_manifest`` refuses the whole file for it, and the child then
-        watches nothing.
+        A checkout that is missing or unreadable, or that lacks a graph it
+        needs, is left out: ``load_manifest`` refuses the whole file for a
+        missing one, and the watcher of the others could only fail.
         """
         from .shared_sqlite import shared_database
 
@@ -2144,7 +2148,9 @@ class WatchDaemon:
         left_out = []
         for repo in sorted(targets.values(), key=lambda item: item.alias):
             data_dir = repo.data_dir or str(Path(repo.path) / ".code-review-graph")
-            if Path(repo.path).is_dir() and (shared or (Path(data_dir) / "graph.db").is_file()):
+            if os.path.isdir(repo.path) and (
+                shared or os.path.isfile(os.path.join(data_dir, "graph.db"))
+            ):
                 entries.append({"repo": repo.path, "data_dir": data_dir})
             else:
                 left_out.append(repo.alias)
@@ -2153,7 +2159,8 @@ class WatchDaemon:
                 and self._manifest_path.read_text(encoding="utf-8") == document):
             return
         if left_out:
-            logger.warning("Not watched, checkout or graph is missing: %s", ", ".join(left_out))
+            logger.warning("Not watched, checkout or graph is missing or unreadable: %s",
+                           ", ".join(left_out))
         self._manifest_path.parent.mkdir(parents=True, exist_ok=True)
         temporary = self._manifest_path.with_suffix(".tmp")
         temporary.write_text(document, encoding="utf-8")

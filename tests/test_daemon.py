@@ -825,6 +825,61 @@ class TestWatchDaemon:
         assert daemon._manifest_child is mock_proc
         assert daemon.restart_count("__manifest__") == 1, "a healthy run clears the count"
 
+    @pytest.mark.parametrize(("phase", "stalled"), [("failed", False), ("watching", True)])
+    @patch("code_review_graph.daemon.subprocess.Popen")
+    @patch("code_review_graph.registry.Registry")
+    def test_only_a_stalled_checkout_is_reported_as_stalled(
+        self, mock_registry_cls, mock_popen, daemon_env, caplog, phase, stalled
+    ):
+        from code_review_graph.incremental import _WatchSupervisor
+
+        base = daemon_env["config"]
+        daemon = WatchDaemon(config=base, config_path=daemon_env["config_file"])
+        daemon._manifest_path = daemon_env["tmp_path"] / "watch-manifest.json"
+        daemon._manifest_child = MagicMock(pid=999)
+        daemon._manifest_child.poll.return_value = None
+        repo = base.repos[0]
+        daemon._current_repos = {repo.alias: repo}
+        _WatchSupervisor(Path(repo.path), watch_health_path(repo.path)).report_health(
+            observer_alive=False, phase=phase, force=True
+        )
+
+        daemon._check_manifest_health()
+
+        assert ("running but stalled" in caplog.text) is stalled
+
+    @pytest.mark.skipif(sys.platform == "win32" or not getattr(os, "geteuid", lambda: 1)(),
+                        reason="needs directory permissions that apply to this user")
+    @pytest.mark.parametrize("closed", ["checkout", "parent"])
+    def test_an_unreadable_checkout_does_not_stop_the_restart_of_the_child(
+        self, daemon_env, monkeypatch, closed
+    ):
+        base = daemon_env["config"]
+        daemon = WatchDaemon(config=base, config_path=daemon_env["config_file"])
+        daemon._manifest_path = daemon_env["tmp_path"] / "watch-manifest.json"
+        dead = MagicMock(pid=999, **{"poll.return_value": 1})
+        alive = MagicMock(pid=998, **{"poll.return_value": None})
+        daemon._manifest_child = dead
+        parent = daemon_env["tmp_path"] / "mount"
+        parent.mkdir()
+        alpha = daemon_env["repo_a"].rename(parent / "repo-a")
+        daemon._current_repos = {
+            "alpha": WatchRepo(path=str(alpha), alias="alpha"), "beta": base.repos[1],
+        }
+        monkeypatch.setattr(
+            daemon, "_start_manifest_watcher", lambda: setattr(daemon, "_manifest_child", alive)
+        )
+        unreadable = alpha if closed == "checkout" else parent
+        unreadable.chmod(0)
+        try:
+            daemon._check_manifest_health()
+            assert daemon._manifest_child is alive
+            daemon._check_manifest_health()
+        finally:
+            unreadable.chmod(0o755)
+        listed = json.loads(daemon._manifest_path.read_text(encoding="utf-8"))["repos"]
+        assert [entry["repo"] for entry in listed] == [str(daemon_env["repo_b"])]
+
     @patch("code_review_graph.daemon.subprocess.Popen")
     @patch("code_review_graph.registry.Registry")
     def test_a_restarted_manifest_child_can_load_the_set_without_a_deleted_checkout(

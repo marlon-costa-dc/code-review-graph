@@ -1890,6 +1890,23 @@ class TestParallelParsing:
         assert nodes == []
         assert edges == []
 
+    def test_an_error_without_text_is_not_a_parsed_file(self, tmp_path, monkeypatch):
+        from code_review_graph.parser import CodeParser
+
+        def exhaust(*_args, **_kwargs):
+            raise MemoryError
+
+        (tmp_path / "single.py").write_text("def foo():\n    pass\n")
+        monkeypatch.setattr(CodeParser, "parse_bytes", exhaust)
+        monkeypatch.setenv("CRG_SERIAL_PARSE", "1")
+        expected = [{"file": "single.py", "error": "MemoryError()"}]
+        assert _parse_single_file(("single.py", str(tmp_path)))[3] == "MemoryError()"
+        with GraphStore(tmp_path / "graph.db") as store:
+            assert full_build(tmp_path, store)["errors"] == expected
+            assert incremental_update(
+                tmp_path, store, changed_files=["single.py"],
+            )["errors"] == expected
+
     def test_parse_single_file_reuses_parser_in_worker(self, tmp_path):
         (tmp_path / "first.py").write_text("first = 1\n")
         (tmp_path / "second.py").write_text("second = 2\n")
