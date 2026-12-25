@@ -1,7 +1,12 @@
-"""One shared notification thread with longest-prefix routing and pruned Linux watches."""
+"""One watcher per root; a change goes to the longest root registered around it.
+
+Watchers share nothing, so one that comes, goes or fails costs the others no
+event.
+"""
 
 from __future__ import annotations
 
+import errno
 import logging
 import os
 import sys
@@ -22,16 +27,6 @@ logger = logging.getLogger(__name__)
 
 Dispatch = Callable[[FileSystemEvent], None]
 
-_lock = threading.Lock()  # guards the route tables only
-_restart_lock = threading.Lock()  # serializes watcher restarts
-_routes: dict[str, Dispatch] = {}
-_owners: dict[str, set[str]] = {}
-_manifest_roots: set[str] = set()
-_active_roots: set[str] = set()
-_thread: threading.Thread | None = None
-_stop: threading.Event | None = None
-_failure: BaseException | None = None
-
 
 def _events(change: watchfiles.Change, path: str) -> list[FileSystemEvent]:
     if change == watchfiles.Change.added:
@@ -43,12 +38,62 @@ def _events(change: watchfiles.Change, path: str) -> list[FileSystemEvent]:
     return [FileDeletedEvent(path), DirDeletedEvent(path)]
 
 
-def _route(path: str) -> Dispatch | None:
-    best = ""
-    for root in _routes:
-        if (path == root or path.startswith(root + os.sep)) and len(root) > len(best):
-            best = root
-    return _routes.get(best)
+def _is_below(path: str, root: str) -> bool:
+    return path == root or path.startswith(root + os.sep)
+
+
+class _RootWatcher(threading.Thread):
+    """Dispatch the changes below one root."""
+
+    def __init__(self, root: str, dispatch: Dispatch) -> None:
+        super().__init__(name="crg-watchfiles", daemon=True)
+        self.root = root
+        self.dispatch = dispatch
+        self.failure: BaseException | None = None
+        self.armed = threading.Event()
+        self.halted = threading.Event()
+
+    def halt(self) -> None:
+        self.halted.set()
+        self.join()
+
+    def run(self) -> None:
+        try:
+            self.follow()
+        except BaseException as failure:
+            self.failure = failure
+            logger.error("The file watcher of %s failed: %s", self.root, failure)
+        finally:
+            self.armed.set()
+
+    def follow(self) -> None:
+        """Deliver changes until halted, setting ``armed`` once none is missed."""
+        self.armed.set()  # watchfiles does not say when it is ready
+        # One unreadable directory anywhere under the root (a container's data
+        # directory, say) would otherwise stop the watcher. It holds no file
+        # this graph can parse, so it is left unwatched.
+        for changes in watchfiles.watch(
+            self.root, stop_event=self.halted, recursive=True, debounce=0, step=50,
+            yield_on_timeout=False, raise_interrupt=False,
+            ignore_permission_denied=True,
+        ):
+            for change, path in changes:
+                self.deliver(change, path)
+
+    def deliver(self, change: watchfiles.Change, path: str) -> None:
+        with _lock:
+            closer = any(
+                len(root) > len(self.root) and _is_below(path, root)
+                for watchers in _owners.values() for root in watchers
+            )
+        if not closer:
+            for event in _events(change, path):
+                self.dispatch(event)
+
+
+_lock = threading.Lock()  # guards the table only
+_owners: dict[str, dict[str, _RootWatcher]] = {}
+_Watcher = _RootWatcher
 
 
 if sys.platform == "linux" and sys.version_info >= (3, 11):
@@ -71,55 +116,92 @@ if sys.platform == "linux" and sys.version_info >= (3, 11):
         and "/" not in pattern[3:-3]
         and pattern != "**/vendor/**"
     )
+    _MASK = Mask(
+        InotifyConstants.IN_CREATE
+        | InotifyConstants.IN_DELETE
+        | InotifyConstants.IN_MODIFY
+        | InotifyConstants.IN_CLOSE_WRITE
+        | InotifyConstants.IN_MOVED_FROM
+        | InotifyConstants.IN_MOVED_TO
+        | InotifyConstants.IN_DELETE_SELF
+        | InotifyConstants.IN_ONLYDIR
+    )
 
-    class _DirectoryWatches(threading.Event):
-        """Register a directory before enumerating its eligible children."""
+    class _DirectoryWatcher(_RootWatcher):
+        """Watch the directories that are not ignored, each before it is listed."""
 
-        def __init__(self) -> None:
-            super().__init__()
-            self.fd = InotifyFD()
-            self.ready = threading.Event()
+        fd: InotifyFD
+
+        def __init__(self, root: str, dispatch: Dispatch) -> None:
+            super().__init__(root, dispatch)
             self.paths: dict[WatchDescriptor, str] = {}
             self.watches: dict[str, WatchDescriptor] = {}
-            flags = InotifyConstants
-            self.mask = Mask(
-                flags.IN_CREATE
-                | flags.IN_DELETE
-                | flags.IN_MODIFY
-                | flags.IN_CLOSE_WRITE
-                | flags.IN_MOVED_FROM
-                | flags.IN_MOVED_TO
-                | flags.IN_DELETE_SELF
-                | flags.IN_ONLYDIR
-                | flags.IN_DONT_FOLLOW
-            )
+            # Another file can get the number of a closed descriptor, so it
+            # stays open while events are handled.
+            self.handling = threading.Lock()
 
-        def set(self) -> None:
-            super().set()
-            self.fd.close()
+        def halt(self) -> None:
+            self.halted.set()
+            with self.handling:
+                self.fd.close()
+            self.join()
 
-        def add_tree(self, root: str) -> None:
-            pending = [root]
-            while pending and not self.is_set():
+        def follow(self) -> None:
+            self.fd = InotifyFD()
+            # Closing leaves the descriptors to a read in progress, and
+            # watchdog presumes one before the first.
+            self.fd._is_reading = False
+            try:
+                self.add_tree(self.root)
+                self.armed.set()
+                while not self.halted.is_set():
+                    events = self.fd.read_events()
+                    with self.handling:
+                        for event in events:
+                            if self.halted.is_set():
+                                break
+                            self.fd.handle_event(event)
+            finally:
+                self.fd.close()
+
+        def add_tree(self, top: str) -> None:
+            pending = [top]
+            while pending and not self.halted.is_set():
                 path = pending.pop()
                 if path in self.watches:
                     continue
+                # Only the root can be a link: a folder can move and leave one.
+                no_link = 0 if path == self.root else InotifyConstants.IN_DONT_FOLLOW
                 try:
-                    # Opening first rejects unreadable directories before watchdog
-                    # can register a negative descriptor. Read only after subscribing.
+                    wd = self.fd.add_callback(
+                        os.fsencode(path), Mask(_MASK | no_link), self, CallbackId(0),
+                    )
+                    if wd < 0:  # The one error watchdog does not raise.
+                        self.fd.remove_callbacks([(wd, CallbackId(0))])
+                        raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), path)
+                    # A moved directory keeps its descriptor. Its old path goes
+                    # before the queued move can remove both.
+                    self.watches.pop(self.paths.get(wd, ""), None)
+                    self.watches[path] = wd
+                    self.paths[wd] = path
                     with os.scandir(path) as entries:
-                        wd = self.fd.add_callback(os.fsencode(path), self.mask, self, CallbackId(0))
-                        if wd < 0:
-                            continue
-                        self.watches[path] = wd
-                        self.paths[wd] = path
                         pending.extend(
                             entry.path
                             for entry in entries
                             if entry.name not in _PRUNED and entry.is_dir(follow_symlinks=False)
                         )
                 except (FileNotFoundError, NotADirectoryError, PermissionError):
-                    continue
+                    if path == self.root:
+                        raise
+
+        def forget(self, directories: list[str]) -> None:
+            removed = [
+                (self.watches.pop(path), CallbackId(0))
+                for path in directories if path in self.watches
+            ]
+            for wd, _ in removed:
+                del self.paths[wd]
+            self.fd.remove_callbacks(removed)
 
         def on_watch_deleted(self, wd: WatchDescriptor) -> None:
             path = self.paths.pop(wd, None)
@@ -134,22 +216,20 @@ if sys.platform == "linux" and sys.version_info >= (3, 11):
 
         def on_event(self, event: InotifyEvent) -> None:
             parent = self.paths.get(event.wd)
-            if parent is None or self.is_set():
+            if parent is None:
                 return
             name = os.fsdecode(event.name)
             path = os.path.join(parent, name) if name else parent
             if event.is_directory and name in _PRUNED:
                 return
+            if event.is_directory and name and not event.is_create:
+                # The directory watched at this path is not there any more. It
+                # can live on, moved or in use, and send no other sign.
+                self.forget(
+                    [known for known in self.watches if _is_below(known, path)]
+                    if event.is_moved_from else [path]
+                )
             if event.is_delete or event.is_moved_from or event.is_delete_self:
-                if event.is_directory and event.is_moved_from:
-                    removed = [
-                        (wd, CallbackId(0))
-                        for directory, wd in self.watches.items()
-                        if directory == path or directory.startswith(path + os.sep)
-                    ]
-                    for wd, _ in removed:
-                        self.on_watch_deleted(wd)
-                    self.fd.remove_callbacks(removed)
                 change = watchfiles.Change.deleted
             elif event.is_create or event.is_moved_to:
                 if event.is_directory:
@@ -157,131 +237,51 @@ if sys.platform == "linux" and sys.version_info >= (3, 11):
                 change = watchfiles.Change.added
             else:
                 change = watchfiles.Change.modified
-            with _lock:
-                dispatch = _route(path)
-            if dispatch is not None:
-                for item in _events(change, path):
-                    dispatch(item)
+            self.deliver(change, path)
 
-        def run(self, roots: list[str]) -> None:
-            try:
-                for root in roots:
-                    self.add_tree(root)
-                self.ready.set()
-                while not self.is_set():
-                    for event in self.fd.read_events():
-                        self.fd.handle_event(event)
-            finally:
-                self.ready.set()
-                self.fd.close()
-
-
-def _run(roots: list[str], stop: threading.Event) -> None:
-    global _failure
-    try:
-        if (
-            sys.platform == "linux"
-            and sys.version_info >= (3, 11)
-            and isinstance(stop, _DirectoryWatches)
-        ):
-            stop.run(roots)
-            return
-        # One unreadable directory anywhere under any root (a container's data
-        # directory, say) would otherwise stop the watcher for every root. It
-        # holds no file this graph can parse, so it is left unwatched.
-        for changes in watchfiles.watch(
-            *roots, stop_event=stop, recursive=True, debounce=0, step=50,
-            yield_on_timeout=False, raise_interrupt=False,
-            ignore_permission_denied=True,
-        ):
-            for change, path in changes:
-                with _lock:
-                    dispatch = _route(path)
-                if dispatch is not None:
-                    for event in _events(change, path):
-                        dispatch(event)
-    except BaseException as failure:
-        _failure = failure
-        logger.error("Shared file watcher failed: %s", failure)
-
-
-def _restart() -> None:
-    """Replace the watcher thread with one over the current root set.
-
-    Called without ``_lock``: the running thread takes it per change, so
-    joining that thread while holding it would deadlock.
-    """
-    global _thread, _stop, _failure, _active_roots
-    roots = _manifest_roots.union(_routes)
-    if roots == _active_roots:
-        return
-    if _stop is not None and _thread is not None:
-        _stop.set()
-        _thread.join()
-    _thread = _stop = None
-    _failure = None
-    _active_roots = roots
-    if roots:
-        _stop = (
-            _DirectoryWatches()
-            if sys.platform == "linux" and sys.version_info >= (3, 11)
-            else threading.Event()
-        )
-        _thread = threading.Thread(
-            target=_run, args=(sorted(roots), _stop), name="crg-watchfiles", daemon=True,
-        )
-        _thread.start()
-
-
-def set_manifest_roots(roots: Iterable[str]) -> None:
-    """Reserve native watches for the process manifest independently of dispatch."""
-    global _manifest_roots
-    with _restart_lock:
-        _manifest_roots = set(roots)
-        _restart()
+    _Watcher = _DirectoryWatcher
 
 
 def register(owner: str, dispatch: Dispatch, roots: Iterable[str]) -> None:
-    """Route changes under *roots* to *dispatch*, replacing *owner*'s roots."""
-    with _restart_lock:
+    """Watch *roots* for *owner*, keeping the watchers it already has for them.
+
+    With native directory watches every root is watched on return.
+
+    Raises:
+        RuntimeError: if a root cannot be watched.
+    """
+    wanted = {os.path.abspath(root) for root in roots}
+    with _lock:
+        watchers = _owners.setdefault(owner, {})
+    for root in sorted(wanted - watchers.keys()):
+        watcher = _Watcher(root, dispatch)
+        watcher.start()
+        watcher.armed.wait()
+        if watcher.failure is not None:
+            raise RuntimeError(f"cannot watch {root}") from watcher.failure
+        # Only now does it take changes from the root around it.
         with _lock:
-            for root in _owners.pop(owner, set()):
-                _routes.pop(root, None)
-            resolved = {os.path.abspath(root) for root in roots}
-            for root in resolved:
-                _routes[root] = dispatch
-            _owners[owner] = resolved
-        _restart()
-        if (
-            sys.platform == "linux"
-            and sys.version_info >= (3, 11)
-            and isinstance(_stop, _DirectoryWatches)
-        ):
-            _stop.ready.wait()
-            if _failure is not None:
-                raise RuntimeError("Watch registration failed") from _failure
+            watchers[root] = watcher
+    # Last: a root dropped for the one around it is always watched by either.
+    with _lock:
+        dropped = [watchers.pop(root) for root in watchers.keys() - wanted]
+    for watcher in dropped:
+        watcher.halt()
 
 
 def unregister(owner: str) -> None:
-    """Stop routing *owner*'s roots; the thread ends with the last root."""
-    with _restart_lock:
-        with _lock:
-            removed = _owners.pop(owner, set())
-            for root in removed:
-                _routes.pop(root, None)
-        if removed:
-            _restart()
+    """Stop watching for *owner*."""
+    with _lock:
+        watchers = _owners.pop(owner, {})
+    for watcher in watchers.values():
+        watcher.halt()
 
 
-def alive() -> bool:
-    """True while the shared watcher thread runs and has not failed.
-
-    A root-set change replaces the thread; between stopping the old one and
-    starting the new one there is no thread. The answer waits for the
-    replacement, so a watcher never reads that gap as a dead watcher.
-    """
-    with _restart_lock:
-        return _thread is not None and _thread.is_alive() and _failure is None
+def alive(owner: str) -> bool:
+    """True while every watcher of *owner* runs."""
+    with _lock:
+        watchers = list(_owners.get(owner, {}).values())
+    return bool(watchers) and all(watcher.is_alive() for watcher in watchers)
 
 
 def watched_roots(owner: str) -> list[str]:

@@ -1,7 +1,7 @@
 """A rule refresh changes what the watcher indexes, not only batch filtering.
 
-The shared watcher watches each root recursively and the handler applies the
-ignore rules, so relaxing a rule needs no new watch: a later edit inside the
+The registry watches each root recursively and the handler applies the ignore
+rules, so relaxing a rule needs no new watch: a later edit inside the
 newly included tree is already delivered.
 """
 

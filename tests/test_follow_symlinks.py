@@ -17,6 +17,8 @@ import logging
 import os
 import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -27,6 +29,7 @@ from code_review_graph.graph import GraphStore
 from code_review_graph.incremental import (
     FOLLOW_SYMLINKS_ENV,
     _create_watch_handler,
+    _watch_roots,
     collect_all_files,
     follow_symlinks_enabled,
     followed_files,
@@ -573,6 +576,137 @@ def test_watch_off_ignores_a_new_link(repo: Path, tmp_path: Path) -> None:
         assert _files(store, repo) == {"app/main.py"}
     finally:
         store.close()
+
+
+def test_only_an_outside_folder_that_can_be_read_is_a_root(tmp_path: Path) -> None:
+    """The watcher of the repository would otherwise refuse to start."""
+    readable, sealed = tmp_path / "readable", tmp_path / "sealed"
+    readable.mkdir()
+    sealed.mkdir(mode=0)
+    (tmp_path / "file").touch()
+    outside = {str(readable), str(tmp_path / "gone"), str(tmp_path / "file")}
+    if os.geteuid() != 0:
+        outside.add(str(sealed))
+    handler = MagicMock(outside_roots=outside)
+    assert _watch_roots(tmp_path, handler) == [str(tmp_path), str(readable)]
+
+
+@pytest.mark.parametrize("change", ["unreadable", "moved away", "moved, a link left"])
+def test_watch_reads_an_outside_folder_that_is_back(
+    repo: Path, outside: Path, tmp_path: Path, monkeypatch, change: str,
+) -> None:
+    """Nobody saw what changed in it meanwhile."""
+    from code_review_graph import incremental, watch_registry
+    from code_review_graph.daemon import read_watch_health
+
+    if change == "unreadable" and os.geteuid() == 0:
+        pytest.skip("root reads every directory")
+    monkeypatch.setenv("CRG_HOME", str(tmp_path / "crg-home"))
+    monkeypatch.setattr(incremental, "_WATCH_TICK_SECONDS", 0.05)
+    monkeypatch.setattr(incremental, "_DEBOUNCE_SECONDS", 0.05)
+    for loop in ("app/home", "app/up"):
+        (repo / loop).unlink()  # watchfiles would name every file through them
+    aside = outside.with_name("aside")
+    db = tmp_path / "graph.db"
+    stop = threading.Event()
+    failures = []
+
+    def run() -> None:
+        try:
+            with GraphStore(db) as store:
+                incremental.watch(repo, store, stop_event=stop, follow_symlinks=True)
+        except BaseException as failure:
+            failures.append(failure)
+
+    def until(reached) -> None:
+        deadline = time.monotonic() + 20
+        while not reached():
+            assert not failures
+            assert time.monotonic() < deadline
+            time.sleep(0.02)
+
+    def names(path: str = "app/outside/secret.py") -> set[str]:
+        with GraphStore(db, read_only=True) as store:
+            return {node.name for node in store.get_nodes_by_file(str(repo / path))}
+
+    def roots() -> list[str]:
+        return watch_registry.watched_roots(str(repo))
+
+    if change == "unreadable":
+        outside.chmod(0)
+    watcher = threading.Thread(target=run)
+    watcher.start()
+    try:
+        until(lambda: (read_watch_health(repo) or {}).get("phase") == "watching")
+        if change == "unreadable":
+            assert "secret" not in names()
+            outside.chmod(0o755)
+        else:
+            outside.rename(aside)
+            until(lambda: roots() == [str(repo)])
+            until(lambda: not names())
+            # In a batch of its own, so the links were read again without it.
+            (repo / "app/main.py").write_text("def nearby(): pass\n")
+            until(lambda: "nearby" in names("app/main.py"))
+            (aside / "secret.py").write_text("def secret():\n    pass\n\ndef meanwhile(): pass\n")
+            if change == "moved away":
+                aside.rename(outside)
+            else:
+                outside.symlink_to(aside, target_is_directory=True)
+            until(lambda: "meanwhile" in names())
+        until(lambda: roots() == sorted([str(repo), str(outside.resolve())]))
+        until(lambda: "secret" in names())
+        (outside / "secret.py").write_text("def later():\n    pass\n")
+        until(lambda: "later" in names())
+    finally:
+        stop.set()
+        watcher.join(20)
+        outside.chmod(0o755)
+    assert not failures
+
+
+def test_watch_that_cannot_register_a_root_leaves_no_watcher(
+    repo: Path, tmp_path: Path, monkeypatch,
+) -> None:
+    from code_review_graph import incremental, watch_registry
+
+    if watch_registry._Watcher is watch_registry._RootWatcher:
+        pytest.skip("needs native directory watches")
+    monkeypatch.setenv("CRG_HOME", str(tmp_path / "crg-home"))
+    monkeypatch.setattr(
+        incremental, "_watch_roots", lambda root, handler: [str(root), str(tmp_path / "gone")],
+    )
+    with GraphStore(tmp_path / "graph.db") as store:
+        with pytest.raises(RuntimeError, match="cannot watch"):
+            incremental.watch(repo, store)
+    assert watch_registry.watched_roots(str(repo)) == []
+
+
+def test_watch_goes_on_when_a_folder_leaves_before_it_is_watched(
+    repo: Path, tmp_path: Path, monkeypatch,
+) -> None:
+    from code_review_graph import incremental, watch_registry
+
+    if watch_registry._Watcher is watch_registry._RootWatcher:
+        pytest.skip("needs native directory watches")
+    monkeypatch.setenv("CRG_HOME", str(tmp_path / "crg-home"))
+    monkeypatch.setattr(incremental, "_WATCH_TICK_SECONDS", 0.05)
+    (tmp_path / "first").mkdir()
+    alone = [str(repo)]
+    looks = iter([alone, [*alone, str(tmp_path / "first"), str(tmp_path / "gone")], alone])
+    stop = threading.Event()
+
+    def look(_root: Path, _handler: object) -> list[str]:
+        roots = next(looks, None)
+        if roots is None:
+            assert watch_registry.watched_roots(str(repo)) == alone
+            stop.set()
+        return roots or alone
+
+    monkeypatch.setattr(incremental, "_watch_roots", look)
+    with GraphStore(tmp_path / "graph.db") as store:
+        incremental.watch(repo, store, stop_event=stop)
+    assert stop.is_set()
 
 
 def test_one_watched_root_per_outside_folder(tmp_path: Path) -> None:

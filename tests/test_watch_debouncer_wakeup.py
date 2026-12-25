@@ -138,8 +138,8 @@ def test_stop_before_the_consumer_first_waits_does_not_hang(
     assert calls == []
 
 
-def test_a_busy_checkout_does_not_stop_the_thread_that_serves_the_others(tmp_path, monkeypatch):
-    """``watch --manifest`` delivers the events of every checkout from one thread."""
+def test_a_batch_does_not_hold_the_thread_that_delivers_events(tmp_path, monkeypatch):
+    """The kernel's queue of file notifications would fill up meanwhile."""
     batches: dict[str, list[list[str]]] = {"busy": [], "other": []}
     arrived = {name: threading.Semaphore(0) for name in batches}
     release = threading.Event()

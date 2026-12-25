@@ -4,6 +4,24 @@
 
 ### Fixed
 
+- `watch --manifest` watches each repository with a watcher of its own. A
+  repository that is added or removed no longer costs the others an edit. One
+  watcher used to serve them all, and was replaced at each change of the
+  manifest. On Linux each repository, and each followed symlink folder outside
+  it, now takes one inotify instance: `fs.inotify.max_user_instances` must be
+  higher than their number.
+- `watch` no longer reports a repository as healthy when it receives or indexes
+  no edits: a watcher that failed during startup is never reported as
+  `watching`, one that failed later stays failed when the manifest changes, an
+  error before a batch or the pass after it starts is reported, and on Linux
+  with Python 3.11 or later a repository that cannot be watched is refused.
+- On Linux with Python 3.11 or later, `watch` keeps following a directory that
+  moves into a new one, that replaces an empty one, or that is created again
+  while a process still uses the deleted one.
+- With followed symlinks, `watch` drops a folder outside the repository from the
+  graph when it is moved away or becomes unreadable, and reads and watches it
+  again when it is back. One that was away or unreadable once could stay
+  unwatched for good.
 - `watch` returns the memory of a build or refresh to the system when that
   work ends, as `build` and `update` do. Before, one large checkout could
   leave the watcher holding hundreds of megabytes for as long as it ran.

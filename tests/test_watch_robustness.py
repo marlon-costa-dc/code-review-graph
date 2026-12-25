@@ -112,7 +112,7 @@ class FakeObserver:
 
 
 def _registry_double(observer: FakeObserver) -> dict[str, object]:
-    """The shared-watcher functions, routed through *observer* instead of the OS.
+    """The registry functions, routed through *observer* instead of the OS.
 
     ``register`` starts the observer and hands it the watched handler, so a
     test injects events with ``observer.handler.process([...])``; ``alive``
@@ -128,7 +128,7 @@ def _registry_double(observer: FakeObserver) -> dict[str, object]:
         observer.stop()
         observer.join()
 
-    def alive():
+    def alive(owner):
         readers = [getattr(emitter, "_inotify", None) for emitter in observer.emitters]
         return observer.started and all(r is None or r.is_alive() for r in readers)
 
@@ -137,7 +137,7 @@ def _registry_double(observer: FakeObserver) -> dict[str, object]:
 
 @contextmanager
 def fake_registry(observer: FakeObserver):
-    """Patch the shared watcher with :func:`_registry_double` for a block."""
+    """Patch the registry with :func:`_registry_double` for a block."""
     double = _registry_double(observer)
     with (
         patch("code_review_graph.watch_registry.register", double["register"]),
@@ -148,7 +148,7 @@ def fake_registry(observer: FakeObserver):
 
 
 def install_fake_registry(monkeypatch, observer: FakeObserver) -> None:
-    """Patch the shared watcher with :func:`_registry_double` for a whole test."""
+    """Patch the registry with :func:`_registry_double` for a whole test."""
     from code_review_graph import watch_registry
 
     for name, function in _registry_double(observer).items():
@@ -214,7 +214,7 @@ class TestWatchLoop:
 
         try:
             with caplog.at_level(logging.ERROR):
-                with pytest.raises(RuntimeError, match="shared file watcher stopped"):
+                with pytest.raises(RuntimeError, match="the file watcher stopped"):
                     self._watch_with(
                         tmp_path,
                         store,
@@ -244,7 +244,7 @@ class TestWatchLoop:
             thread.join(timeout=5)
 
         with GraphStore(tmp_path / "graph.db") as store:
-            with pytest.raises(RuntimeError, match="shared file watcher stopped"):
+            with pytest.raises(RuntimeError, match="the file watcher stopped"):
                 self._watch_with(
                     tmp_path, store, observer, _TickDriver(die_before_first_tick),
                 )
@@ -255,6 +255,57 @@ class TestWatchLoop:
         assert health["stalled"] is True
         assert health["dead_threads"] == ["crg-watchfiles"]
         assert observer.stopped is True
+
+    def test_reader_that_died_during_startup_is_never_reported_as_watching(
+        self, tmp_path, monkeypatch,
+    ):
+        """``watch --wait-ready`` would take that report for a ready watcher."""
+        thread, gate = _live_thread()
+        gate.set()
+        thread.join(timeout=5)
+        observer = FakeObserver()
+        observer.emitters = [FakeEmitter(thread)]
+        reports = []
+        monkeypatch.setattr(
+            _WatchSupervisor, "report_health", lambda self, **health: reports.append(health),
+        )
+
+        with GraphStore(tmp_path / "graph.db") as store:
+            with pytest.raises(RuntimeError, match="the file watcher stopped"):
+                self._watch_with(tmp_path, store, observer, _TickDriver())
+
+        assert {health.get("phase") for health in reports[:-1]} == {"initial-build"}
+        assert reports[-1]["observer_alive"] is False
+
+    def test_failed_update_leaves_no_healthy_report(self, tmp_path, monkeypatch):
+        """The process can live on, as the MCP server does."""
+        from watchdog.events import FileCreatedEvent
+
+        from code_review_graph import incremental
+
+        thread, gate = _live_thread()
+        observer = FakeObserver()
+        observer.emitters = [FakeEmitter(thread)]
+
+        def fail_an_update():
+            monkeypatch.setattr(
+                incremental, "incremental_update", MagicMock(side_effect=OSError("disk")),
+            )
+            handler = observer.handler
+            handler.process([FileCreatedEvent(str(tmp_path / "app.py"))])
+
+        (tmp_path / "app.py").write_text("X = 1\n")
+        try:
+            with GraphStore(tmp_path / "graph.db") as store:
+                with pytest.raises(RuntimeError, match="watch update failed"):
+                    self._watch_with(tmp_path, store, observer, _TickDriver(fail_an_update))
+        finally:
+            gate.set()
+
+        health = read_watch_health(tmp_path)
+        assert health is not None
+        assert health["observer_alive"] is False
+        assert health["dead_threads"] == []
 
     def test_cli_watch_turns_a_dead_observer_into_exit_code_1(self):
         """The daemon restarts on process exit, so the exit code has to be non-zero."""

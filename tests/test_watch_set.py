@@ -10,10 +10,13 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import threading
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -1157,6 +1160,82 @@ class TestQueuedWatcherLiveness:
         assert len(failures) == 1
         assert isinstance(failures[0], KeyboardInterrupt)
 
+
+@contextmanager
+def _running(manifest: Path) -> Iterator[None]:
+    stop = threading.Event()
+    failures: list[BaseException] = []
+
+    def run() -> None:
+        try:
+            watch_set(manifest, stop_event=stop)
+        except BaseException as failure:
+            failures.append(failure)
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        thread.join(timeout=_DEADLINE_SECONDS)
+    assert not thread.is_alive()
+    assert failures == []
+
+
+def test_a_checkout_deleted_before_it_is_watched_leaves_the_others(tmp_path, monkeypatch):
+    gone, gone_data = _repo(tmp_path, "gone")
+    stays, stays_data = _repo(tmp_path, "stays")
+    manifest = tmp_path / "watch.json"
+    _write_manifest(manifest, [(gone, gone_data), (stays, stays_data)])
+    create = incremental._create_watch_handler
+
+    def delete_after(root, *args, **kwargs):
+        handler = create(root, *args, **kwargs)
+        if root == gone.resolve():
+            shutil.rmtree(gone)
+        return handler
+
+    monkeypatch.setattr(incremental, "_create_watch_handler", delete_after)
+    with _running(manifest):
+        _until(
+            lambda: not gone.exists() and not watch_health_path(gone).exists(),
+            "the deleted checkout to retire",
+        )
+        _until(lambda: _watching(stays), "the other checkout")
+        (stays / "late.py").write_text("def late(): return 1\n")
+        _until(lambda: _has_function(stays_data, "late"), "an edit in the other checkout")
+
+
+def test_a_checkout_made_again_while_its_watcher_waits_is_watched(tmp_path, monkeypatch):
+    repo, data = _repo(tmp_path, "repo")
+    other, other_data = _repo(tmp_path, "other")
+    manifest = tmp_path / "watch.json"
+    _write_manifest(manifest, [(repo, data), (other, other_data)])
+    watch = watch_set_module.watch
+    waiting, made_again = threading.Event(), threading.Event()
+
+    def put_back_once(root, store, *, startup_lock, **kwargs):
+        if root == repo.resolve() and not waiting.is_set():
+            assert startup_lock.acquire(timeout=10)
+            startup_lock.release()
+            waiting.set()
+            assert made_again.wait(_DEADLINE_SECONDS)
+            raise incremental._WatchPublicationSupersededError("back to the queue")
+        watch(root, store, startup_lock=startup_lock, **kwargs)
+
+    monkeypatch.setattr(watch_set_module, "watch", put_back_once)
+    with _running(manifest):
+        try:
+            assert waiting.wait(_DEADLINE_SECONDS)
+            _until(lambda: _watching(other), "the other checkout")
+            shutil.rmtree(repo)
+            repo.mkdir()
+        finally:
+            made_again.set()
+        _until(lambda: _watching(repo), "the next attempt")
+        (repo / "late.py").write_text("def late(): return 1\n")
+        _until(lambda: _has_function(data, "late"), "an edit in the new checkout")
 
 
 def test_startup_queue_preemption_and_fairness_across_generations():
