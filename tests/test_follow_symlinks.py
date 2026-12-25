@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import logging
 import os
+import shutil
 import subprocess
 import sys
 import threading
@@ -588,11 +589,11 @@ def test_only_an_outside_folder_that_can_be_read_is_a_root(tmp_path: Path) -> No
     if os.geteuid() != 0:
         outside.add(str(sealed))
     handler = MagicMock(outside_roots=outside)
-    assert _watch_roots(tmp_path, handler) == [str(tmp_path), str(readable)]
+    assert list(_watch_roots(tmp_path, handler)) == [str(tmp_path), str(readable)]
 
 
 @pytest.mark.parametrize("watcher_class", ["_Watcher", "_RootWatcher"])
-@pytest.mark.parametrize("change", ["unreadable", "moved away", "moved, a link left"])
+@pytest.mark.parametrize("change", ["unreadable", "moved away", "moved, a link left", "replaced"])
 def test_watch_reads_an_outside_folder_that_is_back(
     repo: Path, outside: Path, tmp_path: Path, monkeypatch, change: str, watcher_class: str,
 ) -> None:
@@ -641,6 +642,12 @@ def test_watch_reads_an_outside_folder_that_is_back(
         if change == "unreadable":
             assert "secret" not in names()
             outside.chmod(0o755)
+        elif change == "replaced":
+            shutil.copytree(outside, aside)
+            (aside / "secret.py").write_text("def secret():\n    pass\n\ndef meanwhile(): pass\n")
+            outside.rename(tmp_path / "old")
+            aside.rename(outside)
+            until(lambda: "meanwhile" in names())
         else:
             outside.rename(aside)
             until(lambda: roots() == [str(repo)])
@@ -674,7 +681,8 @@ def test_watch_that_cannot_register_a_root_leaves_no_watcher(
         pytest.skip("needs native directory watches")
     monkeypatch.setenv("CRG_HOME", str(tmp_path / "crg-home"))
     monkeypatch.setattr(
-        incremental, "_watch_roots", lambda root, handler: [str(root), str(tmp_path / "gone")],
+        incremental, "_watch_roots",
+        lambda root, handler: dict.fromkeys([str(root), str(tmp_path / "gone")]),
     )
     with GraphStore(tmp_path / "graph.db") as store:
         with pytest.raises(RuntimeError, match="cannot watch"):
@@ -696,12 +704,12 @@ def test_watch_goes_on_when_a_folder_leaves_before_it_is_watched(
     looks = iter([alone, [*alone, str(tmp_path / "first"), str(tmp_path / "gone")], alone])
     stop = threading.Event()
 
-    def look(_root: Path, _handler: object) -> list[str]:
+    def look(_root: Path, _handler: object) -> dict[str, None]:
         roots = next(looks, None)
         if roots is None:
             assert watch_registry.watched_roots(str(repo)) == alone
             stop.set()
-        return roots or alone
+        return dict.fromkeys(roots or alone)
 
     monkeypatch.setattr(incremental, "_watch_roots", look)
     with GraphStore(tmp_path / "graph.db") as store:
