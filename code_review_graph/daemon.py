@@ -1872,11 +1872,15 @@ class WatchDaemon:
         startups of the other checkouts wait while a build writes. A failed
         build is retried after the delay of a watcher that keeps dying.
         """
-        present = [
-            repo for repo in self._current_repos.values() if Path(repo.path).is_dir()
-        ]
-        # A checkout that is deleted and created again needs a new build.
-        for path in self._unseeded.keys() - {repo.path for repo in present}:
+        phases = {
+            repo.path: (read_watch_health(repo.path) or {}).get("phase")
+            for repo in self._current_repos.values() if Path(repo.path).is_dir()
+        }
+        # A checkout that was deleted, or watched, needs a new build when it
+        # waits again. Other phases also come between two failed seeds.
+        for path in [
+            path for path in self._unseeded if phases.get(path, "watching") == "watching"
+        ]:
             del self._unseeded[path]
             self._restarts.pop(path, None)
         now = time.monotonic()
@@ -1892,9 +1896,9 @@ class WatchDaemon:
                                path, build.returncode, delay)
         # The longest due goes first, so failing builds never hold back a new one.
         repo = min((
-            repo for repo in present
-            if now >= self._unseeded.get(repo.path, 0.0)
-            and (read_watch_health(repo.path) or {}).get("phase") == "waiting-for-seed"
+            repo for repo in self._current_repos.values()
+            if phases.get(repo.path) == "waiting-for-seed"
+            and now >= self._unseeded.get(repo.path, 0.0)
         ), key=lambda repo: self._unseeded.get(repo.path, 0.0), default=None)
         if repo is None:
             return
