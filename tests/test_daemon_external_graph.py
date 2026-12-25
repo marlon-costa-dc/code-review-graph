@@ -154,15 +154,15 @@ def test_a_checkout_that_no_peer_can_seed_is_built_beside_the_child(tmp_path, mo
     names = ("alpha", "beta", "gamma")
     repos = [WatchRepo(path=str(tmp_path / name), alias=name) for name in names]
 
-    def wait_for_seed(repo):
+    def report(repo, phase="waiting-for-seed"):
         _WatchSupervisor(
             Path(repo.path), health_path=watch_health_path(repo.path),
-        ).report_health(observer_alive=True, phase="waiting-for-seed", force=True)
+        ).report_health(observer_alive=True, phase=phase, force=True)
 
     for repo in repos:
         (Path(repo.path) / ".git").mkdir(parents=True)
     for repo in repos[:2]:
-        wait_for_seed(repo)
+        report(repo)
     daemon = WatchDaemon(
         DaemonConfig(repos=repos, consolidate=True, log_dir=tmp_path / "logs"),
         config_path=tmp_path / "watch.toml",
@@ -196,7 +196,7 @@ def test_a_checkout_that_no_peer_can_seed_is_built_beside_the_child(tmp_path, mo
         assert built() == ["alpha", "beta"], "the failed build is retried after its delay"
         assert daemon.restart_count(str(alpha)) == 1
         daemon._unseeded[str(alpha)] = 1.0
-        wait_for_seed(repos[2])
+        report(repos[2])
         daemon._check_manifest_health()
         assert built()[2:] == ["gamma"], "a retry does not go before a first build"
         finish(builds[2][1], 0)
@@ -205,18 +205,32 @@ def test_a_checkout_that_no_peer_can_seed_is_built_beside_the_child(tmp_path, mo
         finish(builds[3][1], 0)
         daemon._check_manifest_health()
         assert len(builds) == 4, "a finished build is not repeated"
+        watch_health_path(alpha).unlink()
+        daemon._check_manifest_health()
+        for phase in ("initial-build", "queued", "waiting-for-seed"):
+            report(repos[0], phase)
+            daemon._check_manifest_health()
+        assert len(builds) == 4, "nor when the child tries again and still has no seed"
+        report(repos[0], "watching")
+        daemon._check_manifest_health()
+        assert daemon.restart_count(str(alpha)) == 0
+        report(repos[0])
+        daemon._check_manifest_health()
+        assert built()[4:] == ["alpha"], "it was watched, and then lost its graph"
+        finish(builds[4][1], 0)
+        daemon._check_manifest_health()
 
         alpha.rename(tmp_path / "aside")
         daemon._check_manifest_health()
-        assert len(builds) == 4, "a deleted checkout is not built"
+        assert len(builds) == 5, "a deleted checkout is not built"
         (tmp_path / "aside").rename(alpha)
         daemon._check_manifest_health()
-        assert built()[4:] == ["alpha"], "it came back without a graph"
+        assert built()[5:] == ["alpha"], "it came back without a graph"
         daemon._manifest_child.poll.return_value = 1
         daemon._check_manifest_health()
         assert read_watch_health(alpha) is None, "a killed child left it"
         daemon.stop()
-    builds[4][1].terminate.assert_called_once()
+    builds[5][1].terminate.assert_called_once()
     builds[0][1].terminate.assert_not_called()
 
 
