@@ -34,6 +34,7 @@ else:
         tomllib = None  # type: ignore[assignment]
 
 from .constants import crg_home, env_float, release_os_memory
+from .registry import require_repository
 
 logger = logging.getLogger(__name__)
 
@@ -242,11 +243,33 @@ class _CheckoutActivity:
     idle_stamp: bytes | None = None
 
 
+def repository_is_readable(path: str) -> bool:
+    """True when *path* is, right now, a repository this process can read."""
+    try:
+        require_repository(Path(path))
+    except (OSError, ValueError):
+        return False
+    return True
+
+
+def _warn_once(said: dict[str, str], key: str, message: str) -> None:
+    """Log *message* unless it is the last one *said* about *key*."""
+    if said.get(key) != message:
+        logger.warning("%s", message)
+        said[key] = message
+
+
 def _watch_targets(
-    repos: list[WatchRepo], activity: dict[str, _CheckoutActivity],
+    repos: list[WatchRepo],
+    activity: dict[str, _CheckoutActivity],
+    watched: dict[str, WatchRepo],
+    said: dict[str, str],
 ) -> dict[str, WatchRepo]:
-    """Expand opted-in roots without inheriting a parent's database directory."""
-    from .multi_worktree import discover_worktrees, worktree_edit_stamp
+    """Expand opted-in roots without inheriting a parent's database directory.
+
+    A repository whose worktrees Git cannot list keeps those already *watched*.
+    """
+    from .multi_worktree import MultiWorktreeError, discover_worktrees, worktree_edit_stamp
 
     targets = {repo.alias: repo for repo in repos}
     roots = {Path(repo.path).resolve() for repo in repos}
@@ -257,7 +280,24 @@ def _watch_targets(
             continue
         if os.environ.get("CRG_DATA_DIR", "").strip():
             raise ValueError("discover_worktrees cannot use a shared CRG_DATA_DIR override")
-        for checkout in discover_worktrees(Path(repo.path)):
+        try:
+            checkouts = discover_worktrees(Path(repo.path))
+        except MultiWorktreeError as failure:
+            _warn_once(said, f"{repo.alias}/worktrees",
+                       f"Worktrees of '{repo.alias}' are unknown now: {failure}")
+            for alias, known in watched.items():
+                root = Path(known.path)
+                if (alias.startswith(f"{repo.alias}-wt-") and alias not in targets
+                        and root not in roots):
+                    targets[alias] = known
+                    roots.add(root)
+            discovered.update(
+                (alias, state) for alias, state in activity.items()
+                if alias.startswith(f"{repo.alias}-wt-")
+            )
+            continue
+        said.pop(f"{repo.alias}/worktrees", None)
+        for checkout in checkouts:
             if checkout.root in roots:
                 continue
             path = str(checkout.root)
@@ -284,7 +324,15 @@ def _watch_targets(
                 else:
                     current = previous
                 if now - current.last_active >= repo.activity_ttl_seconds:
-                    stamp = worktree_edit_stamp(checkout.root)
+                    try:
+                        stamp = worktree_edit_stamp(checkout.root)
+                    except (MultiWorktreeError, OSError) as failure:
+                        # Not known to be idle, so it stays watched.
+                        _warn_once(said, f"{alias}/edits",
+                                   f"Edits of '{alias}' are unknown now: {failure}")
+                        stamp = None
+                    else:
+                        said.pop(f"{alias}/edits", None)
                     if current.idle_stamp is None:
                         # Keep the observer through one more reconciliation.
                         # Edits after this baseline must survive retirement.
@@ -426,21 +474,11 @@ def load_config(path: Path | None = None) -> DaemonConfig:
 
         repo_path = Path(repo_path_str).expanduser().resolve()
 
-        if not repo_path.is_dir():
-            logger.warning("Skipping repo %s — directory does not exist", repo_path)
-            continue
-
-        has_repo_marker = (
-            (repo_path / ".git").exists()
-            or (repo_path / ".svn").exists()
-            or (repo_path / ".code-review-graph").exists()
-        )
-        if not has_repo_marker:
-            logger.warning(
-                "Skipping repo %s — no .git, .svn, or .code-review-graph directory found",
-                repo_path,
-            )
-            continue
+        try:
+            require_repository(repo_path)
+        except (OSError, ValueError) as failure:
+            # It stays configured: a disk may not be mounted yet.
+            logger.warning("Not watched until this is corrected: %s", failure)
 
         alias: str = entry.get("alias", "") or repo_path.name
 
@@ -449,7 +487,7 @@ def load_config(path: Path | None = None) -> DaemonConfig:
         replaced = by_alias.get(alias)
         if replaced is not None:
             kept = Path(repos[replaced].path)
-            if not ((kept / ".git").is_file() and not (repo_path / ".git").is_file()):
+            if not os.path.isfile(kept / ".git") or os.path.isfile(repo_path / ".git"):
                 logger.warning(
                     "Skipping duplicate alias '%s' for repo %s (kept %s)", alias, repo_path, kept
                 )
@@ -603,17 +641,7 @@ def add_repo_to_config(
         ValueError: If the path is not a valid repository directory.
     """
     resolved = Path(repo_path).expanduser().resolve()
-
-    if not resolved.is_dir():
-        raise ValueError(f"Not a directory: {resolved}")
-
-    has_repo_marker = (
-        (resolved / ".git").exists()
-        or (resolved / ".svn").exists()
-        or (resolved / ".code-review-graph").exists()
-    )
-    if not has_repo_marker:
-        raise ValueError(f"No .git, .svn, or .code-review-graph directory in {resolved}")
+    require_repository(resolved)
 
     effective_alias = alias or resolved.name
 
@@ -1389,8 +1417,10 @@ class WatchDaemon:
         self._current_repos: dict[str, WatchRepo] = {}
         self._checkout_activity: dict[str, _CheckoutActivity] = {}
         self._config_watcher: ConfigWatcher | None = None
-        self._health_thread: threading.Thread | None = None
+        self._health_threads: list[threading.Thread] = []
         self._health_stop: threading.Event = threading.Event()
+        # What the log already says of a repository, so no check repeats it.
+        self._said: dict[str, str] = {}
         self._lock: threading.Lock = threading.Lock()
         self._reconcile_lock = threading.Lock()
         self._restarts: dict[str, dict[str, float]] = {}
@@ -1406,18 +1436,11 @@ class WatchDaemon:
         """Spawn a watcher child process for each configured repo."""
         logger.info("Starting daemon '%s'", self._config.session_name)
 
-        # Auto-register repos in the central registry
-        from .registry import Registry
-
-        registry = Registry()
-        targets = _watch_targets(self._config.repos, self._checkout_activity)
-        for repo in targets.values():
-            registry.register(repo.path, alias=repo.alias, data_dir=repo.data_dir or None)
-
-        # Build initial graph for repos that lack a database
-        for repo in targets.values():
-            if self._needs_initial_build(repo):
-                self._initial_build(repo)
+        targets, unbuilt = self._admit(
+            _watch_targets(self._config.repos, self._checkout_activity, {}, self._said)
+        )
+        for repo in unbuilt:
+            self._initial_build(repo)
 
         # Track current state before spawning: the manifest child logs it.
         self._current_repos = targets
@@ -1484,6 +1507,51 @@ class WatchDaemon:
             if self._windows_job is not None:
                 self._windows_job.close()
 
+    def _admit(
+        self, targets: dict[str, WatchRepo]
+    ) -> tuple[dict[str, WatchRepo], list[WatchRepo]]:
+        """Register what is new in *targets*.
+
+        A repository that is missing or unreadable now, or whose graph cannot be
+        opened, is left out and tried again later: it must not keep the others
+        from being watched. A failure of the registry or of the shared database
+        is common to every repository, so it is raised.
+
+        Returns:
+            The targets that can be watched, and those that need a first build.
+        """
+        from .errors import CodeReviewGraphError
+        from .registry import Registry
+        from .shared_sqlite import shared_database
+        from .watch_set import stops_every_watcher
+
+        registry = Registry()
+        admitted: dict[str, WatchRepo] = {}
+        unbuilt: list[WatchRepo] = []
+        for alias, repo in targets.items():
+            new = repo != self._current_repos.get(alias)
+            refusal: Exception | None = None
+            try:
+                require_repository(Path(repo.path))
+            except (OSError, ValueError) as failure:
+                refusal = failure
+            else:
+                if new:
+                    registry.register(repo.path, alias=alias, data_dir=repo.data_dir or None)
+                    try:
+                        if self._needs_initial_build(repo):
+                            unbuilt.append(repo)
+                    except (CodeReviewGraphError, OSError, ValueError) as failure:
+                        if stops_every_watcher(failure, shared_database()):
+                            raise
+                        refusal = failure
+            if refusal is None:
+                self._said.pop(alias, None)
+                admitted[alias] = repo
+            else:
+                _warn_once(self._said, alias, f"'{alias}' cannot be watched now: {refusal}")
+        return admitted, unbuilt
+
     def reconcile(self, new_config: DaemonConfig | None = None) -> None:
         """Serialize configuration reloads and periodic worktree discovery."""
         with self._reconcile_lock:
@@ -1499,8 +1567,11 @@ class WatchDaemon:
         """
         if new_config is not None:
             self._config = new_config
+            self._said.clear()
 
-        desired = _watch_targets(self._config.repos, self._checkout_activity)
+        desired = _watch_targets(
+            self._config.repos, self._checkout_activity, self._current_repos, self._said
+        )
         if not self._config.consolidate:
             self._restarts.pop("__manifest__", None)
         if not self._config.consolidate and (
@@ -1511,6 +1582,7 @@ class WatchDaemon:
             with self._lock:
                 self._stop_manifest_watcher()
                 self._current_repos.clear()
+        desired, unbuilt = self._admit(desired)
         current: set[str] = set(self._current_repos.keys())
 
         to_add: set[str] = desired.keys() - current
@@ -1520,7 +1592,8 @@ class WatchDaemon:
             for alias in desired.keys() & current
             if desired[alias] != self._current_repos[alias]
         }
-        if not (to_add or to_remove or to_update) and not self._config.consolidate:
+        changed = bool(to_add or to_remove or to_update)
+        if not changed and not self._config.consolidate:
             return
 
         # Drop removed repos first: an initial build can take an hour, and
@@ -1537,33 +1610,22 @@ class WatchDaemon:
                     del self._current_repos[alias]
                 self._save_state()
 
-        # Register new/updated repos and build graphs *before* acquiring
-        # the lock so that long-running builds don't block health checks.
-        if to_add or to_update:
-            from .registry import Registry
-
-            registry = Registry()
-
-            repos_needing_build: list[WatchRepo] = []
-            for alias in to_add | to_update:
-                repo = desired[alias]
-                registry.register(repo.path, alias=repo.alias, data_dir=repo.data_dir or None)
-                if self._needs_initial_build(repo):
-                    repos_needing_build.append(repo)
-
-            for repo in repos_needing_build:
-                if self._health_stop.is_set():
-                    return
-                self._initial_build(repo)
+        # Build graphs *before* acquiring the lock so that long-running builds
+        # don't block health checks.
+        for repo in unbuilt:
+            if self._health_stop.is_set():
+                return
+            self._initial_build(repo)
 
         if self._config.consolidate:
             self._reconcile_manifest(desired, to_remove)
-            logger.info(
-                "Reconcile complete (manifest) — added: %d, removed: %d, updated: %d",
-                len(to_add),
-                len(to_remove),
-                len(to_update),
-            )
+            if changed:
+                logger.info(
+                    "Reconcile complete (manifest) — added: %d, removed: %d, updated: %d",
+                    len(to_add),
+                    len(to_remove),
+                    len(to_update),
+                )
             return
 
         with self._lock:
@@ -1724,26 +1786,29 @@ class WatchDaemon:
     # ------------------------------------------------------------------
 
     def start_health_checker(self) -> None:
-        """Start the background health-check thread."""
+        """Start the threads that check the watchers and the configured repositories."""
         self._health_stop = threading.Event()
-        self._health_thread = threading.Thread(
-            target=self._health_loop,
-            daemon=True,
-            name="health-checker",
-        )
-        self._health_thread.start()
+        self._health_threads = [
+            threading.Thread(target=target, daemon=True, name=name)
+            for target, name in (
+                (self._health_loop, "health-checker"),
+                (self._reconcile_loop, "repository-checker"),
+            )
+        ]
+        for thread in self._health_threads:
+            thread.start()
         logger.info(
             "Health checker started (interval=%ds)",
             _HEALTH_CHECK_INTERVAL,
         )
 
     def stop_health_checker(self) -> None:
-        """Stop the health-check thread."""
-        if hasattr(self, "_health_stop"):
-            self._health_stop.set()
-        if hasattr(self, "_health_thread") and self._health_thread is not None:
-            self._health_thread.join(timeout=5)
-            self._health_thread = None
+        """Stop both threads; a build that still runs does not hold the stop."""
+        self._health_stop.set()
+        deadline = time.monotonic() + 5
+        for thread in self._health_threads:
+            thread.join(timeout=max(0.0, deadline - time.monotonic()))
+        self._health_threads = []
 
     def _health_loop(self) -> None:
         """Periodically check child processes and restart dead ones."""
@@ -1751,15 +1816,27 @@ class WatchDaemon:
             self._health_stop.wait(_HEALTH_CHECK_INTERVAL)
             if self._health_stop.is_set():
                 break
-            if any(repo.discover_worktrees for repo in self._config.repos):
-                try:
-                    self.reconcile()
-                except (RuntimeError, ValueError, OSError):
-                    logger.exception("Periodic worktree reconciliation failed")
             try:
                 self._check_health()
-            except (RuntimeError, ValueError, OSError):
+            except Exception:
                 logger.exception("Health check failed")
+
+    def _reconcile_loop(self) -> None:
+        """Periodically look for new worktrees and for repositories that come or go.
+
+        Apart from the health check, because a repository that comes back without
+        a graph is built here: a watcher that dies meanwhile must not wait for it.
+        """
+        while not self._health_stop.wait(_HEALTH_CHECK_INTERVAL):
+            try:
+                if any(
+                    repo.discover_worktrees
+                    or repository_is_readable(repo.path) != (repo.alias in self._current_repos)
+                    for repo in self._config.repos
+                ):
+                    self.reconcile()
+            except Exception:
+                logger.exception("Periodic reconciliation failed")
 
     def _record_death(self, alias: str) -> None:
         """Forget earlier failures when the watcher that just died ran long enough.
@@ -1979,8 +2056,8 @@ class WatchDaemon:
                         health.get("observer_alive"),
                         f"{age:.0f}s ago" if isinstance(age, (int, float)) else "unknown",
                     )
-        if restarted:
-            self._save_state()
+            if restarted:
+                self._save_state()
 
     # ------------------------------------------------------------------
     # Daemonization
@@ -2252,7 +2329,7 @@ class WatchDaemon:
                 existing,
             )
             return
-        if not Path(repo.path).is_dir():
+        if not os.path.isdir(repo.path):
             logger.warning(
                 "Not starting a watcher for '%s': its checkout %s is missing",
                 repo.alias,

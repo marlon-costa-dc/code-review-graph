@@ -228,8 +228,12 @@ def _handle_status(_args: argparse.Namespace) -> None:
         pid_alive,
         read_pid,
         read_watch_health,
+        repository_is_readable,
         watcher_status,
     )
+
+    def note(path: str) -> str:
+        return "" if repository_is_readable(path) else "  (cannot be read)"
 
     config = load_config()
     running = is_daemon_running()
@@ -289,7 +293,7 @@ def _handle_status(_args: argparse.Namespace) -> None:
             )
             print(
                 f"  {repo.alias:<{alias_width}}  {status_str:<8}  {watcher:<8}  "
-                f"{pid_str:<8}  {event_str:<6}  {repo.path}"
+                f"{pid_str:<8}  {event_str:<6}  {repo.path}{note(repo.path)}"
             )
         resident = sum(value[0] for value in measured.values())
         swapped = sum(value[1] for value in measured.values())
@@ -325,7 +329,7 @@ def _handle_status(_args: argparse.Namespace) -> None:
             pid_str = str(orphan["pid"]) if orphan else "-"
             print(
                 f"  {repo.alias:<{alias_width}}  {status_str:<8}  {pid_str:<8}  "
-                f"{repo.path}"
+                f"{repo.path}{note(repo.path)}"
             )
         if orphans:
             print()
@@ -381,7 +385,7 @@ def _handle_add(args: argparse.Namespace) -> None:
 
     try:
         add_repo_to_config(args.path, alias=args.alias)
-    except ValueError as exc:
+    except (OSError, ValueError) as exc:
         print(f"Error: {exc}")
         sys.exit(1)
 
