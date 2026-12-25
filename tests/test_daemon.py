@@ -601,14 +601,15 @@ class TestWatchDaemon:
                 "code_review_graph.daemon.signal.signal",
                 side_effect=lambda sig, handler: handlers.__setitem__(sig, handler),
             ),
-            patch.object(daemon, "stop") as stop,
         ):
             daemon._setup_signal_handlers()
-            with pytest.raises(SystemExit) as exc_info:
+            # It can come while the daemon holds the lock that `stop` needs.
+            with pytest.raises(SystemExit) as exc_info, daemon._lock:
                 handlers[signal.SIGTERM](signal.SIGTERM, None)
-
-        assert exc_info.value.code == 0
-        stop.assert_called_once_with()
+            assert exc_info.value.code == 0
+            # The caller runs `stop`, and a second signal does not end it.
+            handlers[signal.SIGTERM](signal.SIGTERM, None)
+            daemon.stop()
 
     @patch("code_review_graph.daemon.subprocess.Popen")
     @patch("code_review_graph.registry.Registry")
@@ -1060,7 +1061,7 @@ class TestWatchDaemon:
             assert set(daemon._current_repos) == {"beta"}
             time.sleep(0.5)  # several rounds, each a chance to end a thread or to log again
             assert caplog.text.count("'alpha' cannot be watched now") == 1
-            assert "Reconcile complete" not in caplog.text
+            assert caplog.text.count("Reconcile complete") == 1, "only the start changed the set"
 
             if closed == "folder":
                 graph.chmod(0o755)
@@ -1364,11 +1365,16 @@ class TestWatchDaemon:
         daemon._current_repos = {repo.alias: repo}
         daemon._windows_job = MagicMock()
         daemon._windows_job.assign.side_effect = OSError("job assignment failed")
-        daemon._health_stop = MagicMock()
-        daemon._health_stop.is_set.side_effect = [False, False, False, False, False, True]
+        rounds = iter((False, False, True))
+
+        def wait(_interval):
+            if next(rounds):
+                daemon._health_stop.set()
+
         log_fd = MagicMock()
 
         with (
+            patch.object(daemon._health_stop, "wait", side_effect=wait),
             patch("builtins.open", return_value=log_fd),
             patch.object(daemon, "_save_state"),
             patch.object(daemon, "_check_health", wraps=daemon._check_health) as check_health,
@@ -1494,14 +1500,13 @@ class TestWatchDaemon:
 
         with (
             patch("code_review_graph.daemon.subprocess.Popen") as mock_popen,
-            patch("code_review_graph.daemon.subprocess.run") as mock_run,
+            patch.object(daemon, "_initial_build") as build,
             patch("code_review_graph.registry.Registry") as mock_registry_cls,
         ):
             mock_new = MagicMock()
             mock_new.pid = 999
             mock_popen.return_value = mock_new
 
-            mock_run.return_value = MagicMock(returncode=0)
             mock_registry = mock_registry_cls.return_value
 
             # Reconcile with full config (alpha + beta)
@@ -1513,7 +1518,7 @@ class TestWatchDaemon:
             )
 
             # beta should have been built (no graph.db)
-            assert mock_run.call_count == 1
+            build.assert_called_once_with(config.repos[1])
 
             # beta should have been spawned
             assert mock_popen.call_count == 1
@@ -1536,7 +1541,6 @@ class TestWatchDaemon:
 
         with (
             patch("code_review_graph.daemon.subprocess.Popen") as mock_popen,
-            patch("code_review_graph.daemon.subprocess.run") as mock_run,
             patch("code_review_graph.registry.Registry") as mock_registry_cls,
         ):
             mock_new = MagicMock()
@@ -1553,10 +1557,7 @@ class TestWatchDaemon:
                 config.repos[1].path, alias="beta", data_dir=None
             )
 
-            # No build should have been triggered (graph.db exists)
-            mock_run.assert_not_called()
-
-            # beta should have been spawned
+            # beta should have been spawned, with no build (graph.db exists)
             assert mock_popen.call_count == 1
             assert "beta" in daemon._children
 
@@ -1605,16 +1606,15 @@ class TestWatchDaemon:
 
         watched_during_build: list[set[str]] = []
 
-        def build(*_args, **_kwargs):
+        def build(_repo):
             watched_during_build.append(set(daemon._current_repos))
-            return MagicMock(returncode=0)
 
         with (
             patch(
                 "code_review_graph.daemon.subprocess.Popen",
                 return_value=MagicMock(pid=999),
             ),
-            patch("code_review_graph.daemon.subprocess.run", side_effect=build),
+            patch.object(daemon, "_initial_build", side_effect=build),
             patch("code_review_graph.registry.Registry"),
         ):
             daemon.reconcile(
@@ -1691,14 +1691,13 @@ class TestWatchDaemon:
 
         with (
             patch("code_review_graph.daemon.subprocess.Popen") as mock_popen,
-            patch("code_review_graph.daemon.subprocess.run") as mock_run,
+            patch.object(daemon, "_initial_build") as build,
             patch("code_review_graph.registry.Registry") as mock_registry_cls,
         ):
             mock_new = MagicMock()
             mock_new.pid = 777
             mock_popen.return_value = mock_new
 
-            mock_run.return_value = MagicMock(returncode=0)
             mock_registry = mock_registry_cls.return_value
 
             daemon.reconcile(updated_config)
@@ -1709,7 +1708,7 @@ class TestWatchDaemon:
             )
 
             # alpha should be built (new path has no graph.db)
-            assert mock_run.call_count == 1
+            build.assert_called_once_with(updated_config.repos[0])
 
             # alpha should be terminated then respawned
             mock_alpha.terminate.assert_called_once()
@@ -1825,7 +1824,7 @@ class TestWatchDaemon:
         daemon = daemon_env["daemon"]
         broken = MagicMock()
         broken.poll.return_value = None
-        broken.terminate.side_effect = PermissionError("not ours")
+        broken.terminate.side_effect = broken.kill.side_effect = PermissionError("not ours")
         broken.wait.side_effect = subprocess.TimeoutExpired("watch", 5)
         healthy = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
         broken.pid = os.getpid()
@@ -1837,7 +1836,7 @@ class TestWatchDaemon:
             health[alias].parent.mkdir(parents=True, exist_ok=True)
             health[alias].write_text(json.dumps({"pid": proc.pid, "updated_at": time.time()}))
         try:
-            with pytest.raises(PermissionError, match="not ours"):
+            with pytest.raises(TimeoutError, match="alpha"):
                 daemon.stop()
             assert healthy.returncode is not None
             assert not health["beta"].exists(), "a stopped watcher leaves no health file"
@@ -1848,13 +1847,18 @@ class TestWatchDaemon:
             healthy.wait()
 
     def test_stop_closes_windows_job_when_child_termination_fails(self, daemon_env):
-        """Job Object cleanup runs even when child termination raises."""
+        """Job Object cleanup runs even when a child refuses to end."""
         daemon = daemon_env["daemon"]
         daemon._windows_job = MagicMock()
-        daemon._terminate_child = MagicMock(side_effect=RuntimeError("cleanup failure"))
-        daemon._children = {"alpha": MagicMock()}
+        child = MagicMock(**{
+            "poll.return_value": None,
+            "terminate.side_effect": OSError("refused"),
+            "kill.side_effect": OSError("refused"),
+            "wait.side_effect": subprocess.TimeoutExpired("watch", 0),
+        })
+        daemon._children = {"alpha": child}
 
-        with pytest.raises(RuntimeError, match="cleanup failure"):
+        with pytest.raises(TimeoutError, match="alpha"):
             daemon.stop()
 
         daemon._windows_job.close.assert_called_once_with()

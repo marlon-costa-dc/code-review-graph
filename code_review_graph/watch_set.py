@@ -46,6 +46,7 @@ from .daemon import (
     clear_watch_health,
     pid_alive,
     read_watch_health,
+    resolved_path,
     watch_health_path,
 )
 from .graph import _CORRUPTION_MESSAGES, GraphStore
@@ -84,7 +85,7 @@ def load_manifest(
             absolute, or a repository or data directory appears twice.
         FileNotFoundError: if a repository that was not watched does not exist.
     """
-    observed = frozenset(root.resolve(strict=False) for root in previously_watched)
+    observed = frozenset(resolved_path(str(root)) for root in previously_watched)
     document = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(document, dict) or set(document) != {"repos"}:
         raise ValueError(f"watch manifest {path} must be an object with only 'repos'")
@@ -104,15 +105,15 @@ def load_manifest(
         origin = entry.get("seed_from")
         if origin is not None and (not isinstance(origin, str) or not Path(origin).is_absolute()):
             raise ValueError(f"watch manifest {path}: seed_from must be an absolute checkout path")
-        resolved_repo = repo.resolve()
+        resolved_repo = resolved_path(str(repo))
         try:
-            repo.resolve(strict=True)
+            os.path.realpath(repo, strict=True)
         except OSError as failure:
             # The watcher of an unreadable or deleted repository waits for it.
             if isinstance(failure, FileNotFoundError) and resolved_repo not in observed:
                 raise
-        targets.append(WatchTarget(resolved_repo, data_dir.resolve(),
-                                   Path(origin).resolve() if origin else None))
+        targets.append(WatchTarget(resolved_repo, resolved_path(str(data_dir)),
+                                   resolved_path(origin) if origin else None))
     for name, values in (
         ("repository", [target.repo for target in targets]),
         ("data directory", [target.data_dir for target in targets] if shared is None else []),
@@ -638,22 +639,22 @@ def watch_set(
             if notified or time.monotonic() >= read_again_at:
                 changed.clear()
                 read_again_at = math.inf
-                current = _manifest_version(manifest)
-                if current != version:
-                    observed = {*watchers, *(item.target.repo for item in retiring)}
-                    try:
+                observed = {*watchers, *(item.target.repo for item in retiring)}
+                try:
+                    current = _manifest_version(manifest)
+                    if current != version:
                         listed = load_manifest(manifest, previously_watched=observed)
-                    except (OSError, ValueError) as failure:
-                        # Its cause may pass without another write of the file.
-                        read_again_at = time.monotonic() + _RESTART_BACKOFF_BASE
-                        if str(failure) != refusal:
-                            logger.exception("Manifest refused; the watch set stays as it was")
-                        refusal = str(failure)
-                    else:
-                        version, refusal = current, ""
                         desired = {target.repo: target for target in listed}
+                        version = current
                         generation += 1
                         logger.info("Manifest reloaded: %d repositories", len(desired))
+                    refusal = ""
+                except (OSError, ValueError) as failure:
+                    # Its cause may pass without another write of the file.
+                    read_again_at = time.monotonic() + _RESTART_BACKOFF_BASE
+                    if str(failure) != refusal:
+                        logger.exception("Manifest refused; the watch set stays as it was")
+                    refusal = str(failure)
             reconcile()
     except KeyboardInterrupt:
         stopping.set()

@@ -10,6 +10,21 @@
   repository that is missing, also one whose disk is not mounted yet when the
   daemon starts, comes back in the same way. Before, it was dropped from the
   configuration that `crg-daemon add` writes.
+- `crg-daemon stop` also ends a first build that is running, and its parse
+  workers. Before, the build went on alone, and the daemon waited for it. The
+  daemon now stops all its watchers at the same time, so many of them no longer
+  use up its time to stop, and one that cannot be stopped does not keep the
+  others running.
+- A daemon that changes `consolidate` while it runs stops the watchers of the
+  old mode before it starts one of the new mode. Before, a checkout could have
+  two for the time of a first build.
+- `crg-daemon start` no longer waits for the first builds before it starts the
+  watchers of the repositories that have a graph. The output of a first build is
+  in the log of its repository.
+- `watch --manifest` goes on when its manifest is deleted, and reads it again
+  when it is back. Before, it stopped every watcher.
+- With Python 3.12 or older, a configured path that is a loop of symbolic links
+  no longer stops `crg-daemon`.
 - A repository whose worktrees Git cannot list keeps those already watched.
   Before, that failure stopped `crg-daemon start`.
 - `watch` ends with an error when its graph is deleted or replaced. Before, it

@@ -661,6 +661,26 @@ main()
         assert failures == []
         assert caplog.text.count("Manifest refused") == 1
 
+    def test_a_deleted_manifest_leaves_the_watch_set_as_it_was(
+        self, tmp_path, caplog, quick_retries
+    ):
+        first, first_data = _repo(tmp_path, "first")
+        second, second_data = _repo(tmp_path, "second")
+        manifest = tmp_path / "watch.json"
+        _write_manifest(manifest, [(first, first_data)])
+        with _running(manifest) as failures:
+            _until(lambda: _watching(first), "the watcher")
+            manifest.unlink()
+            _until(lambda: "Manifest refused" in caplog.text, "the refusal")
+            (first / "added.py").write_text("def added_later():\n    return 2\n", encoding="utf-8")
+            _until(lambda: _has_function(first_data, "added_later"), "the edit in first")
+
+            _write_manifest(manifest, [(first, first_data), (second, second_data)])
+            _until(lambda: _watching(second), "the manifest that is back")
+            assert _watching(first)
+        assert failures == []
+        assert caplog.text.count("Manifest refused") == 1
+
     @pytest.mark.parametrize("readmit", [False, True])
     def test_removed_checkout_open_does_not_block_manifest_reload(
         self, tmp_path, monkeypatch, readmit,

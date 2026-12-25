@@ -3364,9 +3364,7 @@ class TestIncrementalDirectHelpers:
             config=DaemonConfig(repos=[]),
             config_path=tmp_path / "watch.toml",
         )
-        with patch("subprocess.run") as mock_run:
-            mock_run.return_value = subprocess.CompletedProcess(
-                args=["crg"], returncode=0, stdout="", stderr=""
-            )
+        with patch("subprocess.Popen") as mock_popen:
+            mock_popen.return_value.wait.return_value = 0
             daemon._initial_build(WatchRepo(path=str(tmp_path), alias="demo"))
-            assert mock_run.called
+            mock_popen.assert_called_once()

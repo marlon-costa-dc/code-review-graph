@@ -1189,16 +1189,18 @@ class TestStatusSurfacesStalls:
 
     def test_reaping_a_child_clears_its_health_file(self, tmp_path):
         """A killed child cannot clear its own file; the leftover reads as stalled."""
-        from code_review_graph.daemon import WatchDaemon
+        from code_review_graph.daemon import DaemonConfig, WatchDaemon, WatchRepo
 
         repo = tmp_path / "repo"
         repo.mkdir()
         _write_health(repo)
         assert watch_health_path(repo).exists()
 
+        daemon = WatchDaemon(config=DaemonConfig(log_dir=tmp_path / "logs"))
+        daemon._current_repos = {"repo": WatchRepo(path=str(repo), alias="repo")}
         proc = MagicMock()
         proc.poll.return_value = 0
-        WatchDaemon._terminate_child("repo", proc, str(repo))
+        daemon._stop_children({"repo": proc})
 
         assert not watch_health_path(repo).exists()
 
