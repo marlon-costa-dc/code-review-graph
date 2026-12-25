@@ -4919,10 +4919,6 @@ def _watch(
                                 store.set_metadata(BUILD_STATE_KEY, BUILD_COMPLETE)
                     finally:
                         write_lock.release()
-                    # The build verbs end this way too. A watcher lives on, so
-                    # heap it keeps here stays for as long as it runs. A full
-                    # collection is slow: no other writer waits for it.
-                    store.shrink_memory()
         finally:
             if startup_lock is not None:
                 startup_lock.release()
@@ -4943,6 +4939,11 @@ def _watch(
     try:
         import time as _time
 
+        # The build verbs end this way too. A watcher lives on, so heap it
+        # keeps here stays for as long as it runs. A full collection is slow:
+        # neither another writer nor the startup queue waits for it.
+        with handler.serialized():
+            store.shrink_memory()
         reported_events = 0
         while True:
             if stop_event is not None:

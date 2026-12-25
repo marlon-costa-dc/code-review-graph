@@ -134,11 +134,18 @@ def test_a_watcher_returns_its_free_memory_when_its_work_ends(tmp_path, monkeypa
     monkeypatch.setenv("CRG_SHARED_DB", str(database))
     monkeypatch.setattr(incremental, "_SETTLE_SECONDS", 0.5)
     work: list[str] = []
+    startup = threading.Lock()
 
     def release() -> None:
-        # A full collection is slow in a large process: other writers must not wait for it.
+        # A full collection is slow in a large process: neither another writer nor the
+        # next checkout in the startup queue may wait for it.
         probe = WriteLock(database)
-        work.append("release" if probe.acquire() else "release under the write lock")
+        if not probe.acquire():
+            work.append("release under the write lock")
+        elif startup.locked():
+            work.append("release in the startup slot")
+        else:
+            work.append("release")
         probe.release()
 
     monkeypatch.setattr(graph, "release_os_memory", release)
@@ -154,13 +161,15 @@ def test_a_watcher_returns_its_free_memory_when_its_work_ends(tmp_path, monkeypa
     store = GraphStore(database, checkout=repo, view_seed=False, watch_cache=True)
     thread = threading.Thread(
         target=watch, args=(repo, store),
-        kwargs={"on_files_updated": record, "stop_event": stop}, daemon=True,
+        kwargs={"on_files_updated": record, "stop_event": stop, "startup_lock": startup},
+        daemon=True,
     )
     thread.start()
     try:
         assert _wait_for(
             lambda: (read_watch_health(str(repo)) or {}).get("phase") == "watching"
         ), "the watcher never started"
+        assert _wait_for(lambda: len(work) == 2), work
         assert work == ["refresh", "release"]
 
         work.clear()
