@@ -5059,7 +5059,7 @@ def start_watch_thread(
                     repo_root, store,
                     on_files_updated=on_files_updated, stop_event=stop_event,
                 )
-        except (RuntimeError, GraphStoreError) as exc:
+        except (OSError, RuntimeError, GraphStoreError) as exc:
             logger.error("Auto-watch for %s stopped: %s", repo_root, exc)
 
     thread = threading.Thread(

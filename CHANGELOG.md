@@ -7,7 +7,9 @@
 - A repository that cannot be read no longer stops `crg-daemon status` and
   `crg-daemon start`, nor the watchers of the others. It stays configured,
   `status` says that it cannot be read, and it is watched once it can be. A
-  repository that was deleted comes back in the same way.
+  repository that is missing, also one whose disk is not mounted yet when the
+  daemon starts, comes back in the same way. Before, it was dropped from the
+  configuration that `crg-daemon add` writes.
 - A repository whose worktrees Git cannot list keeps those already watched.
   Before, that failure stopped `crg-daemon start`.
 - `watch` ends with an error when its graph is deleted or replaced. Before, it

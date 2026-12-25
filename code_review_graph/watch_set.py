@@ -334,7 +334,7 @@ def _causes(failure: BaseException | None) -> Iterator[BaseException]:
         failure = failure.__cause__ or failure.__context__
 
 
-def _stops_every_watcher(failure: BaseException, shared: Path | None) -> bool:
+def stops_every_watcher(failure: BaseException, shared: Path | None) -> bool:
     """True when *failure* belongs to the process, not to one repository.
 
     ``KeyboardInterrupt`` as a cause does not count: it cancels one watcher, and
@@ -514,7 +514,7 @@ def watch_set(
             repo = watcher.target.repo
             if isinstance(failure, KeyboardInterrupt) and watcher.stop.is_set():
                 pass
-            elif _stops_every_watcher(failure, shared):
+            elif stops_every_watcher(failure, shared):
                 watcher.failure = failure  # recorded for the main loop to raise
             elif repository_root_is_removed(repo):
                 watcher.removed = True

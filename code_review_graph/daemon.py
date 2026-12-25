@@ -252,15 +252,22 @@ def repository_is_readable(path: str) -> bool:
     return True
 
 
+def _warn_once(said: dict[str, str], key: str, message: str) -> None:
+    """Log *message* unless it is the last one *said* about *key*."""
+    if said.get(key) != message:
+        logger.warning("%s", message)
+        said[key] = message
+
+
 def _watch_targets(
     repos: list[WatchRepo],
     activity: dict[str, _CheckoutActivity],
     watched: dict[str, WatchRepo],
+    said: dict[str, str],
 ) -> dict[str, WatchRepo]:
     """Expand opted-in roots without inheriting a parent's database directory.
 
-    A repository that is missing or unreadable now is left out. One whose
-    worktrees Git cannot list keeps those already *watched*.
+    A repository whose worktrees Git cannot list keeps those already *watched*.
     """
     from .multi_worktree import MultiWorktreeError, discover_worktrees, worktree_edit_stamp
 
@@ -276,7 +283,8 @@ def _watch_targets(
         try:
             checkouts = discover_worktrees(Path(repo.path))
         except MultiWorktreeError as failure:
-            logger.warning("Worktrees of '%s' are unknown now: %s", repo.alias, failure)
+            _warn_once(said, f"{repo.alias}/worktrees",
+                       f"Worktrees of '{repo.alias}' are unknown now: {failure}")
             for alias, known in watched.items():
                 root = Path(known.path)
                 if (alias.startswith(f"{repo.alias}-wt-") and alias not in targets
@@ -288,6 +296,7 @@ def _watch_targets(
                 if alias.startswith(f"{repo.alias}-wt-")
             )
             continue
+        said.pop(f"{repo.alias}/worktrees", None)
         for checkout in checkouts:
             if checkout.root in roots:
                 continue
@@ -319,9 +328,12 @@ def _watch_targets(
                         stamp = worktree_edit_stamp(checkout.root)
                     except (MultiWorktreeError, OSError) as failure:
                         # Not known to be idle, so it stays watched.
-                        logger.warning("Edits of '%s' are unknown now: %s", alias, failure)
+                        _warn_once(said, f"{alias}/edits",
+                                   f"Edits of '{alias}' are unknown now: {failure}")
                         stamp = None
-                    if stamp is None or current.idle_stamp is None:
+                    else:
+                        said.pop(f"{alias}/edits", None)
+                    if current.idle_stamp is None:
                         # Keep the observer through one more reconciliation.
                         # Edits after this baseline must survive retirement.
                         current = replace(current, idle_stamp=stamp)
@@ -337,9 +349,7 @@ def _watch_targets(
             )
     activity.clear()
     activity.update(discovered)
-    return {
-        alias: target for alias, target in targets.items() if repository_is_readable(target.path)
-    }
+    return targets
 
 
 def _has_committed_graph(root: Path) -> bool:
@@ -466,11 +476,9 @@ def load_config(path: Path | None = None) -> DaemonConfig:
 
         try:
             require_repository(repo_path)
-        except ValueError as refusal:
-            logger.warning("Skipping repo — %s", refusal)
-            continue
-        except OSError as failure:
-            logger.warning("Not watched until it can be read: %s", failure)
+        except (OSError, ValueError) as failure:
+            # It stays configured: a disk may not be mounted yet.
+            logger.warning("Not watched until this is corrected: %s", failure)
 
         alias: str = entry.get("alias", "") or repo_path.name
 
@@ -1411,8 +1419,8 @@ class WatchDaemon:
         self._config_watcher: ConfigWatcher | None = None
         self._health_threads: list[threading.Thread] = []
         self._health_stop: threading.Event = threading.Event()
-        # Why each refused repository cannot be watched, so it is logged once.
-        self._refusals: dict[str, str] = {}
+        # What the log already says of a repository, so no check repeats it.
+        self._said: dict[str, str] = {}
         self._lock: threading.Lock = threading.Lock()
         self._reconcile_lock = threading.Lock()
         self._restarts: dict[str, dict[str, float]] = {}
@@ -1429,7 +1437,7 @@ class WatchDaemon:
         logger.info("Starting daemon '%s'", self._config.session_name)
 
         targets, unbuilt = self._admit(
-            _watch_targets(self._config.repos, self._checkout_activity, {})
+            _watch_targets(self._config.repos, self._checkout_activity, {}, self._said)
         )
         for repo in unbuilt:
             self._initial_build(repo)
@@ -1504,31 +1512,44 @@ class WatchDaemon:
     ) -> tuple[dict[str, WatchRepo], list[WatchRepo]]:
         """Register what is new in *targets*.
 
-        A repository whose graph cannot be opened is left out and tried again
-        later: it must not keep the others from being watched.
+        A repository that is missing or unreadable now, or whose graph cannot be
+        opened, is left out and tried again later: it must not keep the others
+        from being watched. A failure of the registry or of the shared database
+        is common to every repository, so it is raised.
 
         Returns:
             The targets that can be watched, and those that need a first build.
         """
         from .errors import CodeReviewGraphError
         from .registry import Registry
+        from .shared_sqlite import shared_database
+        from .watch_set import stops_every_watcher
 
         registry = Registry()
         admitted: dict[str, WatchRepo] = {}
         unbuilt: list[WatchRepo] = []
         for alias, repo in targets.items():
-            if repo != self._current_repos.get(alias):
-                try:
+            new = repo != self._current_repos.get(alias)
+            refusal: Exception | None = None
+            try:
+                require_repository(Path(repo.path))
+            except (OSError, ValueError) as failure:
+                refusal = failure
+            else:
+                if new:
                     registry.register(repo.path, alias=alias, data_dir=repo.data_dir or None)
-                    if self._needs_initial_build(repo):
-                        unbuilt.append(repo)
-                except (CodeReviewGraphError, OSError, ValueError) as failure:
-                    if self._refusals.get(alias) != str(failure):
-                        logger.warning("'%s' cannot be watched now: %s", alias, failure)
-                    self._refusals[alias] = str(failure)
-                    continue
-                self._refusals.pop(alias, None)
-            admitted[alias] = repo
+                    try:
+                        if self._needs_initial_build(repo):
+                            unbuilt.append(repo)
+                    except (CodeReviewGraphError, OSError, ValueError) as failure:
+                        if stops_every_watcher(failure, shared_database()):
+                            raise
+                        refusal = failure
+            if refusal is None:
+                self._said.pop(alias, None)
+                admitted[alias] = repo
+            else:
+                _warn_once(self._said, alias, f"'{alias}' cannot be watched now: {refusal}")
         return admitted, unbuilt
 
     def reconcile(self, new_config: DaemonConfig | None = None) -> None:
@@ -1546,9 +1567,10 @@ class WatchDaemon:
         """
         if new_config is not None:
             self._config = new_config
+            self._said.clear()
 
         desired = _watch_targets(
-            self._config.repos, self._checkout_activity, self._current_repos
+            self._config.repos, self._checkout_activity, self._current_repos, self._said
         )
         if not self._config.consolidate:
             self._restarts.pop("__manifest__", None)
@@ -1570,13 +1592,9 @@ class WatchDaemon:
             for alias in desired.keys() & current
             if desired[alias] != self._current_repos[alias]
         }
-        if not (to_add or to_remove or to_update) and not self._config.consolidate:
+        changed = bool(to_add or to_remove or to_update)
+        if not changed and not self._config.consolidate:
             return
-        for alias in to_remove.intersection(repo.alias for repo in self._config.repos):
-            logger.warning(
-                "'%s' is not watched until its checkout %s is back and can be read",
-                alias, self._current_repos[alias].path,
-            )
 
         # Drop removed repos first: an initial build can take an hour, and
         # until then the health check would keep restarting their watchers.
@@ -1601,12 +1619,13 @@ class WatchDaemon:
 
         if self._config.consolidate:
             self._reconcile_manifest(desired, to_remove)
-            logger.info(
-                "Reconcile complete (manifest) — added: %d, removed: %d, updated: %d",
-                len(to_add),
-                len(to_remove),
-                len(to_update),
-            )
+            if changed:
+                logger.info(
+                    "Reconcile complete (manifest) — added: %d, removed: %d, updated: %d",
+                    len(to_add),
+                    len(to_remove),
+                    len(to_update),
+                )
             return
 
         with self._lock:
@@ -2037,8 +2056,8 @@ class WatchDaemon:
                         health.get("observer_alive"),
                         f"{age:.0f}s ago" if isinstance(age, (int, float)) else "unknown",
                     )
-        if restarted:
-            self._save_state()
+            if restarted:
+                self._save_state()
 
     # ------------------------------------------------------------------
     # Daemonization
