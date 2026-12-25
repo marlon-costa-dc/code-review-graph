@@ -3894,12 +3894,15 @@ _SETTLE_SECONDS = env_float("CRG_WATCH_SETTLE_SECONDS", 30.0)
 class _WatchDebouncer(threading.Thread):
     """Batch events until a quiet interval passes, then hand them on.
 
-    The algorithm of watchdog 6.0.0's ``EventDebouncer``, with one change:
-    the wait for a first event checks for queued events and for a stop
+    The algorithm of watchdog 6.0.0's ``EventDebouncer``, with two changes.
+    The wait for a first event checks for queued events and for a stop
     under the condition lock before it sleeps.  watchdog's waits
     unconditionally, so an event or a stop that arrives between ``start()``
     and that first wait is notified to nobody and then slept on.  The
     observer starts before startup work, so that event can be the only one.
+    A batch and *settle* run with the condition released.  watchdog holds it
+    during a batch, so ``handle_event`` waits for the batch, and
+    ``watch --manifest`` calls it for every checkout from one thread.
     Identical immutable events share one queue entry; reconciliation reads the
     current filesystem rather than replaying each notification.
 
@@ -3944,6 +3947,14 @@ class _WatchDebouncer(threading.Thread):
             self._stopping = True
             self._cond.notify()
 
+    def _released(self, work: Callable[[], Any]) -> Any:
+        """Run *work* without the condition, so an event or a stop gets through."""
+        self._cond.release()
+        try:
+            return work()
+        finally:
+            self._cond.acquire()
+
     def run(self) -> None:
         with self._cond:
             unsettled = False
@@ -3954,8 +3965,10 @@ class _WatchDebouncer(threading.Thread):
                     elif (
                         not self._cond.wait(timeout=self._settle_after)
                         and self._settle is not None
+                        # A stop can take the condition as the wait times out.
+                        and not self._stopping
                     ):
-                        unsettled = not self._settle()
+                        unsettled = not self._released(self._settle)
                 if self._interval:
                     # Every further event restarts the quiet interval.
                     while not self._stopping:
@@ -3965,9 +3978,8 @@ class _WatchDebouncer(threading.Thread):
                     break
                 events = list(self._events)
                 self._events.clear()
-                # Called with the condition held, as watchdog does: events
-                # arriving meanwhile wait in handle_event for the next batch.
-                self._callback(events)
+                # Events arriving meanwhile queue up for the next batch.
+                self._released(partial(self._callback, events))
                 unsettled = self._settle is not None
 
 
@@ -4450,8 +4462,8 @@ def _create_watch_handler(
                     return
                 if not self.write_lock.acquire():
                     # Another process is writing this graph. Never wait for it
-                    # here: the debouncer calls this with its condition held,
-                    # so waiting would stop the watcher from shutting down.
+                    # here: a stop joins the thread that calls this, so waiting
+                    # would keep the watcher from shutting down.
                     logger.debug(
                         "Watch batch for %s waits on the write lock (PID %s)",
                         repo_root, self.write_lock.holder_pid(),
