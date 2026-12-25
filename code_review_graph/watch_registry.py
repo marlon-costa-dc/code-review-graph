@@ -93,7 +93,7 @@ class _RootWatcher(threading.Thread):
 
 _lock = threading.Lock()  # guards the table only
 _owners: dict[str, dict[str, _RootWatcher]] = {}
-_Watcher = _RootWatcher
+_Watcher: type[_RootWatcher] = _RootWatcher
 
 
 if sys.platform == "linux" and sys.version_info >= (3, 11):
