@@ -4369,7 +4369,7 @@ def _create_watch_handler(
             self.followed_links = set(tree.links)
             # No link leads to a folder that is away. It may come back, even
             # while the links are read.
-            away = self.outside_roots.difference(filter(os.path.isdir, here))
+            away = self.outside_roots - {root for root in here if os.path.isdir(root)}
             self.outside_roots = _outermost(away.union(tree.outside))
             self.inside_roots = _outermost(tree.inside)
 
