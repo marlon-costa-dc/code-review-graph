@@ -464,13 +464,32 @@ never create their own directory, so only a missing repository counts there.
 Repository edits, daemon configuration and workspace manifest changes reach
 their watchers only through kernel file notifications. There is no polling
 fallback: a host without a native notification backend, or with its
-notification quota exhausted, fails at start with the cause.
+notification quota exhausted, fails at start with the cause. On Linux each
+watched repository, and each followed symlink folder outside it, takes one
+inotify instance: `fs.inotify.max_user_instances` must be higher than their
+number.
 
 `watch --manifest` opens and migrates the shared checkout stores under the
-native writer lock before starting their observer threads. A failed open or
-watch exits with its original cause in the service log. On shutdown, an
-interrupted shared manifest refresh rolls back and releases its lock without
-advancing freshness.
+native writer lock before starting their observer threads. A repository whose
+open or watch fails is logged with its original cause and starts again after a
+delay that doubles from `CRG_RESTART_BACKOFF` (30 seconds, at least 1) up to
+`CRG_RESTART_BACKOFF_MAX` (900 seconds). It goes back to the first delay only
+after an attempt that reached `watching` and lasted `CRG_RESTART_HEALTHY_AFTER`
+(600 seconds), counting its time in the queue. The other repositories stay
+watched. An unreadable repository, or one without a graph, is retried in the
+same way; a missing graph is never replaced by an empty one. A repository deleted
+while it is watched is not retried; it is watched again when it is back. One that
+waits for its next attempt is found deleted only by that attempt, and one whose
+parent folder went with it is retried like an unreadable one. A
+repository that does not exist when the manifest first names it is an error in
+the manifest, which is then refused.
+
+The process stops every watcher and exits with the cause when the failure is its
+own (a corrupt shared database, no memory outside the parse of one file or the
+refresh of the vectors), when every repository is failing, or when a watcher ends
+without a reason. A repository that fails while its watcher stops is only logged.
+On shutdown, an interrupted shared manifest refresh rolls back and releases its
+lock without advancing freshness.
 
 `watch --wait-ready --repo /abs/new --timeout 10` reads the selected checkout
 and waits on kernel notifications from the running watcher. It returns one
@@ -525,10 +544,10 @@ By default the daemon starts one `code-review-graph watch` child per
 repository. With `consolidate = true` it writes the whole set to
 `$CRG_HOME/watch-manifest.json` and runs a single `watch --manifest` child,
 whose threads watch every repository in one interpreter: measured 114 MiB for
-four repositories against 212 MiB for four separate children. The trade-off is
-that one watcher failure stops every watcher in that manifest; per-repository
-health files are still published, and the health checker restarts the manifest
-child. It reloads `watch.toml` or the manifest when either changes or is
+four repositories against 212 MiB for four separate children. A repository that
+fails starts again inside that child, and `crg-daemon status` shows it as
+`failed` until then; the health checker restarts the child when it exits. It
+reloads `watch.toml` or the manifest when either changes or is
 replaced atomically and starts or stops watchers as repositories are added or
 removed. At startup and reload, it reuses an existing graph in the registered
 data directory. A health check every 30 seconds restarts dead watchers.

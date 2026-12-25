@@ -684,13 +684,18 @@ the age of the last event each watcher processed:
 - `ok`: the filesystem observer is running and publishing a heartbeat.
 - `stalled`: the process is up but its observer threads are not, so nothing is
   indexed. Check `crg-daemon logs --repo ALIAS`, then `crg-daemon restart`.
+- `failed`: with `consolidate = true`, this repository's watcher failed and
+  waits to start again by itself; the others stay watched. The cause is in
+  `manifest.log`, and in `detail` of its health file.
 - `partial`: the watcher has reduced coverage. Its health file's `failed_paths`
   lists directories the OS refused to watch. If that list is empty, the watcher
   ran out of watch slots and fell back to one recursive watch: still complete,
   but ignored trees are watched again. Raise `CRG_MAX_WATCH_SCHEDULES` to get
   the filtering back.
 - `unknown`: the watcher has not published health yet (it just started, or it
-  predates this feature).
+  predates this feature). With `consolidate = true`, also a repository that is
+  not watched because it, or its graph, is missing or unreadable; `daemon.log`
+  names it.
 - `dead`: the process exited. The daemon restarts it with exponential backoff,
   so a repository that cannot start does not repeat a full initial build every
   30 seconds.
@@ -712,7 +717,8 @@ Optional settings:
   edited files' search rows; whole-graph community detection runs once the
   repository has been quiet this long, not after every batch.
 - `CRG_RESTART_BACKOFF` (default 30s), `CRG_RESTART_BACKOFF_MAX` (default 900s),
-  `CRG_RESTART_HEALTHY_AFTER` (default 600s): daemon restart backoff.
+  `CRG_RESTART_HEALTHY_AFTER` (default 600s): backoff of the daemon's restarts,
+  and of each repository's own retry inside `watch --manifest`.
 
 ## `Identity migration pending for ignored file`
 

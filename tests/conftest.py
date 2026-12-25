@@ -32,11 +32,11 @@ for _info in pkgutil.iter_modules(code_review_graph.tools.__path__):
 
 @pytest.fixture(autouse=True)
 def no_leaked_watch():
-    """Fail a test that leaves a root registered with the shared watcher.
+    """Fail a test that leaves a root watched.
 
-    The watcher thread is process-wide. A root left registered keeps
-    dispatching into a store the test already closed, which crashes the
-    interpreter in a later test instead of failing this one.
+    A watcher outlives its test. One left registered keeps dispatching into a
+    store the test already closed, which crashes the interpreter in a later
+    test instead of failing this one.
     """
     from code_review_graph import watch_registry
 
@@ -44,7 +44,7 @@ def no_leaked_watch():
     leaked = [owner for owner in list(watch_registry._owners)]
     for owner in leaked:
         watch_registry.unregister(owner)
-    assert not leaked, f"test left shared-watcher roots registered: {leaked}"
+    assert not leaked, f"test left roots watched: {leaked}"
 
 
 @pytest.fixture(scope="session", autouse=True)
