@@ -1673,7 +1673,11 @@ def test_a_checkout_deleted_before_it_is_watched_leaves_the_others(tmp_path, mon
 def test_a_checkout_deleted_once_registered_retires_and_stays_deleted(
     tmp_path, monkeypatch, caplog, shared,
 ):
-    """Its startup still needs the write lock of the graph that went with it."""
+    """It retires once, whether its graph went with it or is in the shared database.
+
+    The startup still needs the write lock beside its graph. For a graph inside the
+    checkout, taking that lock must not create the folder again.
+    """
     if shared:
         monkeypatch.setenv("CRG_SHARED_DB", str(tmp_path / "shared.db"))
     gone, stays = tmp_path / "gone", tmp_path / "stays"
@@ -1694,7 +1698,9 @@ def test_a_checkout_deleted_once_registered_retires_and_stays_deleted(
     with caplog.at_level("INFO"), _running(manifest) as failures:
         _until(lambda: failures or f"removed repository {gone}" in caplog.text, "its retirement")
         _until(lambda: failures or _watching(stays), "the other checkout")
+        time.sleep(2)  # twenty checks of the watched set, each a chance to start it again
         assert failures == []
+    assert caplog.text.count(f"removed repository {gone}") == 1
     assert not gone.exists()
 
 
