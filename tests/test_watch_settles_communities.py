@@ -16,6 +16,7 @@ from code_review_graph import communities, flows, graph, incremental
 from code_review_graph.daemon import read_watch_health
 from code_review_graph.graph import GraphStore
 from code_review_graph.incremental import full_build, watch
+from code_review_graph.locking import WriteLock
 from code_review_graph.postprocessing import run_post_processing
 
 _GIT = ["git", "-c", "user.email=t@e", "-c", "user.name=t", "-c", "commit.gpgsign=false"]
@@ -133,7 +134,14 @@ def test_a_watcher_returns_its_free_memory_when_its_work_ends(tmp_path, monkeypa
     monkeypatch.setenv("CRG_SHARED_DB", str(database))
     monkeypatch.setattr(incremental, "_SETTLE_SECONDS", 0.5)
     work: list[str] = []
-    monkeypatch.setattr(graph, "release_os_memory", lambda: work.append("release"))
+
+    def release() -> None:
+        # A full collection is slow in a large process: other writers must not wait for it.
+        probe = WriteLock(database)
+        work.append("release" if probe.acquire() else "release under the write lock")
+        probe.release()
+
+    monkeypatch.setattr(graph, "release_os_memory", release)
 
     def record(store, **kwargs):
         if kwargs.get("communities_only"):
