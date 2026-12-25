@@ -11,6 +11,8 @@
   with `database schema is locked` or `database table is locked` when one
   checkout starts while another changes the database schema. The starting
   checkout waits for the write lock.
+- In `watch --manifest`, a checkout whose edit batch, community pass or startup
+  takes long no longer stops the delivery of events to all the other checkouts.
 - An `update` refused because the repository has no graph no longer leaves an
   untracked `.code-review-graph/write.lock`: the data directory gets its inner
   `.gitignore` before the refusal.
