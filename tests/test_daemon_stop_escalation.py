@@ -23,10 +23,13 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from code_review_graph.daemon import DAEMON_STOP_SECONDS
 from code_review_graph.daemon_cli import _handle_restart, _handle_stop
 
 REAL_SLEEP = time.sleep
 PID = 4242
+# The command polls ten times a second for the daemon's whole stop budget.
+GRACEFUL_POLLS = int(DAEMON_STOP_SECONDS * 10)
 
 
 def _win_signal() -> types.SimpleNamespace:
@@ -63,13 +66,13 @@ class TestStopWaitLoopEdges:
         assert "Daemon stopped." in out
 
     def test_stop_death_on_final_poll_avoids_escalation(self, capsys):
-        """A False on the 50th and last liveness check must still break, not escalate."""
+        """A False on the last liveness check must still break, not escalate."""
         with (
             patch("code_review_graph.daemon.is_daemon_running", return_value=True),
             patch("code_review_graph.daemon.read_pid", return_value=PID),
             patch(
                 "code_review_graph.daemon.pid_alive",
-                side_effect=[True] * 49 + [False],
+                side_effect=[True] * (GRACEFUL_POLLS - 1) + [False],
             ) as alive,
             patch("code_review_graph.daemon.clear_pid") as clear,
             patch("code_review_graph.daemon_cli.os.kill") as kill,
@@ -78,7 +81,7 @@ class TestStopWaitLoopEdges:
             _handle_stop(MagicMock())
 
         assert kill.call_count == 1
-        assert alive.call_count == 50
+        assert alive.call_count == GRACEFUL_POLLS
         clear.assert_called_once()
         assert "force-stopping" not in capsys.readouterr().out
 
@@ -109,7 +112,7 @@ class TestForcedStopEdges:
             patch("code_review_graph.daemon.read_pid", return_value=PID),
             patch(
                 "code_review_graph.daemon.pid_alive",
-                side_effect=[True] * 50 + [False],
+                side_effect=[True] * GRACEFUL_POLLS + [False],
             ),
             patch("code_review_graph.daemon.clear_pid") as clear,
             patch("code_review_graph.daemon_cli.signal", _win_signal()),
@@ -128,23 +131,24 @@ class TestForcedStopEdges:
         assert "Daemon stopped." in out
 
     def test_forced_stop_process_already_gone_is_swallowed(self, capsys):
-        """The process dying exactly at the 5s boundary must not crash the escalation."""
+        """The process dying exactly at the deadline must not crash the escalation."""
         with (
             patch("code_review_graph.daemon.is_daemon_running", return_value=True),
             patch("code_review_graph.daemon.read_pid", return_value=PID),
             patch(
                 "code_review_graph.daemon.pid_alive",
-                side_effect=[True] * 50 + [False],
+                side_effect=[True] * GRACEFUL_POLLS + [False],
             ),
             patch("code_review_graph.daemon.clear_pid") as clear,
             patch(
                 "code_review_graph.daemon_cli.os.kill",
                 side_effect=[None, ProcessLookupError()],
-            ),
+            ) as kill,
             patch("code_review_graph.daemon_cli.time.sleep"),
         ):
             _handle_stop(MagicMock())
 
+        assert kill.call_count == 2, "the forced stop must be reached"
         clear.assert_called_once()
         assert "Daemon stopped." in capsys.readouterr().out
 
@@ -158,7 +162,7 @@ class TestRestartInterleavings:
             patch("code_review_graph.daemon.read_pid", return_value=PID),
             patch(
                 "code_review_graph.daemon.pid_alive",
-                side_effect=[True] * 50 + [False],
+                side_effect=[True] * GRACEFUL_POLLS + [False],
             ),
             patch("code_review_graph.daemon.clear_pid") as clear,
             patch("code_review_graph.daemon_cli.signal", _win_signal()),
@@ -232,9 +236,7 @@ class TestStopRealProcess:
             "print('ready', flush=True)\n"
             "time.sleep(60)\n"
         )
-        proc = subprocess.Popen(
-            [sys.executable, "-c", child_src], stdout=subprocess.PIPE
-        )
+        proc = subprocess.Popen([sys.executable, "-c", child_src], stdout=subprocess.PIPE)
         try:
             assert proc.stdout is not None
             assert proc.stdout.readline().strip() == b"ready"
@@ -242,7 +244,7 @@ class TestStopRealProcess:
             reaper = threading.Thread(target=proc.wait, daemon=True)
             reaper.start()
 
-            # Shrink the 5s wait to ~0.5s of real polling.
+            # Poll ten times faster than the command does.
             with patch(
                 "code_review_graph.daemon_cli.time.sleep",
                 new=lambda _s: REAL_SLEEP(0.01),

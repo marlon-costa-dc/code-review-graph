@@ -132,7 +132,7 @@ def grep_rank(
             score *= _TEST_FILE_PENALTY
         scores.append((rel, score))
     scores.sort(key=lambda item: (-item[1], item[0]))
-    return [(rel, int(round(score))) for rel, score in scores[:k]]
+    return [(rel, round(score)) for rel, score in scores[:k]]
 
 
 def run(repo_path: Path, store, config: dict) -> list[dict]:

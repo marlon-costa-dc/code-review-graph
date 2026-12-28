@@ -32,7 +32,7 @@ from ..parser import is_test_file, normalize_file_path
 from ._common import (
     _bounded,
     _error_response,
-    _get_store,
+    _get_store_for_read,
     _resolve_graph_file_paths_with_unmatched,
     _select_generation,
     _shown_of,
@@ -474,7 +474,10 @@ def get_review_context(
     if type(max_tokens) is not int or max_tokens < 0:
         raise ValueError("max_tokens must be a non-negative integer")
 
-    store, root = _get_store(repo_root)
+    store, root, not_built = _get_store_for_read(repo_root, managed_only=True)
+    if not_built is not None:
+        return not_built
+    assert store is not None and root is not None
     try:
         # The base is resolved on both branches, for the file list and for the
         # hunk lookup below: an explicit ``changed_files`` list still needs a
@@ -635,6 +638,9 @@ def get_review_context(
         # contribute a whole file. The budget now buys whole changed regions,
         # allocated round-robin over the risk-ranked list, so what a reviewer
         # receives is complete hunks rather than the top of a merged window.
+        # The token-budget pass below reads both, with or without source.
+        regions_by_file: dict[str, list[tuple[int, int]]] = {}
+        granted: dict[str, list[tuple[int, int]]] = {}
         if include_source:
             per_file = min(max_lines_per_file, _MAX_LINES_PER_FILE)
             region_cap = min(
@@ -643,7 +649,6 @@ def get_review_context(
             )
             hunks = _diff_hunks(root, base)
             file_lines: dict[str, list[str]] = {}
-            regions_by_file: dict[str, list[tuple[int, int]]] = {}
             snippets: dict[str, str] = {}
             followed = followed_files(store)
             for rel_path in shown_files:
@@ -935,7 +940,10 @@ def get_affected_flows_func(
         ``max_flows``, the per-detail-level ceiling, or the step budget cut
         the response.
     """
-    store, root = _get_store(repo_root)
+    store, root, not_built = _get_store_for_read(repo_root, managed_only=True)
+    if not_built is not None:
+        return not_built
+    assert store is not None and root is not None
     stack = ExitStack()
     try:
         store = _select_generation(stack, store, projections=True)
@@ -1126,7 +1134,10 @@ def detect_changes_func(
     if type(max_tokens) is not int or max_tokens < 0:
         raise ValueError("max_tokens must be a non-negative integer")
 
-    store, root = _get_store(repo_root)
+    store, root, not_built = _get_store_for_read(repo_root, managed_only=True)
+    if not_built is not None:
+        return not_built
+    assert store is not None and root is not None
     notes: list[str] = []
     try:
         # Detect changed files if not provided.

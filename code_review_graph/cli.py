@@ -330,7 +330,7 @@ def _match_files_to_forget(
     matched: set[str] = set()
 
     for raw in patterns:
-        pattern = str(raw).strip()
+        pattern = raw.strip()
         if not pattern:
             continue
         expanded = Path(pattern).expanduser()
@@ -1307,7 +1307,8 @@ def _open_graph_store(db_path: Path, command: str, *, checkout: Path | None = No
     if db_path == shared_database():
         from .graph import GraphStore
 
-        return GraphStore(db_path, checkout=checkout, read_only=command != "watch")
+        reading = command != "watch"
+        return GraphStore(db_path, checkout=checkout, read_only=reading, view_seed=reading)
 
     return open_store(db_path, command)
 
@@ -2149,6 +2150,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--data-dir",
         default=None,
         help="External directory to store graph database (useful for network shares)"
+    )
+    watch_cmd.add_argument(
+        "--initialize-embeddings", action="store_true",
+        help="Index checkouts without vectors using the explicit provider and model",
     )
     watch_mode = watch_cmd.add_mutually_exclusive_group()
     watch_mode.add_argument("--manifest", help="JSON manifest of repository graph paths")
@@ -3232,7 +3237,7 @@ def _dispatch() -> None:
                 entry = registry.register(args.path, alias=args.alias)
                 alias_info = f" (alias: {entry['alias']})" if entry.get("alias") else ""
                 print(f"Registered: {entry['path']}{alias_info}")
-            except ValueError as exc:
+            except (OSError, ValueError) as exc:
                 logging.error(str(exc))
                 sys.exit(1)
         elif args.command == "unregister":
@@ -3402,6 +3407,7 @@ def _dispatch() -> None:
     if args.command == "watch" and args.timeout is not None:
         ap.error("watch --timeout requires --wait-ready")
 
+
     if args.command == "watch" and args.manifest is not None:
         import traceback
 
@@ -3414,10 +3420,14 @@ def _dispatch() -> None:
             watch_set(
                 Path(args.manifest).expanduser(),
                 on_files_updated=(
-                    partial(run_post_processing, **embedding_refresh_kwargs)
+                    partial(
+                        run_post_processing, **embedding_refresh_kwargs,
+                        initialize_embeddings=args.initialize_embeddings,
+                    )
                     if embedding_refresh_kwargs
                     else run_post_processing
                 ),
+                initialize_embeddings=args.initialize_embeddings,
             )
         except RuntimeError as exc:
             traceback.print_exception(exc, file=sys.stderr)

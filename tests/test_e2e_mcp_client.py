@@ -35,6 +35,11 @@ from typing import Any
 
 import pytest
 
+from code_review_graph.communities import store_communities
+from code_review_graph.graph import GraphStore
+from code_review_graph.incremental import get_db_path
+from code_review_graph.parser import EdgeInfo, NodeInfo
+
 try:
     from mcp import ClientSession
     from mcp.client.stdio import StdioServerParameters, stdio_client
@@ -231,6 +236,62 @@ def _posix(path: str) -> str:
 # ---------------------------------------------------------------------------
 # Tests
 # ---------------------------------------------------------------------------
+
+
+async def test_mcp_wiki_distinguishes_index_and_preserves_php_namespaces(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The aggregate, colliding community and qualified dependency survive stdio."""
+    monkeypatch.delenv("CRG_DATA_DIR", raising=False)
+    monkeypatch.delenv("CRG_SHARED_DB", raising=False)
+    repo = _make_fixture_repo(tmp_path)
+    core = (repo / "pkg" / "core.py").as_posix()
+    job = (repo / "pkg" / "job.php").as_posix()
+    caller = f"{core}::compute_total"
+    symbol = r"App\Domain\Job"
+    target = f"{job}::{symbol}"
+
+    with GraphStore(get_db_path(repo)) as store:
+        store.upsert_node(NodeInfo("Function", "compute_total", core, 4, 5, "python"))
+        store.upsert_node(NodeInfo("Function", "normalize_amount", core, 1, 2, "python"))
+        store.upsert_node(NodeInfo("Class", symbol, job, 1, 2, "php"))
+        store.upsert_edge(EdgeInfo("REFERENCES", caller, target, core, 5))
+        store.commit()
+        store_communities(store, [
+            {"name": "Index-2", "size": 2, "members": [f"{core}::normalize_amount", target]},
+            {"name": "Index", "size": 1, "members": [caller]},
+        ])
+
+    async with stdio_client(_server_params(repo, tmp_path / "crg-home")) as (read, write):
+        async with ClientSession(
+            read, write, read_timeout_seconds=read_timeout(CALL_TIMEOUT),
+        ) as session:
+            await asyncio.wait_for(session.initialize(), timeout=CALL_TIMEOUT)
+            generated = _payload(await _call(session, "generate_wiki_tool"))
+            assert generated["status"] == "ok"
+
+            overview = _payload(await _call(
+                session, "get_wiki_page_tool", {"community_name": "index.md"},
+            ))["content"]
+            assert overview.startswith("# Code Wiki\n")
+            assert "| Index | 1 | [index-3.md](index-3.md) |" in overview
+
+            page = _payload(await _call(
+                session, "get_wiki_page_tool", {"community_name": "Index"},
+            ))["content"]
+            assert page.startswith("# Index\n")
+            assert f"`pkg/job.php::{symbol}`" in page
+            assert repo.as_posix() not in page
+
+            generated_page = _payload(await _call(
+                session, "get_wiki_page_tool", {"community_name": "index-3.md"},
+            ))
+            assert generated_page["content"] == page
+
+            partial = _payload(await _call(
+                session, "get_wiki_page_tool", {"community_name": "dex-3"},
+            ))
+            assert partial["status"] == "not_found"
 
 
 async def test_mcp_client_full_review_journey(tmp_path: Path) -> None:
@@ -869,8 +930,8 @@ def test_shared_cli_migrate_preserves_native_rows_and_publishes_existing_ref(
         for (table,) in tables:
             db.execute(f"DROP TABLE {table}")
         db.execute("UPDATE _crg_shared SET version=?", (legacy_version,))
-    assert f"{legacy_version} to 3; unresolved checkout records: 0" in run("migrate-shared")
-    assert "3 to 3; unresolved checkout records: 0" in run("migrate-shared")
+    assert f"{legacy_version} to 4; unresolved checkout records: 0" in run("migrate-shared")
+    assert "4 to 4; unresolved checkout records: 0" in run("migrate-shared")
     current = json.loads(run("query", "imports_of", "pkg/service.py", "--repo", str(repo)))
     historical = json.loads(run(
         "query", "imports_of", "pkg/service.py", "--generation-ref", "refs/heads/main",
@@ -954,17 +1015,54 @@ main()
     assert symbols() == {"replacement_symbol"}
     current = publication()
     assert len(current[0] - previous[0]) == 1
-    assert current[1] != previous[1] and current[2] == 2
+    # The update retired the generation it replaced; prune finds none left.
+    assert current[1] != previous[1] and current[2] == 1
     gc_env = {**env, "CRG_RETENTION_DAYS": "0"}
-    for flags, expected in (((), 2), (("--apply", "--compact"), 1)):
+    for flags in ((), ("--apply", "--compact")):
         report = subprocess.check_output(
             [*cli, "prune", *flags], env=gc_env, text=True, timeout=30,
         )
-        assert "orphan generations -1" in report
+        assert "orphan generations -0" in report
         assert "orphan parser facts -2, orphan manifests -1" in report
-        assert publication()[1:] == (current[1], expected)
+        assert publication()[1:] == (current[1], 1)
     assert symbols() == {"replacement_symbol"}
     assert list(tmp_path.rglob("*.db")) == [tmp_path / "shared.db"]
+
+
+def test_shared_build_retires_the_generation_it_replaces(tmp_path):
+    repo = _make_fixture_repo(tmp_path)
+    database = tmp_path / "shared.db"
+    env = {**_server_env(tmp_path / "home"), "CRG_SERIAL_PARSE": "1",
+           "CRG_SHARED_DB": str(database)}
+
+    def run(*args):
+        subprocess.check_output(
+            [sys.executable, "-m", "code_review_graph", *args, "--repo", str(repo)],
+            env=env, text=True, timeout=20,
+        )
+
+    def generations():
+        with sqlite3.connect(database) as db:
+            return (
+                db.execute("SELECT generation_id FROM crg_generation_bindings").fetchall(),
+                db.execute("SELECT id FROM crg_graph_generations").fetchall(),
+                db.execute("SELECT COUNT(*) FROM crg_generation_unbound").fetchone()[0],
+                db.execute(
+                    "SELECT COUNT(*) FROM crg_generation_payloads p WHERE NOT EXISTS "
+                    "(SELECT 1 FROM crg_generation_members m WHERE m.payload_id=p.id)",
+                ).fetchone()[0],
+            )
+
+    source = repo / "pkg" / "view.py"
+    source.write_text("def previous_symbol(): return 1\n", encoding="utf-8")
+    run("build")
+    first = generations()
+    assert first[0] == first[1] and first[2:] == (0, 0)
+    source.write_text("def replacement_symbol(): return 2\n", encoding="utf-8")
+    run("update")
+    bound, stored, unbound, loose = generations()
+    assert bound != first[0]
+    assert bound == stored and (unbound, loose) == (0, 0)
 
 
 @pytest.mark.parametrize("outcome", ["reused", "crash", "different-profile", "new-edit"])
@@ -1139,6 +1237,13 @@ async def test_mcp_shared_sqlite_isolates_sibling_worktrees(tmp_path, monkeypatc
                 return result
 
             await asyncio.gather(refresh(repo, full=True), refresh(sibling, full=True))
+            with sqlite3.connect(db) as writer:
+                writer.execute("BEGIN IMMEDIATE")
+                context = _payload(await _call(session, "get_minimal_context_tool", {
+                    "repo_root": str(sibling),
+                }))
+                assert context["status"] == "ok", context
+                assert context["_graph"]["head_matches_build"] is True
             await query(repo, "left_symbol", "right_symbol")
             await query(sibling, "right_symbol", "left_symbol")
             assert list(tmp_path.rglob("*.db")) == [db]
@@ -1310,3 +1415,53 @@ def test_cli_daemon_status_reports_no_daemon(tmp_path: Path) -> None:
     assert "No repositories configured." in stdout, stdout
     # The isolated home is what the status came from, not the real one.
     assert _posix(str(crg_home)) in _posix(stdout), stdout
+
+
+@pytest.mark.e2e
+async def test_managed_session_reads_lane_only_after_publication(tmp_path, monkeypatch):
+    from code_review_graph.postprocessing import run_post_processing
+    from code_review_graph.tools.build import build_or_update_graph, refresh_shared_watch
+
+    origin = _make_fixture_repo(tmp_path)
+    lane = tmp_path / "lane"
+    _git(origin, "worktree", "add", "-q", "-b", "lane", str(lane))
+    db = tmp_path / "shared.db"
+    monkeypatch.setenv("CRG_SHARED_DB", str(db))
+    params = _server_params(lane, tmp_path / "crg-home")
+    params.env["CRG_WATCH_MANAGED"] = "1"
+    with GraphStore(db, checkout=lane) as store:
+        assert build_or_update_graph(full_rebuild=True, repo_root=str(origin))["status"] == "ok"
+        async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
+            await session.initialize()
+            assert any(t.name == "query_graph_tool" for t in (await session.list_tools()).tools)
+            args = {"pattern": "file_summary", "target": "pkg/core.py", "repo_root": str(lane)}
+            pending = _payload(await _call(session, "query_graph_tool", args))
+            assert pending["status"] == "pending" and pending["repo"] == str(lane)
+            for name in ("first_lane_symbol", "second_lane_symbol"):
+                (lane / "pkg/core.py").write_text(f"def {name}(): return 42\n")
+                _git(lane, "add", "pkg/core.py")
+                _git(lane, "commit", "-qm", name)
+                pending = _payload(await _call(session, "query_graph_tool", args))
+                assert pending["status"] == "pending"
+                hubs = _payload(
+                    await _call(session, "get_hub_nodes_tool", {"repo_root": str(lane)})
+                )
+                assert hubs["status"] == "pending", hubs
+                for tool_name in (
+                    "get_bridge_nodes_tool",
+                    "get_knowledge_gaps_tool",
+                    "get_surprising_connections_tool",
+                    "get_suggested_questions_tool",
+                    "get_review_context_tool",
+                    "get_affected_flows_tool",
+                    "detect_changes_tool",
+                    "refactor_tool",
+                ):
+                    response = _payload(
+                        await _call(session, tool_name, {"repo_root": str(lane)})
+                    )
+                    assert response["status"] == "pending", (tool_name, response)
+                refresh_shared_watch(lane, store, None, run_post_processing, preferred=origin)
+                result = _payload(await _call(session, "query_graph_tool", args))
+                assert result["_graph"]["head_matches_build"] is True
+                assert any(row["name"] == name for row in result["results"])

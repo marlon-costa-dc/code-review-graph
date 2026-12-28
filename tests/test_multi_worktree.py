@@ -5,6 +5,7 @@ from __future__ import annotations
 import signal
 import subprocess
 import threading
+import time
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -82,12 +83,8 @@ def test_daemon_reconciles_linked_worktree_membership(tmp_path: Path) -> None:
     daemon = WatchDaemon(config=config)
 
     def tick() -> None:
-        with (
-            patch.object(daemon, "_check_health", side_effect=daemon._health_stop.set),
-            patch.object(daemon._health_stop, "wait", return_value=False),
-        ):
-            daemon._health_loop()
-        daemon._health_stop.clear()
+        with patch.object(daemon._health_stop, "wait", side_effect=[False, True]):
+            daemon._reconcile_loop()
 
     with (
         patch.object(daemon, "_initial_build"),
@@ -106,6 +103,34 @@ def test_daemon_reconciles_linked_worktree_membership(tmp_path: Path) -> None:
         _git(repo, "worktree", "remove", str(linked))
         tick()
         assert daemon._current_repos == {configured.alias: configured}
+
+
+@pytest.mark.parametrize(
+    "failure", [PermissionError("sub/a.py"), MultiWorktreeError("Git command failed: diff")]
+)
+def test_a_worktree_whose_edits_cannot_be_read_stays_watched(
+    tmp_path: Path, monkeypatch, caplog, failure
+) -> None:
+    """Nobody can say that it is idle, and the other checkouts must not pay for it."""
+    from code_review_graph.daemon import WatchRepo, _watch_targets
+
+    repo = _repository(tmp_path)
+    _git(repo, "worktree", "add", "-q", "-b", "review", str(tmp_path / "linked"))
+    repos = [WatchRepo(path=str(repo), alias="repo", discover_worktrees=True,
+                       activity_ttl_seconds=10)]
+    activity: dict = {}
+    said: dict[str, str] = {}
+    watched = _watch_targets(repos, activity, {}, said)
+    assert len(watched) == 2
+
+    monkeypatch.setattr(
+        "code_review_graph.multi_worktree.worktree_edit_stamp", MagicMock(side_effect=failure)
+    )
+    later = time.time() + 60
+    monkeypatch.setattr("code_review_graph.daemon.time.time", lambda: later)
+    for _ in range(2):
+        assert _watch_targets(repos, activity, watched, said) == watched
+    assert caplog.text.count("are unknown now") == 1
 
 
 def test_daemon_expires_idle_worktree_and_readmits_new_revision(tmp_path: Path) -> None:

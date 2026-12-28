@@ -402,9 +402,15 @@ shared database.
 generation from a peer checkout in the shared file. The target uses its own
 paths and links. It parses only changed files and affected dependents, then
 publishes the target generation in one transaction. An explicit base must
-match the repository identity and the indexing profile. The watcher discovers
-eligible linked worktrees for this operation and builds directly from source
-when none has a complete generation. Outside shared mode, `--seed-from`
+match the repository identity and the indexing profile. Without `--seed-from`,
+`build` of an empty shared checkout and the watcher both try the eligible
+linked worktrees first, and build from source only when none has a compatible
+complete generation. The result's `seed_peers` counts every peer considered:
+the selected one, compatible ones left unused, ones skipped after an exact
+match, and each rejected one by reason (`unbuilt`, `incomplete`,
+`partial_postprocess`, `profile_mismatch`, `no_git_head`, `no_manifest`). A build
+from source logs the same counts. Later refreshes keep reporting `seeded_from`
+until a full build replaces the graph. Outside shared mode, `--seed-from`
 continues to select a vstore bundle.
 
 Use `code-review-graph query file_summary path.py --generation-ref refs/heads/main`
@@ -441,7 +447,7 @@ code-review-graph prune --apply --compact
 
 The first command previews unbound graph generations, parser facts, input
 manifests, and vectors. A generation stays live while a branch or worktree
-binds it. Live file hashes protect parser facts, and verified input manifests
+binds it; the build that moves its last binding retires it. Live file hashes protect parser facts, and verified input manifests
 follow their checkout and ref. The orphan age for facts and manifests starts
 when an applied maintenance pass first sees them unbound.
 
@@ -458,19 +464,47 @@ never create their own directory, so only a missing repository counts there.
 Repository edits, daemon configuration and workspace manifest changes reach
 their watchers only through kernel file notifications. There is no polling
 fallback: a host without a native notification backend, or with its
-notification quota exhausted, fails at start with the cause.
+notification quota exhausted, fails at start with the cause. On Linux each
+watched repository, and each followed symlink folder outside it, takes one
+inotify instance: `fs.inotify.max_user_instances` must be higher than their
+number.
 
 `watch --manifest` opens and migrates the shared checkout stores under the
-native writer lock before starting their observer threads. A failed open or
-watch exits with its original cause in the service log. On shutdown, an
-interrupted shared manifest refresh rolls back and releases its lock without
-advancing freshness.
+native writer lock before starting their observer threads. A repository whose
+open or watch fails is logged with its original cause and starts again after a
+delay that doubles from `CRG_RESTART_BACKOFF` (30 seconds, at least 1) up to
+`CRG_RESTART_BACKOFF_MAX` (900 seconds). It goes back to the first delay only
+after an attempt that reached `watching` and lasted `CRG_RESTART_HEALTHY_AFTER`
+(600 seconds), counting its time in the queue. The other repositories stay
+watched. An unreadable repository, or one without a graph, is retried in the
+same way; a missing graph is never replaced by an empty one. A repository deleted
+while it is watched is not retried; it is watched again when it is back. One that
+waits for its next attempt is found deleted only by that attempt, and one whose
+parent folder went with it is retried like an unreadable one. A
+repository that does not exist when the manifest first names it is an error in
+the manifest, which is then refused. A manifest refused at the start ends the
+process; one refused later is logged, and the watch set stays as it was. A graph
+that is deleted or replaced while it is watched counts as a failure of its
+repository.
+
+The process stops every watcher and exits with the cause when the failure is its
+own (a corrupt shared database, no memory outside the parse of one file or the
+refresh of the vectors), when every repository is failing, or when a watcher ends
+without a reason. A repository that fails while its watcher stops is only logged.
+On shutdown, an interrupted shared manifest refresh rolls back and releases its
+lock without advancing freshness.
 
 `watch --wait-ready --repo /abs/new --timeout 10` reads the selected checkout
 and waits on kernel notifications from the running watcher. It returns one
 JSON object with `repo`, `head` and `branch` once the observer is ready and
 the complete graph matches the current branch, commit and indexable worktree
 contents. Use the same `CRG_HOME` and `CRG_SHARED_DB` as the watcher.
+
+With `CRG_SHARED_DB` set, add `--initialize-embeddings`, `--embedding-provider`
+and `--embedding-model` to `watch --manifest` to build the first vector index
+for each checkout that has no vectors. The same provider and model refresh
+affected inputs on later edits. Omitting `--initialize-embeddings` keeps the
+existing refresh-only behavior.
 
 ## Standalone Daemon CLI (`crg-daemon`)
 
@@ -495,6 +529,8 @@ The daemon reads `~/.code-review-graph/watch.toml` (or `$CRG_HOME/watch.toml`):
 [daemon]
 session_name = "crg-watch"   # logical daemon name
 log_dir = "/home/user/.code-review-graph/logs"   # absolute path; ~ is not expanded (default: ~/.code-review-graph/logs, or $CRG_HOME/logs)
+consolidate = true           # one `watch --manifest` child for the whole set (default: false)
+memory_budget_mib = 6144     # status warns above this resident+swap total (default: 0, off)
 
 [[repos]]
 path = "/home/user/project-a"
@@ -507,11 +543,17 @@ path = "/home/user/project-b"
 alias = "project-b"
 ```
 
-The daemon starts one `code-review-graph watch` child per repository. It
-reloads `watch.toml` when the file changes or is replaced atomically and
-starts or stops children as repositories are added or removed. At startup and
-reload, it reuses an existing graph in the registered data directory. A
-health check every 30 seconds restarts dead watchers.
+By default the daemon starts one `code-review-graph watch` child per
+repository. With `consolidate = true` it writes the whole set to
+`$CRG_HOME/watch-manifest.json` and runs a single `watch --manifest` child,
+whose threads watch every repository in one interpreter: measured 114 MiB for
+four repositories against 212 MiB for four separate children. A repository that
+fails starts again inside that child, and `crg-daemon status` shows it as
+`failed` until then; the health checker restarts the child when it exits. It
+reloads `watch.toml` or the manifest when either changes or is
+replaced atomically and starts or stops watchers as repositories are added or
+removed. At startup and reload, it reuses an existing graph in the registered
+data directory. A health check every 30 seconds restarts dead watchers.
 
 With `discover_worktrees`, startup, configuration reloads, and periodic health checks include
 live linked checkouts found by Git. Explicitly configured checkouts keep their
@@ -972,6 +1014,9 @@ repo_root: str | None
 dry_run: bool = False        # Return a diff without writing files
 max_diff_files: int = 25     # Per-file diffs in a dry run (max 150)
 ```
+A rename is applied all or nothing: if a file cannot be written, the files
+already written are restored, the result is an error naming that file, and the
+`refactor_id` stays valid for a retry.
 
 ### Wiki Tools
 
@@ -987,7 +1032,9 @@ community_name: str
 repo_root: str | None
 max_chars: int = 20000       # Page content returned (max 80000)
 ```
-`total_chars` reports the real page length; `truncated` marks a cut.
+Use the exact community name or its generated slug or filename. Request
+`index.md` for the wiki overview. `total_chars` reports the real page length;
+`truncated` marks a cut.
 
 ### Multi-Repo Tools
 

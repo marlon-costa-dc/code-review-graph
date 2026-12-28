@@ -20,6 +20,7 @@ from code_review_graph.incremental import (
     watch,
 )
 from code_review_graph.postprocessing import run_post_processing
+from tests.test_watch_robustness import FakeObserver, fake_registry
 
 
 def _recording_refresh(results: list[dict]):
@@ -50,14 +51,14 @@ def test_startup_reconciliation_keeps_the_watch_running(tmp_path):
     try:
         with (
             patch("code_review_graph.embeddings.get_provider") as get_provider,
-            patch("watchdog.observers.Observer") as observer,
+            fake_registry(FakeObserver()) as observer,
         ):
             watch(
                 tmp_path, store, on_files_updated=_recording_refresh(results), stop_event=stop
             )
         get_provider.assert_not_called()
         assert [result.get("embeddings_refresh_skipped") for result in results] == [True]
-        observer.return_value.start.assert_called_once()
+        assert observer.started
     finally:
         store.close()
 

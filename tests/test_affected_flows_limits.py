@@ -221,8 +221,8 @@ class TestMinimalProjection(_FlowFixture):
 def test_affected_flows_empty_result_includes_truncated(monkeypatch, tmp_path):
     store = MagicMock()
     monkeypatch.setattr(
-        "code_review_graph.tools.review._get_store",
-        lambda _root: (store, tmp_path),
+        "code_review_graph.tools.review._get_store_for_read",
+        lambda _root, **_kwargs: (store, tmp_path, None),
     )
 
     result = get_affected_flows_func(changed_files=[], repo_root=str(tmp_path))

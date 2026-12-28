@@ -27,6 +27,7 @@ _EDGE_COLUMNS = (
     "kind", "source_qualified", "target_qualified", "file_path", "line",
     "extra", "confidence", "confidence_tier", "target_resolution",
 )
+_PAYLOAD_DIGEST_BATCH = 256
 _SCHEMA = (
     """CREATE TABLE IF NOT EXISTS crg_generation_payloads (
         id INTEGER PRIMARY KEY, digest BLOB NOT NULL UNIQUE, data TEXT NOT NULL
@@ -139,6 +140,33 @@ def bind_manifest(conn: Connection, root: Path, ref: str, digest: str, paths: in
         )
 
 
+def _payload_ids(conn: Connection, digests: tuple[bytes, ...]) -> dict[bytes, int]:
+    bind = ", ".join("?" for _ in digests)
+    return dict(conn.execute(
+        f"SELECT digest, id FROM crg_generation_payloads WHERE digest IN ({bind})",
+        digests,
+    ))
+
+
+def _write_members(
+    conn: Connection, generation: int, records: list[tuple[bytes, int]], payloads: dict[bytes, str],
+) -> None:
+    for offset in range(0, len(records), _PAYLOAD_DIGEST_BATCH):
+        batch = records[offset:offset + _PAYLOAD_DIGEST_BATCH]
+        ids = _payload_ids(conn, tuple(digest for digest, _ in batch))
+        missing = tuple(digest for digest, _ in batch if digest not in ids)
+        if missing:
+            conn.executemany(
+                "INSERT OR IGNORE INTO crg_generation_payloads (digest, data) VALUES (?, ?)",
+                ((digest, payloads[digest]) for digest in missing),
+            )
+            ids.update(_payload_ids(conn, missing))
+        conn.executemany(
+            "INSERT INTO crg_generation_members VALUES (?, ?, ?)",
+            ((generation, ids[digest], count) for digest, count in batch),
+        )
+
+
 def publish(
     conn: Connection, root: Path, ref: str, head: str, built_at: str,
     *, seeded_generation: int | None = None,
@@ -156,8 +184,9 @@ def publish(
         ).fetchone()[0]
     else:
         counts, payloads = _payloads(conn, root)
+        records = sorted(counts.items())
         digest = hashlib.sha256(b"crg-graph-rows-v1\0")
-        for payload, count in sorted(counts.items()):
+        for payload, count in records:
             digest.update(payload)
             digest.update(count.to_bytes(8, "big"))
         key = digest.digest()
@@ -168,15 +197,9 @@ def publish(
             generation = conn.execute(
                 "INSERT INTO crg_graph_generations (digest) VALUES (?)", (key,),
             ).lastrowid
-            conn.executemany(
-                "INSERT OR IGNORE INTO crg_generation_payloads (digest, data) VALUES (?, ?)",
-                payloads.items(),
-            )
-            conn.executemany(
-                "INSERT INTO crg_generation_members "
-                "SELECT ?, id, ? FROM crg_generation_payloads WHERE digest=?",
-                ((generation, count, payload) for payload, count in counts.items()),
-            )
+            if generation is None:
+                raise RuntimeError(f"SQLite returned no id for the new generation of {root}")
+            _write_members(conn, generation, records, payloads)
         else:
             generation = row[0]
     conn.execute(
@@ -201,13 +224,32 @@ def publish(
                 "DELETE FROM crg_graph_input_bindings WHERE checkout=? AND ref=?",
                 (checkout, ref),
             )
-        conn.execute(
-            "INSERT OR IGNORE INTO crg_generation_unbound "
-            "SELECT ?, ? WHERE NOT EXISTS "
-            "(SELECT 1 FROM crg_generation_bindings WHERE generation_id=?)",
-            (previous[0], time.time(), previous[0]),
-        )
+        _retire(conn, previous[0])
     return key.hex()
+
+
+def _retire(conn: Connection, generation: int) -> None:
+    """Collect a replaced generation once no branch or worktree binds it."""
+    if conn.execute(
+        "SELECT 1 FROM crg_generation_bindings WHERE generation_id=?", (generation,),
+    ).fetchone():
+        return
+    # Adjacent generations usually share nearly every payload. Only retain
+    # IDs that will lose their last reference when this generation is removed.
+    orphans = conn.execute(
+        "SELECT old.payload_id FROM crg_generation_members AS old "
+        "WHERE old.generation_id=? AND NOT EXISTS ("
+        "SELECT 1 FROM crg_generation_members AS other "
+        "WHERE other.payload_id=old.payload_id AND other.generation_id<>old.generation_id)",
+        (generation,),
+    ).fetchall()
+    for table, column in (
+        ("crg_generation_members", "generation_id"),
+        ("crg_generation_unbound", "generation_id"),
+        ("crg_graph_generations", "id"),
+    ):
+        conn.execute(f"DELETE FROM {table} WHERE {column}=?", (generation,))
+    conn.executemany("DELETE FROM crg_generation_payloads WHERE id=?", orphans)
 
 
 def _binding(conn: Connection, root: Path, ref: str) -> tuple[int, str, str]:
@@ -280,6 +322,20 @@ def reference_has_vectors(conn: Connection, root: Path, ref: str) -> bool:
     return conn.execute(
         "SELECT 1 FROM crg_generation_projection_vectors WHERE checkout=? AND ref=? LIMIT 1",
         (_checkout_key(root), ref),
+    ).fetchone() is not None
+
+
+def generation_has_nodes_for_language(conn: Connection, generation: int, language: str) -> bool:
+    """Check a generation's language without materializing a checkout."""
+    language_index = _NODE_COLUMNS.index("language")
+    return conn.execute(
+        f"""
+        SELECT 1 FROM crg_generation_members m
+        JOIN crg_generation_payloads p ON p.id=m.payload_id
+        WHERE m.generation_id=? AND json_extract(p.data, '$[0]')=?
+          AND json_extract(p.data, '$[1][{language_index}]')=? LIMIT 1
+        """,
+        (generation, "nodes", language),
     ).fetchone() is not None
 
 
@@ -357,7 +413,9 @@ def _publish_vector_projection(conn: Connection, checkout: bytes, ref: str) -> N
         )
 
 
-def publish_projections(conn: Connection, root: Path, ref: str) -> None:
+def publish_projections(
+    conn: Connection, root: Path, ref: str, *, communities_only: bool = False,
+) -> None:
     """Record the native search and flow state for the just-published binding."""
     conn.execute("""
         CREATE TABLE IF NOT EXISTS crg_generation_projections (
@@ -377,12 +435,20 @@ def publish_projections(conn: Connection, root: Path, ref: str) -> None:
         "ON crg_generation_projection_vectors(payload_id)",
     )
     checkout = _checkout_key(root)
-    _publish_vector_projection(conn, checkout, ref)
+    if not communities_only:
+        _publish_vector_projection(conn, checkout, ref)
+    level = conn.execute(
+        "SELECT value FROM metadata WHERE key='postprocess_level'",
+    ).fetchone()
+    # Rows published without post-processing carry no derived data: their
+    # flows and communities describe an older graph and may name deleted nodes.
+    derived = not (level and level[0] == "none")
     names = dict(conn.execute("SELECT id, qualified_name FROM nodes"))
     flows = []
     for row in conn.execute(
         "SELECT id, name, entry_point_id, depth, node_count, file_count, "
-        "criticality, path_json, created_at, updated_at FROM flows ORDER BY id",
+        "criticality, path_json, created_at, updated_at FROM flows "
+        "WHERE ? ORDER BY id", (derived,),
     ):
         flow = list(row)
         path = json.loads(flow[7])
@@ -393,24 +459,22 @@ def publish_projections(conn: Connection, root: Path, ref: str) -> None:
         flows.append(flow)
     communities = [list(row) for row in conn.execute(
         "SELECT id, name, level, parent_id, cohesion, size, dominant_language, "
-        "description, created_at FROM communities ORDER BY id",
+        "description, created_at FROM communities WHERE ? ORDER BY id", (derived,),
     )]
     members = [list(row) for row in conn.execute(
         "SELECT community_id, qualified_name FROM nodes "
-        "WHERE community_id IS NOT NULL ORDER BY qualified_name",
+        "WHERE ? AND community_id IS NOT NULL ORDER BY qualified_name", (derived,),
     )]
     detector = conn.execute(
-        "SELECT value FROM metadata WHERE key='community_detector'",
-    ).fetchone()
-    fts = conn.execute(
-        "SELECT value FROM metadata WHERE key='postprocess_level'",
+        "SELECT value FROM metadata WHERE ? AND key='community_detector'", (derived,),
     ).fetchone()
     conn.execute(
         "INSERT INTO crg_generation_projections VALUES (?, ?, ?) "
-        "ON CONFLICT(checkout, ref) DO UPDATE SET data=excluded.data",
-        (_checkout_key(root), ref, json.dumps(
+        "ON CONFLICT(checkout, ref) DO UPDATE SET data=excluded.data "
+        "WHERE data IS NOT excluded.data",
+        (checkout, ref, json.dumps(
             {
-                "flows": flows, "fts": bool(fts and fts[0] in ("full", "minimal")),
+                "flows": flows, "fts": bool(level and level[0] in ("full", "minimal")),
                 "communities": communities, "community_members": members,
                 "community_detector": detector[0] if detector else None,
             },
@@ -613,55 +677,50 @@ def prune(
         "SELECT 1 FROM sqlite_schema WHERE name='crg_generation_unbound'",
     ).fetchone():
         return 0, 0, 0
-    active = conn.execute("""
-        SELECT COALESCE(SUM(length(CAST(p.data AS BLOB))), 0)
-        FROM crg_generation_payloads p WHERE EXISTS (
-            SELECT 1 FROM crg_generation_members m JOIN crg_generation_bindings b
-            USING (generation_id) WHERE m.payload_id=p.id
-        )
-    """).fetchone()[0]
-    budget = min(max_bytes, active * percent // 100) if days else 0
-    # Count references exclusively in dead generations. A payload shared
-    # with any active generation cannot contribute to reclaimed bytes.
-    exclusive = {
-        payload: [size, count]
-        for payload, size, count in conn.execute("""
-            SELECT p.id, length(CAST(p.data AS BLOB)), count(*)
-            FROM crg_generation_payloads p JOIN crg_generation_members m ON m.payload_id=p.id
-            WHERE NOT EXISTS (
-                SELECT 1 FROM crg_generation_members live JOIN crg_generation_bindings b
-                USING (generation_id) WHERE live.payload_id=p.id
-            )
-            GROUP BY p.id
-        """)
-    }
-    remaining = sum(value[0] for value in exclusive.values())
-    cutoff = time.time() - days * 86400
-    victims = []
-    payloads = []
-    reclaimed = 0
-    for generation, since in conn.execute("""
-        SELECT u.generation_id, u.since FROM crg_generation_unbound u
-        WHERE NOT EXISTS (
-            SELECT 1 FROM crg_generation_bindings b WHERE b.generation_id=u.generation_id
-        ) ORDER BY u.since, u.generation_id
-    """):
-        if days and percent and max_bytes and since > cutoff and remaining <= budget:
-            break
-        victims.append((generation,))
-        for (payload,) in conn.execute(
-            "SELECT payload_id FROM crg_generation_members WHERE generation_id=?", (generation,),
-        ):
-            if payload in exclusive:
-                size_and_count = exclusive[payload]
-                size_and_count[1] -= 1
-                if size_and_count[1] == 0:
-                    remaining -= size_and_count[0]
-                    reclaimed += size_and_count[0]
-                    payloads.append((payload,))
-    if apply:
-        for table in ("crg_generation_members", "crg_generation_unbound"):
-            conn.executemany(f"DELETE FROM {table} WHERE generation_id=?", victims)
-        conn.executemany("DELETE FROM crg_graph_generations WHERE id=?", victims)
-        conn.executemany("DELETE FROM crg_generation_payloads WHERE id=?", payloads)
-    return len(victims), reclaimed, budget
+    # Claim each payload once: live references first, then untracked generations,
+    # then candidates in reverse eviction order. Its owner is the last reference
+    # that would disappear. Multiple bindings and multiplicities cost no extra bytes.
+    generations = conn.execute("""
+        SELECT g.id, u.since, EXISTS (
+            SELECT 1 FROM crg_generation_bindings b WHERE b.generation_id=g.id
+        ) AS bound FROM crg_graph_generations g
+        LEFT JOIN crg_generation_unbound u ON u.generation_id=g.id
+        ORDER BY bound DESC, u.since IS NULL DESC, u.since DESC, g.id DESC
+    """).fetchall()
+    conn.execute("CREATE TEMP TABLE crg_prune_owner (payload INTEGER PRIMARY KEY, owner INTEGER)")
+    try:
+        conn.executemany("""
+            INSERT OR IGNORE INTO temp.crg_prune_owner
+            SELECT payload_id, ? FROM crg_generation_members WHERE generation_id=?
+        """, ((None if bound else generation, generation) for generation, _, bound in generations))
+        conn.execute("CREATE INDEX temp.crg_prune_by_owner ON crg_prune_owner(owner)")
+        sizes = dict(conn.execute("""
+            SELECT o.owner, SUM(length(CAST(p.data AS BLOB))) FROM temp.crg_prune_owner o
+            JOIN crg_generation_payloads p ON p.id=o.payload GROUP BY o.owner
+        """))
+        active = sizes.pop(None, 0)
+        budget = min(max_bytes, active * percent // 100) if days else 0
+        remaining = sum(sizes.values())
+        cutoff = time.time() - days * 86400
+        victims = []
+        reclaimed = 0
+        for generation, since, bound in reversed(generations):
+            if bound or since is None:
+                continue
+            if days and percent and max_bytes and since > cutoff and remaining <= budget:
+                break
+            victims.append((generation,))
+            size = sizes.get(generation, 0)
+            reclaimed += size
+            remaining -= size
+        if apply:
+            for table in ("crg_generation_members", "crg_generation_unbound"):
+                conn.executemany(f"DELETE FROM {table} WHERE generation_id=?", victims)
+            conn.executemany("DELETE FROM crg_graph_generations WHERE id=?", victims)
+            conn.executemany("""
+                DELETE FROM crg_generation_payloads WHERE id IN
+                (SELECT payload FROM temp.crg_prune_owner WHERE owner=?)
+            """, victims)
+        return len(victims), reclaimed, budget
+    finally:
+        conn.execute("DROP TABLE temp.crg_prune_owner")

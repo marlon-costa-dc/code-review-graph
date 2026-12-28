@@ -82,7 +82,7 @@ def parse_detail_sections(value: str) -> tuple[str, ...]:
     raises :class:`ValueError` naming it, so a typo in a workflow fails
     loudly instead of quietly dropping a section.
     """
-    names = [part.strip().lower() for part in str(value).split(",") if part.strip()]
+    names = [part.strip().lower() for part in value.split(",") if part.strip()]
     unknown = [name for name in names if name != "all" and name not in DETAIL_SECTIONS]
     if unknown:
         raise ValueError(
@@ -273,7 +273,7 @@ def _language_family(language: str) -> str:
 
 
 def _is_test(node: GraphNode) -> bool:
-    return bool(node.is_test) or node.kind == "Test"
+    return node.is_test or node.kind == "Test"
 
 
 def _coupling(store: GraphStore, changed: list[GraphNode]) -> dict[str, Any]:
