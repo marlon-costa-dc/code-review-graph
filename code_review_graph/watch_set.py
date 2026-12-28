@@ -162,7 +162,10 @@ def wait_ready(repo: Path, timeout: int) -> dict[str, str]:
         if not path.is_file():
             return None
         try:
-            with GraphStore(path, checkout=root, read_only=True) as store:
+            with (
+                GraphStore(path, checkout=root, read_only=True, view_seed=False) as store,
+                store.read_snapshot(strict=True),
+            ):
                 branch, head = _git_branch_info(root)
                 if (
                     head and store.get_metadata(BUILD_STATE_KEY) == BUILD_COMPLETE
@@ -555,6 +558,36 @@ def watch_set(
         watcher.thread.start()
         watchers[target.repo] = watcher
         logger.info("Watching %s (graph %s)", target.repo, target.data_dir)
+
+    def start_shared(targets: list[WatchTarget], path: Path) -> None:
+        # Opening a writable store can migrate both the file and its checkout
+        # schema. Finish every open under the native writer lock before any
+        # of these observers can queue a write or spawn parser workers.
+        opened: dict[WatchTarget, GraphStore] = {}
+        lock = WriteLock(path)
+        if not _wait_for_watch_write_lock(lock, stopping):
+            return
+        try:
+            try:
+                for target in targets:
+                    if stopping.is_set():
+                        return
+                    try:
+                        opened[target] = GraphStore(path, checkout=target.repo, view_seed=False)
+                    except Exception as exc:
+                        raise RuntimeError(
+                            f"watch for {target.repo} failed to open {path}",
+                        ) from exc
+            finally:
+                lock.release()
+            for target in targets:
+                if stopping.is_set():
+                    return
+                start(target, opened[target])
+                del opened[target]
+        finally:
+            for store in opened.values():
+                store.close()
 
     def raise_failure(watcher: _Watcher) -> None:
         if watcher.failure is not None:

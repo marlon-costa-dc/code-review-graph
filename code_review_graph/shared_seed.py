@@ -35,7 +35,7 @@ from .shared_sqlite import CheckoutConnection
 
 _SEED_METADATA = (
     _CPP_IDENTITY_METADATA_KEY, _CSHARP_IDENTITY_METADATA_KEY, _NESTED_SCOPE_METADATA_KEY,
-    "last_updated", "last_build_type", "postprocess_level",
+    "last_updated", "last_build_type", "postprocess_level", "community_detector",
 )
 logger = logging.getLogger(__name__)
 

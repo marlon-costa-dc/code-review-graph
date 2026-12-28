@@ -1611,7 +1611,6 @@ def test_exact_shared_seed_inherits_published_vector_payload(tmp_path, openai_lo
     assert search["results"][0]["name"] == "inherited"
     assert len(requests) == 2
 
-
 def test_shared_manifest_initializes_existing_and_cold_embedding_indices(
     tmp_path, openai_loopback_server,
 ):
