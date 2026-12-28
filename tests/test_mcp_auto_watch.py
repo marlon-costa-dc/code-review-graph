@@ -4,14 +4,16 @@ from __future__ import annotations
 
 import subprocess
 import threading
-from unittest.mock import ANY, Mock, patch
+from unittest.mock import ANY, Mock
 
 import pytest
 
 from code_review_graph import incremental
 from code_review_graph import main as crg_main
+from code_review_graph.errors import GraphStoreError
 from code_review_graph.graph import GraphStore
 from code_review_graph.postprocessing import run_post_processing
+from tests.test_watch_robustness import FakeObserver, fake_registry
 
 
 @pytest.fixture(autouse=True)
@@ -69,6 +71,21 @@ def test_start_watch_thread_forwards_callback_to_watch(tmp_path, monkeypatch):
             thread.join(timeout=5)
 
 
+@pytest.mark.parametrize(
+    "failure",
+    [RuntimeError("no observer"), GraphStoreError("deleted"), PermissionError("closed folder")],
+)
+def test_the_end_of_an_auto_watch_is_logged(tmp_path, monkeypatch, caplog, failure):
+    monkeypatch.setattr(incremental, "watch", Mock(side_effect=failure))
+
+    with GraphStore(tmp_path / "graph.db") as store:
+        thread = incremental.start_watch_thread(tmp_path, store)
+        assert thread is not None
+        thread.join(timeout=5)
+
+    assert f"Auto-watch for {tmp_path} stopped: {failure}" in caplog.text
+
+
 def test_main_auto_watch_reconciliation_keeps_fts_consistent(tmp_path, monkeypatch):
     """Use real MCP wiring and startup reconciliation, with no native OS observer."""
     repo = tmp_path / "repo"
@@ -118,9 +135,9 @@ def test_main_auto_watch_reconciliation_keeps_fts_consistent(tmp_path, monkeypat
 
     monkeypatch.setattr(crg_main, "start_watch_thread", start_and_join)
     monkeypatch.setattr(crg_main.mcp, "run", Mock())
-    with patch("watchdog.observers.Observer") as observer:
+    with fake_registry(FakeObserver()) as observer:
         crg_main.main(repo_root=str(repo), auto_watch=True)
-    observer.return_value.start.assert_called_once_with()
+    assert observer.started
 
     with GraphStore(db_path) as store:
         assert "gammaHelper" in {node.name for node in store.get_nodes_by_file(str(source))}
@@ -145,8 +162,6 @@ def test_main_auto_watch_reconciliation_keeps_fts_consistent(tmp_path, monkeypat
 def test_mcp_auto_watch_event_batches_keep_fts_consistent(tmp_path, monkeypatch):
     """MCP's callback must sync real FTS after each post-startup event batch."""
     from watchdog.events import FileCreatedEvent, FileDeletedEvent, FileModifiedEvent
-
-    from tests.test_watch_robustness import FakeObserver
 
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -250,6 +265,6 @@ def test_mcp_auto_watch_event_batches_keep_fts_consistent(tmp_path, monkeypatch)
 
     monkeypatch.setattr(crg_main, "start_watch_thread", capture_thread)
     monkeypatch.setattr(crg_main.mcp, "run", exercise_batches)
-    with patch("watchdog.observers.Observer", return_value=observer):
+    with fake_registry(observer):
         crg_main.main(repo_root=str(repo), auto_watch=True)
     assert observer.stopped

@@ -29,13 +29,18 @@ from ..constants import normalize_file_path
 from ..errors import GraphStoreError
 from ..graph import GraphStore
 from ..incremental import (
+    _CPP_COLD_BUILD_SENTINEL,
+    _CPP_FULL_BUILD_SENTINEL,
+    _CPP_IDENTITY_PENDING_KEY,
     VERIFIED_FILE_COUNT_KEY,
     _check_watch_cancelled,
     _git_branch_info,
     _prepare_db_path,
     _raise_watch_postprocess_warnings,
     _raise_watch_update_errors,
+    _WatchPublicationSupersededError,
     collect_all_files,
+    cpp_identity_needs_update,
     detect_vcs,
     follow_symlinks_enabled,
     full_build,
@@ -46,7 +51,13 @@ from ..incremental import (
 )
 from ..locking import WriteLock, write_lock_path
 from ..postprocessing import populate_signatures
-from ..shared_seed import SEED_PROFILE_KEY, seed_checkout
+from ..shared_seed import (
+    SEED_PROFILE_KEY,
+    SEEDED_FROM_KEY,
+    SeedUnavailableError,
+    record_seed_origin,
+    seed_checkout,
+)
 from ..shared_sqlite import CheckoutConnection, shared_database
 from ._common import _get_store, _resolve_root
 
@@ -55,19 +66,27 @@ _UPDATE_REQUIRES_GRAPH = "incremental update requires an existing graph; run bui
 logger = logging.getLogger(__name__)
 
 
+# The settings that change what a build stores. Anything else (timeouts,
+# credentials, paths, a host's own variables) leaves the index identical, so
+# it must not split refresh cooperation or seed compatibility.
+_INDEX_ENVIRONMENT = (
+    "CRG_RECURSE_SUBMODULES", "CRG_MAX_FOLLOWED_FILES",
+    "CRG_DISABLE_ENRICHMENT", "CRG_ENABLE_ENRICHMENT",
+    "CRG_MODULE_SCAN_DEPTH", "CRG_MODULE_SCAN_MAX_DIRS", "CRG_NESTED_OUTPUT_SCAN",
+    "CRG_DEPENDENT_HOPS", "CRG_LEIDEN_SEED", "CRG_EMBEDDING_MODEL",
+    "CRG_OPENAI_BASE_URL", "CRG_OPENAI_MODEL", "CRG_OPENAI_DIMENSION",
+    "CRG_OPENAI_DOCUMENT_PREFIX", "CRG_VOYAGE_BASE_URL", "CRG_VOYAGE_MODEL",
+    "CRG_VOYAGE_OUTPUT_DIMENSION", "CRG_VOYAGE_OUTPUT_DTYPE",
+)
+
+
 def _refresh_profile(
     full: bool, base: str | None, postprocess: str, recurse: bool | None,
     enrich: bool | None, follow: bool | None,
 ) -> tuple[Any, ...]:
     return (
         full, base, postprocess, recurse, enrich, follow_symlinks_enabled(follow),
-        tuple(sorted((key, value) for key, value in os.environ.items()
-                     if key.startswith("CRG_") and key not in {
-                         "CRG_REPO_ROOT", "CRG_PARSE_EXECUTOR", "CRG_SERIAL_PARSE",
-                         "CRG_PARSE_WORKERS", "CRG_FOLLOW_SYMLINKS",
-                         "CRG_DATA_DIR", "CRG_HOME", "CRG_WATCH_HEALTH_INTERVAL",
-                         "CRG_WATCH_HEALTH_STALE",
-                     })),
+        tuple((key, os.environ[key]) for key in _INDEX_ENVIRONMENT if key in os.environ),
     )
 
 
@@ -83,13 +102,23 @@ class _RefreshInputs(NamedTuple):
 def _publish_refresh(
     store: GraphStore, inputs: _RefreshInputs, result: dict[str, Any],
 ) -> None:
+    if cpp_identity_needs_update(store):
+        raise GraphStoreError("C++ identity migration is incomplete")
     if store.checkout is not None:
         result["generation_sha256"] = store.publish_generation(
             *inputs.anchor, seeded_generation=result.pop("seeded_generation", None),
         )
+        record_seed_origin(store, store.checkout)
         store.record_graph_inputs(inputs.manifest_sha256, inputs.paths, *inputs.anchor)
         result["input_manifest_sha256"] = inputs.manifest_sha256
         store.set_metadata(SEED_PROFILE_KEY, inputs.seed_profile)
+        # Later refreshes replace the record, so the seed peer lives with the graph.
+        if result.get("seeded_from"):
+            store.set_metadata(SEEDED_FROM_KEY, result["seeded_from"])
+        elif result.get("build_type") == "full":
+            store.set_metadata(SEEDED_FROM_KEY, "")
+        elif seeded_from := store.get_metadata(SEEDED_FROM_KEY):
+            result["seeded_from"] = seeded_from
     store.set_metadata(REFRESH_REQUEST_KEY, json.dumps({
         "request": inputs.request, "result": result, "finished": time.time_ns(),
     }))
@@ -97,46 +126,83 @@ def _publish_refresh(
 
 def refresh_shared_watch(
     root: Path, store: GraphStore, follow: bool | None, callback,
-    *, initialize_embeddings: bool = False,
+    *, initialize_embeddings: bool = False, preferred: Path | None = None,
 ) -> None:
     """Publish a watcher update while the caller holds the shared writer lock."""
     profile = _refresh_profile(False, None, "full", None, None, follow)
     request = _refresh_request(root, None, follow, profile)
     base = store.get_metadata("git_head_sha")
-    cold = not base and not store.get_metadata("last_build_type")
-    with store.refresh(bulk=cold):
-        if (completed := store.get_metadata(REFRESH_REQUEST_KEY)) and (
-            json.loads(completed)["request"] == request.request
-            and store.get_metadata(SEED_PROFILE_KEY) == request.seed_profile
-        ):
-            prior = json.loads(completed)
-            if initialize_embeddings and callback is not None:
-                from ..embeddings import has_embeddings
+    sentinel = store.get_metadata(_CPP_IDENTITY_PENDING_KEY)
+    cold = (sentinel == _CPP_COLD_BUILD_SENTINEL
+            or (not base and not store.get_metadata("last_build_type")))
+    indexed = {} if cold else store.get_file_hashes()
+    requested_paths = {normalize_file_path(root / path): path for path in request.files}
+    missing = [requested_paths[path] for path in requested_paths if path not in indexed]
+    build_state = read_build_state(store)
+    if sentinel == _CPP_FULL_BUILD_SENTINEL:
+        raise SeedUnavailableError(
+            f"Full build was interrupted for {root}; run an explicit full build",
+        )
+    # Check reuse before opening a write transaction, which materializes virtual seeds.
+    completed = store.get_metadata(REFRESH_REQUEST_KEY)
+    reusable = bool(
+        not cold
+        and not missing
+        and build_state != BUILD_IN_PROGRESS
+        and (callback is None or build_state != POSTPROCESS_PENDING)
+        and not cpp_identity_needs_update(store)
+        and completed
+        and json.loads(completed)["request"] == request.request
+        and store.get_metadata(SEED_PROFILE_KEY) == request.seed_profile
+        and all(Path(path).is_file() for path in indexed.keys() - requested_paths.keys())
+    )
+    if reusable:
+        from ..embeddings import has_embeddings
 
-                if not has_embeddings(store):
-                    postprocess = callback(store, embeddings_only=True)
-                    _raise_watch_postprocess_warnings(postprocess)
-                    _check_watch_cancelled()
-                    if postprocess.get("embeddings_refreshed"):
-                        _publish_refresh(store, request, {**prior["result"], **postprocess})
+        if not (initialize_embeddings and callback is not None and not has_embeddings(store)):
+            return
+    with store.refresh(bulk=cold):
+        if reusable and completed is not None and callback is not None:
+            prior = json.loads(completed)
+            postprocess = callback(store, embeddings_only=True)
+            _raise_watch_postprocess_warnings(postprocess)
+            _check_watch_cancelled()
+            if postprocess.get("embeddings_refreshed"):
+                _publish_refresh(store, request, {**prior["result"], **postprocess})
             return
         store.invalidate_refresh()
         seeded, moved = None, False
         if cold:
-            if callback is not None:
-                seeded = seed_checkout(
-                    store, profile=request.seed_profile, files=request.files,
-                    head=request.anchor[1], manifest=request.manifest_sha256,
-                )
+            seeded = seed_checkout(
+                store, profile=request.seed_profile, files=request.files,
+                head=request.anchor[1], manifest=request.manifest_sha256,
+                preferred=preferred, admission=True,
+            )
+            if seeded is not None:
+                # Lineage is a fact of the stored graph, recorded even when no
+                # callback publishes this refresh; later refreshes report it.
+                store.set_metadata(SEEDED_FROM_KEY, seeded["seeded_from"])
             result = seeded if seeded is not None else full_build(
                 root, store, follow_symlinks=follow,
             )
         else:
-            result = incremental_update(root, store, base=base or "HEAD", follow_symlinks=follow)
+            result = incremental_update(
+                root, store, base=base or "HEAD", follow_symlinks=follow,
+                inventory_additions=missing,
+            )
         _raise_watch_update_errors(result, "shared refresh")
+        if cpp_identity_needs_update(store):
+            raise GraphStoreError("C++ identity migration is incomplete")
         _check_watch_cancelled()
+        seeded_pending = result.pop("postprocess_pending", False)
+        if seeded is not None:
+            rows_changed = seeded_pending or bool(seeded["changed_files"])
+        else:
+            rows_changed = cold or bool(
+                result["files_updated"] or result.get("stale_files_removed")
+            )
         if callback is not None:
-            if seeded is None:
+            if seeded is None or seeded_pending:
                 _raise_watch_postprocess_warnings(callback(store))
             elif seeded["changed_files"]:
                 affected = seeded["changed_files"] + seeded["dependent_files"]
@@ -152,15 +218,68 @@ def refresh_shared_watch(
                     _raise_watch_postprocess_warnings(callback(store, embeddings_only=True))
             store.set_metadata("postprocess_level", "full")
             store.set_metadata(BUILD_STATE_KEY, BUILD_COMPLETE)
-            if request == _refresh_request(root, None, follow, profile):
-                result.update(status="ok", build_type="incremental", base_resolved=base)
-                _publish_refresh(store, request, result)
-            elif seeded is not None:
-                # The seed is kept unpublished; the retry below brings it to
-                # the moved checkout incrementally. Failing here ended the
-                # watch for every repository a manifest names.
-                logger.warning("Checkout changed during seed refresh, re-reconciling: %s", root)
-                moved = True
+            result.update(status="ok", build_type="incremental", base_resolved=base)
+        elif rows_changed:
+            # The stored rows are whole and still publishable, but nothing
+            # derived from them ran: record that, so no reader takes it as full.
+            store.set_metadata("postprocess_level", "none")
+            store.set_metadata(BUILD_STATE_KEY, POSTPROCESS_PENDING)
+            result.update(
+                status="ok", build_type="incremental", base_resolved=base,
+                postprocess_level="none",
+            )
+        else:
+            # No row changed, so the derived data stored with them still
+            # holds: keep its level, and a seed keeps its complete peer's.
+            if seeded is not None:
+                store.set_metadata(BUILD_STATE_KEY, BUILD_COMPLETE)
+            result.update(
+                status="ok", build_type="incremental", base_resolved=base,
+                postprocess_level=store.get_metadata("postprocess_level"),
+            )
+        latest = _refresh_request(root, None, follow, profile)
+        # A busy checkout may change while the first reconciliation is running.
+        # Keep its unpublished rows for one catch-up pass under the same lock.
+        # Ref, inventory or parser configuration changes require fresh admission.
+        if (
+            latest != request and not cold and callback is not None
+            and request.seed_profile and latest.seed_profile == request.seed_profile
+            and latest.anchor == request.anchor and latest.files.keys() == request.files.keys()
+        ):
+            _check_watch_cancelled()
+            # Reconcile stored hashes too: a file may have been edited and
+            # reverted between the two snapshots, yet parsed in between.
+            indexed = store.get_file_hashes()
+            delta = incremental_update(
+                root, store, changed_files=[], follow_symlinks=follow,
+                inventory_additions=[
+                    path for path in latest.files
+                    if normalize_file_path(root / path) not in indexed
+                ],
+            )
+            _raise_watch_update_errors(delta, "shared watch catch-up")
+            _check_watch_cancelled()
+            if delta["files_updated"] or delta.get("stale_files_removed"):
+                affected = delta["changed_files"] + delta["dependent_files"]
+                if delta.get("stale_files_removed") or delta.get("identity_rebuild"):
+                    _raise_watch_postprocess_warnings(callback(store))
+                else:
+                    _raise_watch_postprocess_warnings(callback(
+                        store, changed_files=affected,
+                        entry_point_qns=delta.get("flow_entry_point_qns", ()),
+                    ))
+                store.set_metadata(BUILD_STATE_KEY, BUILD_COMPLETE)
+            for key in ("changed_files", "dependent_files", "flow_entry_point_qns"):
+                result[key] = sorted(set(result.get(key, ())).union(delta.get(key, ())))
+            for key in ("files_updated", "files_parsed", "stale_files_removed"):
+                result[key] = result.get(key, 0) + delta.get(key, 0)
+            request = latest
+            latest = _refresh_request(root, None, follow, profile)
+        if request != latest:
+            raise _WatchPublicationSupersededError(
+                f"Checkout changed during shared watch refresh: {root}"
+            )
+        _publish_refresh(store, request, result)
         _check_watch_cancelled()
     if moved:
         refresh_shared_watch(
@@ -769,9 +888,9 @@ def build_or_update_graph(
         if not lock.acquire(blocking=wait_for_lock):
             return _write_skipped_response(db_path, lock.holder_pid())
         recovery_reason: str | None = None
+        _prepare_db_path(root, db_path)
         if not full_rebuild and not db_path.is_file():
             raise RuntimeError(_UPDATE_REQUIRES_GRAPH)
-        _prepare_db_path(root, db_path)
         store, root = _get_store(
             str(root), db_path=db_path, recover_corrupt=full_rebuild and recover_corrupt
         )
@@ -785,8 +904,12 @@ def build_or_update_graph(
                 same_seed = seed_from is None or seed_from == "auto" or (
                     str(Path(seed_from).expanduser()) == prior["result"].get("seeded_from")
                 )
+                build_state = read_build_state(store)
                 if (
                     same_seed and prior["request"] == request.request
+                    and build_state != BUILD_IN_PROGRESS
+                    and (postprocess == "none" or build_state != POSTPROCESS_PENDING)
+                    and not cpp_identity_needs_update(store)
                     and (store.checkout is None
                          or store.get_metadata(SEED_PROFILE_KEY) == request.seed_profile)
                     and request == _refresh_request(
@@ -805,6 +928,8 @@ def build_or_update_graph(
                     store.set_metadata(REFRESH_REQUEST_KEY, "")
 
             def publish(result: dict[str, Any]) -> dict[str, Any]:
+                if recovery_reason is not None:
+                    result["recovery_reason"] = recovery_reason
                 if store.checkout is not None and (
                     result["status"] != "ok" or result.get("warnings")
                 ):
@@ -821,32 +946,47 @@ def build_or_update_graph(
             if (
                 not full_rebuild and not store.has_nodes()
                 and not store.get_metadata("last_build_type")
+                and store.get_metadata(_CPP_IDENTITY_PENDING_KEY) != _CPP_COLD_BUILD_SENTINEL
             ):
                 raise RuntimeError(_UPDATE_REQUIRES_GRAPH)
 
-            if seed_from is not None:
+            # Every build of an empty shared checkout tries a peer first;
+            # seed_checkout leaves a non-empty checkout to the build below.
+            seed_source = seed_from if seed_from is not None else (
+                "auto" if store.checkout is not None and request is not None else None
+            )
+            if seed_source is not None:
                 if store.checkout is None or request is None:
                     raise GraphStoreError("A shared checkout seed requires CRG_SHARED_DB")
                 seeded = seed_checkout(
                     store, profile=request.seed_profile, files=request.files,
                     head=request.anchor[1], manifest=request.manifest_sha256,
-                    source=seed_from, enrich=enrich,
+                    source=seed_source, enrich=enrich,
                 )
                 if seeded is not None:
                     _raise_watch_update_errors(seeded, "seed refresh")
+                    if cpp_identity_needs_update(store):
+                        raise GraphStoreError("C++ identity migration is incomplete")
                     seeded.update(
                         status="ok", build_type="seed", postprocess_level=postprocess,
                         summary=(f"Seeded from {seeded['seeded_from']}; "
                                  f"re-parsed {seeded['files_parsed']} files."),
                     )
-                    if seeded["changed_files"]:
+                    pending = seeded.pop("postprocess_pending", False)
+                    flow_entries = seeded.pop("flow_entry_point_qns", None)
+                    if seeded["changed_files"] or pending:
+                        # A pending peer owes derived data across the whole graph,
+                        # so nothing incremental may stand in for the full pass.
                         warnings = _run_postprocess(
                             store, seeded, postprocess, full_rebuild=False,
-                            changed_files=seeded["changed_files"] + seeded["dependent_files"],
+                            changed_files=None if pending else (
+                                seeded["changed_files"] + seeded["dependent_files"]
+                            ),
                             repo_root=str(root), embedding_provider=embedding_provider,
                             embedding_model=embedding_model,
-                            entry_point_qns=seeded.pop("flow_entry_point_qns", None),
-                            communities_were_affected=seeded["communities_were_affected"],
+                            entry_point_qns=None if pending else flow_entries,
+                            communities_were_affected=not pending
+                            and seeded["communities_were_affected"],
                         )
                         _raise_watch_postprocess_warnings({"warnings": warnings})
                     store.set_metadata(BUILD_STATE_KEY, BUILD_COMPLETE)
@@ -861,10 +1001,15 @@ def build_or_update_graph(
             # over a half-derived graph. Preserve the visible incomplete marker,
             # but only rebuild source files when storage itself was interrupted.
             interrupted = build_was_interrupted(store)
-            if not graph_contents_are_complete(read_build_state(store)) and not full_rebuild:
-                logger.warning(
-                    "Previous build stopped before all source files were stored; rebuilding"
-                )
+            cpp_migration = cpp_identity_needs_update(store)
+            sentinel = store.get_metadata(_CPP_IDENTITY_PENDING_KEY)
+            if not full_rebuild and sentinel == _CPP_FULL_BUILD_SENTINEL:
+                raise GraphStoreError("Full build was interrupted; run an explicit full build")
+            missing_source_rows = not graph_contents_are_complete(read_build_state(store))
+            if not full_rebuild and (
+                sentinel == _CPP_COLD_BUILD_SENTINEL
+                or (missing_source_rows and not store.get_metadata("last_build_type"))
+            ):
                 full_rebuild = True
 
             # An automatic (base is None) incremental update resolves its diff base
@@ -878,15 +1023,22 @@ def build_or_update_graph(
                         "incremental update has no usable Git base; run build explicitly"
                     )
 
-            if (
-                not full_rebuild
-                and _should_rebuild_partial_graph(root, store, recurse_submodules)
+            inventory_additions: list[str] = []
+            if not full_rebuild and (
+                missing_source_rows
+                or _should_rebuild_partial_graph(root, store, recurse_submodules)
             ):
-                full_rebuild = True
-                recovery_reason = "partial_graph"
+                indexed = store.get_file_hashes()
+                inventory_additions = [
+                    path for path in collect_all_files(root, recurse_submodules, follow_symlinks)
+                    if normalize_file_path(root / path) not in indexed
+                ]
+                if not missing_source_rows:
+                    recovery_reason = "partial_graph"
 
             previous_state = store.get_metadata(BUILD_STATE_KEY)
-            store.set_metadata(BUILD_STATE_KEY, BUILD_IN_PROGRESS)
+            if not full_rebuild and not cpp_migration:
+                store.set_metadata(BUILD_STATE_KEY, BUILD_IN_PROGRESS)
 
             if full_rebuild:
                 result = full_build(
@@ -908,14 +1060,16 @@ def build_or_update_graph(
                     "base_resolved": None,
                     "summary": summary,
                 }
-                if recovery_reason is not None:
-                    build_result["recovery_reason"] = recovery_reason
+
+                if cpp_identity_needs_update(store):
+                    return publish(build_result)
             else:
                 assert base_resolved is not None
                 try:
                     result = incremental_update(
                         root, store, base=base_resolved, enrich=enrich,
                         follow_symlinks=follow_symlinks,
+                        inventory_additions=inventory_additions,
                     )
                 except RuntimeError as exc:
                     if store.checkout is not None:
@@ -924,7 +1078,7 @@ def build_or_update_graph(
                     # stored; report it the way every other failure is reported.
                     # Nothing was written, so the previous completeness verdict
                     # still holds — do not leave the graph flagged as half built.
-                    if previous_state is not None:
+                    if previous_state is not None and not cpp_migration:
                         store.set_metadata(BUILD_STATE_KEY, previous_state)
                     return {
                         "status": "error",
@@ -937,6 +1091,14 @@ def build_or_update_graph(
                         "postprocess_level": postprocess,
                     }
                 failed = [str(item.get("file", "?")) for item in result["errors"]]
+                if cpp_identity_needs_update(store):
+                    summary = "C++ identity migration is incomplete"
+                    if failed:
+                        summary += f" for: {failed}"
+                    return publish({
+                        **result, "status": "partial", "build_type": "incremental",
+                        "base_resolved": base_resolved, "summary": summary,
+                    })
                 if result["files_updated"] == 0 and not failed and not (
                     postprocess == "full" and store.get_metadata("csharp_flows_dirty") == "1"
                 ):
@@ -950,7 +1112,10 @@ def build_or_update_graph(
                         # a claim that derived data was checked. No source rows
                         # changed, so restore the state that was present before
                         # this no-op update began.
-                        store.set_metadata(BUILD_STATE_KEY, previous_state or "")
+                        if not cpp_migration and not (
+                            missing_source_rows and result.get("freshness_advanced")
+                        ):
+                            store.set_metadata(BUILD_STATE_KEY, previous_state or "")
                         noop_result = {
                             **result,
                             "status": "ok",
@@ -976,10 +1141,9 @@ def build_or_update_graph(
                     # community passes. A pending marker may also mean flows or
                     # communities were interrupted; honor the requested level in
                     # that case so a default update can finish the full repair.
-                    pending = previous_state == POSTPROCESS_PENDING
                     previous_level = store.get_metadata("postprocess_level")
                     upgrade = postprocess == "full" and previous_level in {"none", "minimal"}
-                    repair = pending or upgrade
+                    repair = interrupted or upgrade
                     postprocess_level = postprocess if repair else "minimal"
                     build_result = {
                         **result,
@@ -1062,7 +1226,7 @@ def build_or_update_graph(
             communities_affected = False
             # Internal, and can run to thousands of names: not for the response.
             flow_entry_qns = build_result.pop("flow_entry_point_qns", None)
-            if not full_rebuild and previous_state != POSTPROCESS_PENDING:
+            if not full_rebuild and not interrupted:
                 changed = list(result.get("changed_files") or [])
                 changed.extend(result.get("dependent_files") or [])
                 entry_qns = list(flow_entry_qns or [])
@@ -1220,11 +1384,13 @@ def run_postprocess(
             anchor = _git_branch_info(root) if store.checkout is not None else None
             if anchor is not None and store.historical_ref_for_checkout() is not None:
                 raise RuntimeError("Update this checkout before post-processing")
-            store.invalidate_refresh()
             # Read before anything runs: the stages below rebuild derived data
             # from whatever nodes are stored, and none of them can put back a file
             # the interrupted build never parsed.
             state_before = read_build_state(store)
+            if cpp_identity_needs_update(store):
+                raise GraphStoreError("C++ identities need an update before post-processing")
+            store.invalidate_refresh()
             graph_complete = graph_contents_are_complete(state_before)
 
             try:

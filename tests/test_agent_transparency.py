@@ -112,6 +112,58 @@ class TestLiveHeadProvenance:
         assert "head_matches_build" not in provenance
 
 
+def test_query_graph_mcp_provenance_uses_view_read_before_publish(
+    tmp_path, monkeypatch,
+):
+    root, store = _make_repo(tmp_path)
+    built_a = "a" * 40
+    published_b = "b" * 40
+    _set_build_metadata(store, built_a)
+    store.set_metadata("last_build_type", "full")
+    store.commit()
+    store.close()
+
+    def query_then_publish(**kwargs):
+        result = query_graph(**kwargs)
+        with GraphStore(get_db_path(root), read_only=False) as publisher:
+            _set_build_metadata(publisher, published_b)
+        return result
+
+    monkeypatch.setattr(main_module, "query_graph", query_then_publish, raising=False)
+    result = asyncio.run(main_module.query_graph_tool(
+        "callers_of", "missing::symbol", repo_root=str(root),
+    ))
+
+    assert result["_graph"]["built_at_sha"] == built_a, result
+    with GraphStore(get_db_path(root), read_only=True) as current:
+        assert current.get_metadata("git_head_sha") == published_b
+
+
+def test_query_graph_mcp_without_view_provenance_does_not_stamp_later_view(
+    tmp_path, monkeypatch,
+):
+    root, store = _make_repo(tmp_path)
+    store.set_metadata("last_build_type", "full")
+    store.commit()
+    store.close()
+    published_b = "b" * 40
+
+    def query_then_publish(**kwargs):
+        result = query_graph(**kwargs)
+        with GraphStore(get_db_path(root), read_only=False) as publisher:
+            _set_build_metadata(publisher, published_b)
+        return result
+
+    monkeypatch.setattr(main_module, "query_graph", query_then_publish, raising=False)
+    result = asyncio.run(main_module.query_graph_tool(
+        "callers_of", "missing::symbol", repo_root=str(root),
+    ))
+
+    assert "_graph" not in result
+    with GraphStore(get_db_path(root), read_only=True) as current:
+        assert current.get_metadata("git_head_sha") == published_b
+
+
 def _seed_callers(
     store: GraphStore,
     root: Path,

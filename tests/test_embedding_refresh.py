@@ -8,6 +8,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from code_review_graph import shared_vectors
 from code_review_graph.embeddings import (
     REFRESH_SKIPPED_WARNING,
     EmbeddingStore,
@@ -72,10 +73,8 @@ class TestOrphanCleanup:
         with patch("code_review_graph.embeddings.get_provider", return_value=provider):
             embeddings = EmbeddingStore(graph.db_path, provider="local", model="test-model")
         embeddings.embed_nodes(graph.get_all_nodes(exclude_files=False))
-        embeddings._conn.execute(
-            "INSERT INTO embeddings (qualified_name, vector, text_hash, provider) "
-            "VALUES (?, ?, ?, ?)",
-            ("deleted.py::ghost", b"\x00" * 8, "old", provider.name),
+        shared_vectors.link(
+            embeddings._conn, [("deleted.py::ghost", b"\x00" * 8, "old", provider.name)], (), set(),
         )
         embeddings._conn.commit()
 
@@ -103,10 +102,8 @@ class TestOrphanCleanup:
         graph, _ = _graph_with_function(tmp_path)
         with patch("code_review_graph.embeddings.get_provider", return_value=None):
             embeddings = EmbeddingStore(graph.db_path)
-        embeddings._conn.execute(
-            "INSERT INTO embeddings (qualified_name, vector, text_hash, provider) "
-            "VALUES ('deleted.py::ghost', ?, 'old', 'unknown')",
-            (b"\x00" * 8,),
+        shared_vectors.link(
+            embeddings._conn, [("deleted.py::ghost", b"\x00" * 8, "old", "unknown")], (), set(),
         )
         embeddings._conn.commit()
 
@@ -234,10 +231,9 @@ class TestExplicitRefresh:
         with patch("code_review_graph.embeddings.get_provider", return_value=provider):
             embeddings = EmbeddingStore(graph.db_path, provider="local", model="test-model")
             embeddings.embed_nodes(graph.get_all_nodes(exclude_files=False))
-            embeddings._conn.execute(
-                "INSERT INTO embeddings (qualified_name, vector, text_hash, provider) "
-                "VALUES ('deleted.py::ghost', ?, 'old', ?)",
-                (b"\x00" * 8, provider.name),
+            shared_vectors.link(
+                embeddings._conn, [("deleted.py::ghost", b"\x00" * 8, "old", provider.name)],
+                (), set(),
             )
             embeddings._conn.commit()
             embeddings.close()
@@ -575,16 +571,12 @@ class TestRefreshWiring:
         graph, _ = _graph_with_function(tmp_path)
         with patch("code_review_graph.embeddings.get_provider", return_value=None):
             embeddings = EmbeddingStore(graph.db_path)
-        embeddings._conn.execute(
-            "INSERT INTO embeddings (qualified_name, vector, text_hash, provider) "
-            "VALUES (?, ?, ?, ?)",
-            (
-                f"{(tmp_path / 'module.py').as_posix()}::keep",
-                b"\x00" * 8,
-                "old",
-                "openai:test-model@https://api.example.test/v1",
-            ),
-        )
+        shared_vectors.link(embeddings._conn, [(
+            f"{(tmp_path / 'module.py').as_posix()}::keep",
+            b"\x00" * 8,
+            "old",
+            "openai:test-model@https://api.example.test/v1",
+        )], (), set())
         embeddings._conn.commit()
         embeddings.close()
         for variable in (

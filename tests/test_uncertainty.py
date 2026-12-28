@@ -523,11 +523,11 @@ def test_failure_to_compute_degrades_to_no_marker(repo, monkeypatch):
 
 def test_search_failure_propagates(repo, monkeypatch):
     def boom(*args, **kwargs):
-        raise RuntimeError("stats unavailable")
+        raise RuntimeError("nodes unavailable")
 
-    monkeypatch.setattr(GraphStore, "get_stats", boom)
+    monkeypatch.setattr(GraphStore, "has_nodes", boom)
 
-    with pytest.raises(RuntimeError, match="stats unavailable"):
+    with pytest.raises(RuntimeError, match="nodes unavailable"):
         semantic_search_nodes(query="zzz_no_such_symbol", repo_root=str(repo))
 
 

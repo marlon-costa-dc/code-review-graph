@@ -1,7 +1,9 @@
 """Tests for the incremental graph update module."""
 
+import errno
 import hashlib
 import io
+import logging
 import os
 import subprocess
 import sys
@@ -951,6 +953,95 @@ class TestFullBuild:
         finally:
             store.close()
 
+    def test_full_build_skips_tracked_symlink_to_unreadable_path(
+        self, tmp_path, caplog
+    ):
+        if sys.platform == "win32" or (
+            hasattr(os, "geteuid") and os.geteuid() == 0
+        ):
+            pytest.skip("chmod 000 does not make the target unreadable here")
+
+        locked = tmp_path / "locked"
+        locked.mkdir()
+        (locked / "x.sh").write_text("#!/bin/sh\n")
+        locked.chmod(0o000)
+        try:
+            repo = tmp_path / "repo"
+            repo.mkdir()
+            (repo / "m.py").write_text("def f():\n    return 1\n")
+            (repo / "link.sh").symlink_to(locked / "x.sh")
+            subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+            subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+            subprocess.run(
+                [
+                    "git",
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "user.email=test@example.com",
+                    "commit",
+                    "-qm",
+                    "init",
+                ],
+                cwd=repo,
+                check=True,
+            )
+
+            store = GraphStore(tmp_path / "graph.db")
+            try:
+                with caplog.at_level(
+                    logging.WARNING,
+                    logger="code_review_graph.incremental",
+                ):
+                    build_error: PermissionError | None = None
+                    result = None
+                    try:
+                        result = full_build(repo, store)
+                    except PermissionError as exc:
+                        build_error = exc
+
+                    assert build_error is None, (
+                        f"full_build aborted on unreadable symlink: {build_error}"
+                    )
+                    assert result is not None
+
+                assert result["files_parsed"] == 1
+                assert store.get_nodes_by_file(str(repo / "m.py"))
+                assert str(repo / "link.sh") not in store.get_all_files()
+                assert any(
+                    record.levelno == logging.WARNING
+                    and "link.sh" in record.getMessage()
+                    for record in caplog.records
+                )
+            finally:
+                store.close()
+        finally:
+            locked.chmod(0o700)
+
+    def test_keep_candidate_skips_path_on_permission_error(
+        self, tmp_path, monkeypatch, caplog
+    ):
+        def raise_permission_error(_path: Path) -> bool:
+            raise PermissionError(errno.EACCES, "Permission denied", "link.sh")
+
+        monkeypatch.setattr(Path, "is_file", raise_permission_error)
+        with caplog.at_level(
+            logging.WARNING,
+            logger="code_review_graph.incremental",
+        ):
+            kept = incremental_module._keep_candidate(
+                tmp_path,
+                "link.sh",
+                [],
+                MagicMock(),
+            )
+
+        assert kept is False
+        assert any(
+            record.levelno == logging.WARNING and "link.sh" in record.getMessage()
+            for record in caplog.records
+        )
+
     def test_full_build_removes_offline_deleted_directory_tree(self, tmp_path):
         package = tmp_path / "package"
         package.mkdir()
@@ -1799,6 +1890,23 @@ class TestParallelParsing:
         assert nodes == []
         assert edges == []
 
+    def test_an_error_without_text_is_not_a_parsed_file(self, tmp_path, monkeypatch):
+        from code_review_graph.parser import CodeParser
+
+        def exhaust(*_args, **_kwargs):
+            raise MemoryError
+
+        (tmp_path / "single.py").write_text("def foo():\n    pass\n")
+        monkeypatch.setattr(CodeParser, "parse_bytes", exhaust)
+        monkeypatch.setenv("CRG_SERIAL_PARSE", "1")
+        expected = [{"file": "single.py", "error": "MemoryError()"}]
+        assert _parse_single_file(("single.py", str(tmp_path)))[3] == "MemoryError()"
+        with GraphStore(tmp_path / "graph.db") as store:
+            assert full_build(tmp_path, store)["errors"] == expected
+            assert incremental_update(
+                tmp_path, store, changed_files=["single.py"],
+            )["errors"] == expected
+
     def test_parse_single_file_reuses_parser_in_worker(self, tmp_path):
         (tmp_path / "first.py").write_text("first = 1\n")
         (tmp_path / "second.py").write_text("second = 2\n")
@@ -2141,11 +2249,15 @@ class TestWatchReconciliation:
         stop = threading.Event()
         stop.set()  # the loop ends at its first tick
         try:
-            with patch("watchdog.observers.Observer") as observer:
+            with (
+                patch("code_review_graph.watch_registry.register") as register,
+                patch("code_review_graph.watch_registry.unregister"),
+                patch("code_review_graph.watch_registry.alive", return_value=True),
+            ):
                 watch(tmp_path, store, on_files_updated=on_files_updated, stop_event=stop)
             assert callback_count == 1
             assert store.get_all_files() == []
-            observer.return_value.start.assert_called_once()
+            register.assert_called_once()
         finally:
             store.close()
 
@@ -2163,7 +2275,8 @@ class TestWatchReconciliation:
         stop.set()  # if startup ever passes, the loop ends at its first tick
         try:
             with (
-                patch("watchdog.observers.Observer") as observer,
+                patch("code_review_graph.watch_registry.register") as register,
+                patch("code_review_graph.watch_registry.unregister") as unregister,
                 # Patch the entry point post-processing calls, not the
                 # rebuild underneath it: whether a sync rebuilds or applies
                 # a delta depends on how much of the graph moved, and this
@@ -2179,11 +2292,10 @@ class TestWatchReconciliation:
             ):
                 watch(tmp_path, store, on_files_updated=run_post_processing, stop_event=stop)
 
-            # The observer starts before startup work (PR #1108), so failing
-            # closed means it is stopped and joined before watch() raises.
-            observer.return_value.start.assert_called_once_with()
-            observer.return_value.stop.assert_called()
-            observer.return_value.join.assert_called()
+            # The watch is registered before startup work (PR #1108), so failing
+            # closed means it is unregistered before watch() raises.
+            register.assert_called_once()
+            unregister.assert_called_once()
         finally:
             store.close()
 
@@ -2533,16 +2645,6 @@ class TestWatchReconciliation:
         finally:
             store.close()
 
-    def test_returns_none_when_watchdog_unavailable(self, tmp_path):
-        """start_watch_thread returns None when watchdog is not installed."""
-        db_path = tmp_path / "graph.db"
-        store = GraphStore(db_path)
-        try:
-            with patch.dict("sys.modules", {"watchdog": None}):
-                thread = start_watch_thread(tmp_path, store, daemon=True)
-            assert thread is None
-        finally:
-            store.close()
 
 
 class TestRenamePurgeParity:

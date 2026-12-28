@@ -72,8 +72,12 @@ def test_install_ps1_pins_official_uv_installer():
 def test_install_ps1_syntax_valid_if_powershell_available():
     """Parse install.ps1 with PowerShell when present; skip otherwise."""
     pwsh = shutil.which("pwsh") or shutil.which("powershell")
-    if not pwsh:
-        pytest.skip("no PowerShell (pwsh/powershell) available")
+    # A version-manager shim is on PATH even where its tool is not active, so
+    # PowerShell is available only if it actually runs.
+    if not pwsh or subprocess.run(
+        [pwsh, "-NoProfile", "-Version"], capture_output=True, stdin=subprocess.DEVNULL, timeout=60,
+    ).returncode != 0:
+        pytest.skip("no runnable PowerShell (pwsh/powershell) available")
     # Tokenize the script; a parse error returns a non-zero exit code.
     cmd = (
         "$ErrorActionPreference='Stop';"

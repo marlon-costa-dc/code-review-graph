@@ -10,6 +10,7 @@ import re
 from pathlib import Path
 
 import yaml
+from packaging.requirements import Requirement
 
 try:
     import tomllib
@@ -24,23 +25,27 @@ def _project() -> dict:
         return tomllib.load(source)["project"]
 
 
-def _declared_floors() -> dict[str, str]:
+def _declared_floors() -> dict[tuple[str, str], str]:
     floors = {}
     for dependency in _project()["dependencies"]:
         requirement = dependency.split(";", 1)[0].strip()
         match = re.fullmatch(r"([A-Za-z0-9._-]+)>=([^,]+),<.+", requirement)
         assert match, f"{dependency!r} must declare a floor and an upper bound"
-        floors[match[1]] = match[2]
+        key = (match[1], str(Requirement(dependency).marker or ""))
+        assert key not in floors, f"Duplicate floor: {dependency}"
+        floors[key] = match[2]
     return floors
 
 
-def _pinned_floors() -> dict[str, str]:
+def _pinned_floors() -> dict[tuple[str, str], str]:
     pins = {}
     text = (REPO / ".github" / "requirements-minimum.txt").read_text(encoding="utf-8")
     for line in text.splitlines():
         if line and not line.startswith("#"):
             package, version = line.split(";", 1)[0].strip().split("==", 1)
-            pins[package] = version
+            key = (package, str(Requirement(line).marker or ""))
+            assert key not in pins, f"Duplicate pin: {line}"
+            pins[key] = version
     return pins
 
 

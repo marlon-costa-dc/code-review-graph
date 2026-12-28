@@ -9,16 +9,19 @@ import subprocess
 import sys
 import threading
 import time
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 from code_review_graph.daemon import (
+    DAEMON_STOP_SECONDS,
     DaemonConfig,
     WatchDaemon,
     WatchRepo,
     _serialize_toml,
+    _watch_targets,
     add_repo_to_config,
     clear_pid,
     is_daemon_running,
@@ -27,8 +30,10 @@ from code_review_graph.daemon import (
     read_pid,
     remove_repo_from_config,
     save_config,
+    watch_health_path,
     write_pid,
 )
+from code_review_graph.errors import GraphStoreError
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -109,15 +114,21 @@ class TestConfigParsing:
         assert len(cfg.repos) == 1
         assert cfg.repos[0].alias == "my-project"
 
-    def test_load_config_invalid_path(self, tmp_path):
-        """Bad repo path is skipped with a warning."""
+    def test_load_config_invalid_path(self, tmp_path, caplog):
+        """A path that is missing now stays configured: its disk may be mounted later."""
         config_file = tmp_path / "watch.toml"
         config_file.write_text(
             '[[repos]]\npath = "/no/such/directory/ever"\nalias = "gone"\n',
             encoding="utf-8",
         )
         cfg = load_config(config_file)
-        assert len(cfg.repos) == 0
+        assert [repo.alias for repo in cfg.repos] == ["gone"]
+        assert "Path is not a directory" in caplog.text
+
+        added = tmp_path / "added"
+        (added / ".git").mkdir(parents=True)
+        add_repo_to_config(str(added), alias="added", config_path=config_file)
+        assert [repo.alias for repo in load_config(config_file).repos] == ["gone", "added"]
 
     def test_load_config_duplicate_alias(self, tmp_path):
         """Duplicate aliases are rejected with a warning."""
@@ -173,8 +184,8 @@ class TestConfigParsing:
         with pytest.raises(ValueError, match="configured twice: first and second"):
             load_config(config_file)
 
-    def test_load_config_no_git_dir(self, tmp_path):
-        """Repos without .git or .code-review-graph are skipped."""
+    def test_load_config_no_git_dir(self, tmp_path, caplog):
+        """A folder without .git or .code-review-graph is named, and stays configured."""
         bare = tmp_path / "bare-dir"
         bare.mkdir()
 
@@ -184,7 +195,8 @@ class TestConfigParsing:
             encoding="utf-8",
         )
         cfg = load_config(config_file)
-        assert len(cfg.repos) == 0
+        assert [repo.alias for repo in cfg.repos] == ["bare"]
+        assert "does not look like a repository" in caplog.text
 
     def test_serialize_roundtrip(self, tmp_path):
         """save then load produces the same config."""
@@ -621,6 +633,681 @@ class TestWatchDaemon:
 
     @patch("code_review_graph.daemon.subprocess.Popen")
     @patch("code_review_graph.registry.Registry")
+    def test_start_consolidated_spawns_one_manifest_child(
+        self, mock_registry_cls, mock_popen, daemon_env
+    ):
+        """One manifest child covers the whole set instead of one per repo."""
+        mock_proc = MagicMock()
+        mock_proc.pid = 12345
+        mock_proc.poll.return_value = None
+        mock_popen.return_value = mock_proc
+
+        base = daemon_env["config"]
+        config = DaemonConfig(
+            session_name=base.session_name,
+            log_dir=base.log_dir,
+            repos=base.repos,
+            consolidate=True,
+        )
+        daemon = WatchDaemon(
+            config=config, config_path=daemon_env["config_file"]
+        )
+        daemon._manifest_path = daemon_env["tmp_path"] / "watch-manifest.json"
+
+        daemon.start()
+        try:
+            assert mock_popen.call_count == 1
+            command = mock_popen.call_args.args[0]
+            assert command[-3:] == [
+                "watch",
+                "--manifest",
+                str(daemon._manifest_path),
+            ]
+            manifest = json.loads(daemon._manifest_path.read_text())
+            assert {entry["repo"] for entry in manifest["repos"]} == {
+                repo.path for repo in config.repos
+            }
+            assert daemon._manifest_child is mock_proc
+        finally:
+            daemon.stop()
+
+    @patch("code_review_graph.daemon.subprocess.Popen")
+    @patch("code_review_graph.registry.Registry")
+    def test_reconcile_consolidated_rewrites_manifest(
+        self, mock_registry_cls, mock_popen, daemon_env
+    ):
+        """A changed watch set is republished without a second child."""
+        mock_proc = MagicMock()
+        mock_proc.pid = 12345
+        mock_proc.poll.return_value = None
+        mock_popen.return_value = mock_proc
+
+        base = daemon_env["config"]
+        config = DaemonConfig(
+            session_name=base.session_name,
+            log_dir=base.log_dir,
+            repos=base.repos,
+            consolidate=True,
+        )
+        daemon = WatchDaemon(
+            config=config, config_path=daemon_env["config_file"]
+        )
+        daemon._manifest_path = daemon_env["tmp_path"] / "watch-manifest.json"
+        daemon.start()
+        try:
+            narrowed = DaemonConfig(
+                session_name=config.session_name,
+                log_dir=config.log_dir,
+                repos=[config.repos[0]],
+                consolidate=True,
+            )
+            daemon.reconcile(narrowed)
+
+            assert mock_popen.call_count == 1
+            manifest = json.loads(daemon._manifest_path.read_text())
+            assert [entry["repo"] for entry in manifest["repos"]] == [
+                config.repos[0].path
+            ]
+        finally:
+            daemon.stop()
+
+    def test_consolidate_round_trips_through_watch_toml(self, tmp_path):
+        """The consolidation switch is part of the persisted daemon config."""
+        path = tmp_path / "watch.toml"
+        save_config(DaemonConfig(repos=[], consolidate=True), path)
+
+        assert load_config(path).consolidate is True
+
+    def test_memory_budget_round_trips_through_watch_toml(self, tmp_path):
+        """The observable budget is part of the persisted daemon config."""
+        path = tmp_path / "watch.toml"
+        save_config(DaemonConfig(repos=[], memory_budget_mib=6144), path)
+
+        assert load_config(path).memory_budget_mib == 6144
+
+    def test_a_negative_memory_budget_is_refused_on_construction(self):
+        """The dataclass owns the range, not only the TOML loader."""
+        with pytest.raises(ValueError, match="memory_budget_mib"):
+            DaemonConfig(repos=[], memory_budget_mib=-1)
+
+    def test_process_memory_reads_this_process(self):
+        """The status probe reads real resident bytes from procfs."""
+        from code_review_graph.daemon import _process_memory
+
+        resident, swapped = _process_memory(os.getpid())
+
+        assert resident > 0
+        assert swapped >= 0
+
+    @patch(
+        "code_review_graph.daemon._process_memory",
+        return_value=(1024 * 1024, 1024 * 1024),
+    )
+    def test_status_reports_memory_and_budget(self, memory, daemon_env):
+        """Status exposes per-watcher memory and the family budget verdict."""
+        base = daemon_env["config"]
+        config = DaemonConfig(
+            session_name=base.session_name,
+            log_dir=base.log_dir,
+            repos=[base.repos[0]],
+            memory_budget_mib=1,
+        )
+        daemon = WatchDaemon(
+            config=config, config_path=daemon_env["config_file"]
+        )
+        proc = MagicMock()
+        proc.pid = 111
+        proc.poll.return_value = None
+        daemon._current_repos = {base.repos[0].alias: base.repos[0]}
+        daemon._children = {base.repos[0].alias: proc}
+
+        report = daemon.status()
+
+        assert report["repos"][0]["rss_bytes"] == 1024 * 1024
+        assert report["repos"][0]["swap_bytes"] == 1024 * 1024
+        assert report["memory"]["budget_bytes"] == 1024 * 1024
+        assert report["memory"]["over_budget"] is True
+
+    @patch("code_review_graph.daemon.subprocess.Popen")
+    @patch("code_review_graph.registry.Registry")
+    def test_start_consolidated_survives_spawn_failure(
+        self, mock_registry_cls, mock_popen, daemon_env
+    ):
+        """A failed manifest spawn is a logged state, not a daemon crash."""
+        mock_popen.side_effect = OSError("exec failed")
+
+        base = daemon_env["config"]
+        config = DaemonConfig(
+            session_name=base.session_name,
+            log_dir=base.log_dir,
+            repos=base.repos,
+            consolidate=True,
+        )
+        daemon = WatchDaemon(
+            config=config, config_path=daemon_env["config_file"]
+        )
+        daemon._manifest_path = daemon_env["tmp_path"] / "watch-manifest.json"
+
+        daemon.start()
+        try:
+            assert daemon._manifest_child is None
+        finally:
+            daemon.stop()
+
+    @patch("code_review_graph.daemon.subprocess.Popen")
+    @patch("code_review_graph.registry.Registry")
+    def test_check_manifest_health_restarts_the_dead_child(
+        self, mock_registry_cls, mock_popen, daemon_env
+    ):
+        """The health checker owns the retry of a dead manifest child."""
+        mock_proc = MagicMock()
+        mock_proc.pid = 12345
+        mock_proc.poll.return_value = None
+        mock_popen.return_value = mock_proc
+
+        base = daemon_env["config"]
+        config = DaemonConfig(
+            session_name=base.session_name,
+            log_dir=base.log_dir,
+            repos=base.repos,
+            consolidate=True,
+        )
+        daemon = WatchDaemon(
+            config=config, config_path=daemon_env["config_file"]
+        )
+        daemon._manifest_path = daemon_env["tmp_path"] / "watch-manifest.json"
+        dead = MagicMock(pid=999)
+        dead.poll.return_value = 1
+        daemon._manifest_child = dead
+        daemon._restarts["__manifest__"] = {
+            "count": 5,
+            "next_attempt": 0.0,
+            "started_at": time.monotonic() - 100000,
+        }
+
+        # reconcile runs before every health check and must not skip the delay
+        daemon.reconcile(config)
+        mock_popen.assert_not_called()
+
+        daemon._check_manifest_health()
+
+        assert mock_popen.call_count == 1
+        assert daemon._manifest_child is mock_proc
+        assert daemon.restart_count("__manifest__") == 1, "a healthy run clears the count"
+
+    @pytest.mark.parametrize(("phase", "stalled"), [("failed", False), ("watching", True)])
+    @patch("code_review_graph.daemon.subprocess.Popen")
+    @patch("code_review_graph.registry.Registry")
+    def test_only_a_stalled_checkout_is_reported_as_stalled(
+        self, mock_registry_cls, mock_popen, daemon_env, caplog, phase, stalled
+    ):
+        from code_review_graph.incremental import _WatchSupervisor
+
+        base = daemon_env["config"]
+        daemon = WatchDaemon(config=base, config_path=daemon_env["config_file"])
+        daemon._manifest_path = daemon_env["tmp_path"] / "watch-manifest.json"
+        daemon._manifest_child = MagicMock(pid=999)
+        daemon._manifest_child.poll.return_value = None
+        repo = base.repos[0]
+        daemon._current_repos = {repo.alias: repo}
+        _WatchSupervisor(Path(repo.path), watch_health_path(repo.path)).report_health(
+            observer_alive=False, phase=phase, force=True
+        )
+
+        daemon._check_manifest_health()
+
+        assert ("running but stalled" in caplog.text) is stalled
+
+    @pytest.mark.skipif(sys.platform == "win32" or not getattr(os, "geteuid", lambda: 1)(),
+                        reason="needs directory permissions that apply to this user")
+    @pytest.mark.parametrize("closed", ["checkout", "parent"])
+    def test_an_unreadable_checkout_does_not_stop_the_restart_of_the_child(
+        self, daemon_env, monkeypatch, closed
+    ):
+        base = daemon_env["config"]
+        daemon = WatchDaemon(config=base, config_path=daemon_env["config_file"])
+        daemon._manifest_path = daemon_env["tmp_path"] / "watch-manifest.json"
+        dead = MagicMock(pid=999, **{"poll.return_value": 1})
+        alive = MagicMock(pid=998, **{"poll.return_value": None})
+        daemon._manifest_child = dead
+        parent = daemon_env["tmp_path"] / "mount"
+        parent.mkdir()
+        alpha = daemon_env["repo_a"].rename(parent / "repo-a")
+        daemon._current_repos = {
+            "alpha": WatchRepo(path=str(alpha), alias="alpha"), "beta": base.repos[1],
+        }
+        monkeypatch.setattr(
+            daemon, "_start_manifest_watcher", lambda: setattr(daemon, "_manifest_child", alive)
+        )
+        unreadable = alpha if closed == "checkout" else parent
+        unreadable.chmod(0)
+        try:
+            daemon._check_manifest_health()
+            assert daemon._manifest_child is alive
+            daemon._check_manifest_health()
+        finally:
+            unreadable.chmod(0o755)
+        listed = json.loads(daemon._manifest_path.read_text(encoding="utf-8"))["repos"]
+        assert [entry["repo"] for entry in listed] == [str(daemon_env["repo_b"])]
+
+    @pytest.mark.parametrize("lost", ["checkout closed", "parent closed", "gone"])
+    @pytest.mark.parametrize("consolidate", [False, True])
+    def test_an_unreadable_repository_waits_while_the_others_are_watched(
+        self, daemon_env, monkeypatch, capsys, caplog, lost, consolidate
+    ):
+        """It stays configured, says why it waits, and comes back by itself."""
+        from code_review_graph.daemon_cli import _handle_status
+        from code_review_graph.registry import Registry
+
+        if lost != "gone" and (sys.platform == "win32" or not os.geteuid()):
+            pytest.skip("needs directory permissions that apply to this user")
+        root = daemon_env["tmp_path"]
+        monkeypatch.setenv("CRG_HOME", str(root))
+        monkeypatch.setattr("code_review_graph.daemon._HEALTH_CHECK_INTERVAL", 0.05)
+        parent = root / "mount"
+        parent.mkdir()
+        alpha = daemon_env["repo_a"].rename(parent / "repo-a")
+        alias_of = {str(alpha): "alpha", str(daemon_env["repo_b"]): "beta"}
+        save_config(
+            DaemonConfig(
+                log_dir=root / "logs", consolidate=consolidate,
+                repos=[WatchRepo(path=path, alias=alias) for path, alias in alias_of.items()],
+            ),
+            daemon_env["config_file"],
+        )
+        popen = subprocess.Popen
+
+        def spawn(command, *args, **kwargs):
+            if "watch" in command:
+                return MagicMock(pid=12345, **{"poll.return_value": None})
+            return popen(command, *args, **kwargs)
+
+        monkeypatch.setattr("code_review_graph.daemon.subprocess.Popen", spawn)
+
+        def watched() -> set[str]:
+            if consolidate:
+                listed = json.loads((root / "watch-manifest.json").read_text(encoding="utf-8"))
+                return {alias_of[entry["repo"]] for entry in listed["repos"]}
+            return set(daemon._children)
+
+        def wait_for(expected: set[str]) -> None:
+            deadline = time.monotonic() + 10
+            while watched() != expected and time.monotonic() < deadline:
+                time.sleep(0.02)
+            assert watched() == expected
+
+        closed = alpha if lost == "checkout closed" else parent
+        aside = root / "aside"
+
+        def lose() -> None:
+            if lost == "gone":
+                alpha.rename(aside)
+            else:
+                closed.chmod(0)
+
+        def restore() -> None:
+            closed.chmod(0o755)
+            if aside.exists():
+                aside.rename(alpha)
+
+        lose()
+        daemon = WatchDaemon(config=load_config())
+        caplog.clear()  # `start` reads the configuration before `daemon.log` is open
+        try:
+            daemon.start()
+            assert watched() == {"beta"}
+            assert "'alpha' cannot be watched now" in caplog.text
+            capsys.readouterr()
+            _handle_status(MagicMock())
+            rows = {line.split()[0]: line for line in capsys.readouterr().out.splitlines()
+                    if line.split() and line.split()[0] in alias_of.values()}
+            assert rows["alpha"].endswith(f"{alpha}  (cannot be read)")
+            assert rows["beta"].endswith(str(daemon_env["repo_b"]))
+
+            restore()
+            wait_for({"alpha", "beta"})
+            assert {entry["alias"] for entry in Registry().list_repos()} == {"alpha", "beta"}
+
+            lose()
+            wait_for({"beta"})
+        finally:
+            restore()
+            daemon.stop()
+
+    @pytest.mark.parametrize("broken", ["registry", "shared database"])
+    def test_a_failure_common_to_every_repository_stops_the_start(
+        self, daemon_env, monkeypatch, broken
+    ):
+        """A daemon that watches nothing must not say that it started."""
+        root = daemon_env["tmp_path"]
+        monkeypatch.setenv("CRG_HOME", str(root))
+        if broken == "registry":
+            (root / "registry.json.lock").mkdir()
+        else:
+            shared = root / "shared.db"
+            shared.write_bytes(b"this is not a database" * 400)
+            monkeypatch.setenv("CRG_SHARED_DB", str(shared))
+        with pytest.raises((OSError, GraphStoreError)):
+            daemon_env["daemon"].start()
+
+    def test_worktrees_git_cannot_list_stay_as_they_were(self, daemon_env, monkeypatch, caplog):
+        from code_review_graph.multi_worktree import MultiWorktreeError
+
+        root = daemon_env["repo_a"]
+        lane = daemon_env["repo_b"]
+        repos = [WatchRepo(path=str(root), alias="alpha", discover_worktrees=True)]
+        watched = {"alpha-wt-1": WatchRepo(path=str(lane), alias="alpha-wt-1"),
+                   "other": WatchRepo(path=str(lane), alias="other")}
+
+        def refuse(_root):
+            raise MultiWorktreeError("Git command failed: worktree list")
+
+        monkeypatch.setattr("code_review_graph.multi_worktree.discover_worktrees", refuse)
+
+        said: dict[str, str] = {}
+        assert set(_watch_targets(repos, {}, {}, said)) == {"alpha"}
+        assert set(_watch_targets(repos, {}, watched, said)) == {"alpha", "alpha-wt-1"}
+        assert caplog.text.count("Worktrees of 'alpha' are unknown now") == 1
+
+        named = [*repos, WatchRepo(path=str(lane), alias="lane")]
+        assert set(_watch_targets(named, {}, watched, said)) == {"alpha", "lane"}
+
+        monkeypatch.setattr(
+            "code_review_graph.multi_worktree.discover_worktrees", lambda _root: ()
+        )
+        _watch_targets(repos, {}, watched, said)
+        assert said == {}, "the next failure is news again"
+
+    def test_a_new_configuration_repeats_what_the_log_says(self, daemon_env, monkeypatch, caplog):
+        """A repository that left the configuration and came back is news again."""
+        root = daemon_env["tmp_path"]
+        monkeypatch.setenv("CRG_HOME", str(root))
+        config = daemon_env["config"]
+        daemon = daemon_env["daemon"]
+        daemon_env["repo_a"].rename(root / "aside")
+        with patch("code_review_graph.daemon.subprocess.Popen", return_value=MagicMock(pid=1)):
+            for repos in (config.repos, config.repos[1:], config.repos):
+                daemon.reconcile(replace(config, repos=repos))
+        assert caplog.text.count("'alpha' cannot be watched now") == 2
+
+    @pytest.mark.parametrize("closed", ["folder", "data_dir"])
+    @pytest.mark.parametrize("consolidate", [False, True])
+    def test_a_graph_that_cannot_be_opened_leaves_out_only_its_repository(
+        self, daemon_env, monkeypatch, caplog, closed, consolidate
+    ):
+        """It is named once in the log, tried again, and watched when the graph is back."""
+        root = daemon_env["tmp_path"]
+        monkeypatch.setenv("CRG_HOME", str(root))
+        monkeypatch.setattr("code_review_graph.daemon._HEALTH_CHECK_INTERVAL", 0.05)
+        monkeypatch.setattr(
+            "code_review_graph.daemon.subprocess.Popen",
+            lambda *_args, **_kwargs: MagicMock(pid=12345, **{"poll.return_value": None}),
+        )
+        graph = daemon_env["repo_a"] / ".code-review-graph"
+        if closed == "folder" and (sys.platform == "win32" or not os.geteuid()):
+            pytest.skip("needs directory permissions that apply to this user")
+        data_dir = "" if closed == "folder" else str(root / "elsewhere")
+        daemon = WatchDaemon(config=DaemonConfig(
+            log_dir=root / "logs", consolidate=consolidate,
+            repos=[WatchRepo(path=str(daemon_env["repo_a"]), alias="alpha", data_dir=data_dir),
+                   WatchRepo(path=str(daemon_env["repo_b"]), alias="beta")],
+        ))
+        if closed == "folder":
+            graph.chmod(0)
+        caplog.set_level("INFO")
+        try:
+            daemon.start()
+            assert set(daemon._current_repos) == {"beta"}
+            time.sleep(0.5)  # several rounds, each a chance to end a thread or to log again
+            assert caplog.text.count("'alpha' cannot be watched now") == 1
+            assert "Reconcile complete" not in caplog.text
+
+            if closed == "folder":
+                graph.chmod(0o755)
+            else:
+                (root / "elsewhere").mkdir()
+                (root / "elsewhere" / "graph.db").touch()
+            deadline = time.monotonic() + 10
+            while set(daemon._current_repos) != {"alpha", "beta"}:
+                assert time.monotonic() < deadline
+                time.sleep(0.02)
+        finally:
+            graph.chmod(0o755)
+            daemon.stop()
+
+    def test_a_first_build_does_not_delay_the_restart_of_another_watcher(
+        self, daemon_env, monkeypatch
+    ):
+        root = daemon_env["tmp_path"]
+        monkeypatch.setenv("CRG_HOME", str(root))
+        monkeypatch.setattr("code_review_graph.daemon._HEALTH_CHECK_INTERVAL", 0.05)
+        started: list[str] = []
+
+        def spawn(command, **_kwargs):
+            started.append(Path(command[-1]).name)
+            return MagicMock(pid=12345, **{"poll.return_value": None})
+
+        monkeypatch.setattr("code_review_graph.daemon.subprocess.Popen", spawn)
+        daemon = daemon_env["daemon"]
+        building, built = threading.Event(), threading.Event()
+
+        def build(_repo):
+            building.set()
+            built.wait(30)
+
+        monkeypatch.setattr(daemon, "_initial_build", build)
+        alpha = daemon_env["repo_a"]
+        away = alpha.rename(root / "away")
+        try:
+            daemon.start()
+            assert started == ["repo-b"]
+            (away / ".code-review-graph" / "graph.db").unlink()
+            away.rename(alpha)
+            assert building.wait(10)
+
+            daemon._children["beta"].poll.return_value = 1
+            deadline = time.monotonic() + 10
+            while started != ["repo-b", "repo-b"]:
+                assert time.monotonic() < deadline
+                time.sleep(0.02)
+        finally:
+            built.set()
+            daemon.stop()
+
+    @patch("code_review_graph.daemon.subprocess.Popen")
+    @patch("code_review_graph.registry.Registry")
+    def test_a_restarted_manifest_child_can_load_the_set_without_a_deleted_checkout(
+        self, mock_registry_cls, mock_popen, daemon_env
+    ):
+        """A new child knows no earlier watch set, so the manifest must be loadable alone."""
+        from code_review_graph.watch_set import load_manifest
+
+        base = daemon_env["config"]
+        config = DaemonConfig(
+            session_name=base.session_name,
+            log_dir=base.log_dir,
+            repos=base.repos,
+            consolidate=True,
+        )
+        daemon = WatchDaemon(
+            config=config, config_path=daemon_env["config_file"]
+        )
+        daemon._manifest_path = daemon_env["tmp_path"] / "watch-manifest.json"
+        loaded: list[set[Path]] = []
+
+        def spawn(*_args, **_kwargs):
+            loaded.append({target.repo for target in load_manifest(daemon._manifest_path)})
+            return MagicMock(pid=12345, **{"poll.return_value": 1})
+
+        mock_popen.side_effect = spawn
+        repo_a, repo_b = daemon_env["repo_a"], daemon_env["repo_b"]
+        aside = daemon_env["tmp_path"] / "aside"
+        daemon.start()
+        try:
+            repo_a.rename(aside)
+            daemon._check_manifest_health()
+            # The same path comes back as a new checkout, without a graph.
+            repo_a.mkdir()
+            daemon._restarts["__manifest__"]["next_attempt"] = 0.0
+            daemon._check_manifest_health()
+            repo_a.rmdir()
+            aside.rename(repo_a)
+            daemon._restarts["__manifest__"]["next_attempt"] = 0.0
+            daemon._check_manifest_health()
+        finally:
+            daemon.stop()
+
+        assert loaded == [{repo_a, repo_b}, {repo_b}, {repo_b}, {repo_a, repo_b}]
+
+    def test_a_failed_health_check_does_not_end_the_health_checker(
+        self, daemon_env, monkeypatch
+    ):
+        """The checker is the only owner of restarts, so a full disk cannot stop it."""
+        daemon = daemon_env["daemon"]
+        monkeypatch.setattr("code_review_graph.daemon._HEALTH_CHECK_INTERVAL", 0.01)
+        checks: list[int] = []
+        checked_again = threading.Event()
+
+        def check() -> None:
+            checks.append(1)
+            if len(checks) == 1:
+                raise OSError("disk full")
+            checked_again.set()
+
+        monkeypatch.setattr(daemon, "_check_health", check)
+        daemon.start_health_checker()
+        try:
+            assert checked_again.wait(5)
+        finally:
+            daemon.stop_health_checker()
+
+    @patch("code_review_graph.daemon.subprocess.Popen")
+    @patch("code_review_graph.registry.Registry")
+    def test_status_consolidated_uses_the_manifest_child(
+        self, mock_registry_cls, mock_popen, daemon_env
+    ):
+        """In-process status reports the manifest child, not a stale state."""
+        mock_proc = MagicMock()
+        mock_proc.pid = 777
+        mock_proc.poll.return_value = None
+        mock_popen.return_value = mock_proc
+
+        base = daemon_env["config"]
+        config = DaemonConfig(
+            session_name=base.session_name,
+            log_dir=base.log_dir,
+            repos=[base.repos[0]],
+            consolidate=True,
+        )
+        daemon = WatchDaemon(
+            config=config, config_path=daemon_env["config_file"]
+        )
+        daemon._manifest_path = daemon_env["tmp_path"] / "watch-manifest.json"
+        daemon.start()
+        try:
+            report = daemon.status()
+            assert [row["pid"] for row in report["repos"]] == [777]
+            assert all(row["alive"] for row in report["repos"])
+        finally:
+            daemon.stop()
+
+    @patch("code_review_graph.daemon.subprocess.Popen")
+    @patch("code_review_graph.registry.Registry")
+    def test_reconcile_consolidated_does_not_rewrite_an_unchanged_manifest(
+        self, mock_registry_cls, mock_popen, daemon_env
+    ):
+        """An unchanged watch set keeps the manifest inode and mtime."""
+        mock_proc = MagicMock()
+        mock_proc.pid = 12345
+        mock_proc.poll.return_value = None
+        mock_popen.return_value = mock_proc
+
+        base = daemon_env["config"]
+        config = DaemonConfig(
+            session_name=base.session_name,
+            log_dir=base.log_dir,
+            repos=base.repos,
+            consolidate=True,
+        )
+        daemon = WatchDaemon(
+            config=config, config_path=daemon_env["config_file"]
+        )
+        daemon._manifest_path = daemon_env["tmp_path"] / "watch-manifest.json"
+        daemon.start()
+        try:
+            with patch.object(daemon, "_write_watch_manifest") as write:
+                daemon.reconcile(config)
+            write.assert_not_called()
+        finally:
+            daemon.stop()
+
+    @patch("code_review_graph.daemon.clear_watch_health")
+    @patch("code_review_graph.daemon.subprocess.Popen")
+    @patch("code_review_graph.registry.Registry")
+    def test_leaving_consolidated_mode_clears_watch_health(
+        self, mock_registry_cls, mock_popen, clear_health, daemon_env
+    ):
+        """Handing a repo back to a per-repo child starts from clean health."""
+        mock_proc = MagicMock()
+        mock_proc.pid = 12345
+        mock_proc.poll.return_value = None
+        mock_popen.return_value = mock_proc
+
+        base = daemon_env["config"]
+        consolidated = DaemonConfig(
+            session_name=base.session_name,
+            log_dir=base.log_dir,
+            repos=[base.repos[0]],
+            consolidate=True,
+        )
+        daemon = WatchDaemon(
+            config=consolidated, config_path=daemon_env["config_file"]
+        )
+        daemon._manifest_path = daemon_env["tmp_path"] / "watch-manifest.json"
+        daemon.start()
+        daemon._manifest_child = mock_proc
+        build = MagicMock(pid=54321, **{"poll.return_value": None})
+        daemon._unseeded_build = base.repos[0].path, build
+        daemon._unseeded[base.repos[0].path] = float("inf")
+        legacy = DaemonConfig(
+            session_name=base.session_name,
+            log_dir=base.log_dir,
+            repos=[base.repos[0]],
+        )
+        try:
+            daemon.reconcile(legacy)
+            clear_health.assert_any_call(base.repos[0].path)
+            build.terminate.assert_called_once()
+            assert not daemon._unseeded, "an interrupted build may run again"
+        finally:
+            daemon.stop()
+
+    @patch("code_review_graph.daemon.subprocess.Popen")
+    @patch("code_review_graph.registry.Registry")
+    def test_save_state_without_a_manifest_child_clears_it(
+        self, mock_registry_cls, mock_popen, daemon_env
+    ):
+        """A stopped manifest child never leaves live PIDs in the state file."""
+        base = daemon_env["config"]
+        config = DaemonConfig(
+            session_name=base.session_name,
+            log_dir=base.log_dir,
+            repos=[base.repos[0]],
+            consolidate=True,
+        )
+        daemon = WatchDaemon(
+            config=config, config_path=daemon_env["config_file"]
+        )
+        daemon._state_path = daemon_env["tmp_path"] / "daemon-state.json"
+        daemon._state_path.write_text(json.dumps({"alpha": {"pid": 1, "path": "/x"}}))
+        daemon._manifest_child = None
+
+        daemon._save_state()
+
+        assert not daemon._state_path.exists()
+
+    @patch("code_review_graph.daemon.subprocess.Popen")
+    @patch("code_review_graph.registry.Registry")
     def test_start_assigns_children_to_windows_job(self, mock_registry_cls, mock_popen, daemon_env):
         """Windows watcher children are attached before they are tracked."""
         mock_proc = MagicMock()
@@ -901,6 +1588,47 @@ class TestWatchDaemon:
         assert "beta" not in daemon._children
         assert "beta" not in daemon._current_repos
 
+    def test_reconcile_removes_before_the_initial_build(self, daemon_env):
+        """A removed repo must not keep its watcher while another one builds."""
+        daemon = daemon_env["daemon"]
+        config = daemon_env["config"]
+        daemon._state_path = daemon_env["tmp_path"] / "daemon-state.json"
+
+        mock_alpha = MagicMock()
+        mock_alpha.pid = 100
+        mock_alpha.poll.return_value = None
+        daemon._current_repos = {"alpha": config.repos[0]}
+        daemon._children = {"alpha": mock_alpha}
+
+        # beta has no graph.db, so adding it triggers an initial build
+        (Path(config.repos[1].path) / ".code-review-graph" / "graph.db").unlink()
+
+        watched_during_build: list[set[str]] = []
+
+        def build(*_args, **_kwargs):
+            watched_during_build.append(set(daemon._current_repos))
+            return MagicMock(returncode=0)
+
+        with (
+            patch(
+                "code_review_graph.daemon.subprocess.Popen",
+                return_value=MagicMock(pid=999),
+            ),
+            patch("code_review_graph.daemon.subprocess.run", side_effect=build),
+            patch("code_review_graph.registry.Registry"),
+        ):
+            daemon.reconcile(
+                DaemonConfig(
+                    session_name=config.session_name,
+                    log_dir=config.log_dir,
+                    repos=[config.repos[1]],
+                )
+            )
+
+        assert watched_during_build == [set()]
+        mock_alpha.terminate.assert_called_once()
+        assert set(daemon._current_repos) == {"beta"}
+
     def test_reconcile_noop(self, daemon_env):
         """No changes means no processes started or stopped."""
         daemon = daemon_env["daemon"]
@@ -1062,6 +1790,63 @@ class TestWatchDaemon:
         assert len(daemon._children) == 0
         assert len(daemon._current_repos) == 0
 
+    @pytest.mark.skipif(sys.platform == "win32", reason="SIGTERM cannot be ignored on Windows")
+    def test_stop_shares_one_deadline_between_stalled_watchers(self, daemon_env):
+        """Watchers that ignore SIGTERM cost one grace period, not one each."""
+        daemon = daemon_env["daemon"]
+        script = (
+            "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+            "print('ready', flush=True); time.sleep(60)"
+        )
+        children = {
+            alias: subprocess.Popen([sys.executable, "-c", script], stdout=subprocess.PIPE)
+            for alias in ("alpha", "beta", "gamma")
+        }
+        try:
+            for proc in children.values():
+                assert proc.stdout.readline() == b"ready\n"
+            daemon._children = dict(children)
+
+            started = time.monotonic()
+            daemon.stop()
+            elapsed = time.monotonic() - started
+
+            assert all(proc.returncode == -signal.SIGKILL for proc in children.values())
+            assert elapsed < 9, f"stop took {elapsed:.1f}s for three stalled watchers"
+        finally:
+            for proc in children.values():
+                if proc.poll() is None:
+                    proc.kill()
+                proc.wait()
+                proc.stdout.close()
+
+    def test_stop_ends_the_other_watchers_when_one_fails(self, daemon_env):
+        """One watcher that cannot be stopped does not leave another one running."""
+        daemon = daemon_env["daemon"]
+        broken = MagicMock()
+        broken.poll.return_value = None
+        broken.terminate.side_effect = PermissionError("not ours")
+        broken.wait.side_effect = subprocess.TimeoutExpired("watch", 5)
+        healthy = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        broken.pid = os.getpid()
+        daemon._children = {"alpha": broken, "beta": healthy}
+        daemon._current_repos = {repo.alias: repo for repo in daemon_env["config"].repos}
+        health = {}
+        for alias, proc in daemon._children.items():
+            health[alias] = watch_health_path(daemon._current_repos[alias].path)
+            health[alias].parent.mkdir(parents=True, exist_ok=True)
+            health[alias].write_text(json.dumps({"pid": proc.pid, "updated_at": time.time()}))
+        try:
+            with pytest.raises(PermissionError, match="not ours"):
+                daemon.stop()
+            assert healthy.returncode is not None
+            assert not health["beta"].exists(), "a stopped watcher leaves no health file"
+            assert health["alpha"].exists(), "a watcher still running keeps its health file"
+        finally:
+            if healthy.poll() is None:
+                healthy.kill()
+            healthy.wait()
+
     def test_stop_closes_windows_job_when_child_termination_fails(self, daemon_env):
         """Job Object cleanup runs even when child termination raises."""
         daemon = daemon_env["daemon"]
@@ -1119,8 +1904,14 @@ class TestWatchDaemon:
             mock_new = MagicMock()
             mock_new.pid = 3001
             mock_popen.return_value = mock_new
+            save = daemon._save_state
 
-            daemon._check_health()
+            def save_under_the_lock() -> None:
+                assert daemon._lock.locked(), "a reconciliation could write a newer state first"
+                save()
+
+            with patch.object(daemon, "_save_state", save_under_the_lock):
+                daemon._check_health()
 
             state = load_state(state_path)
             assert state["alpha"]["pid"] == 3001
@@ -1269,7 +2060,8 @@ class TestDaemonCLI:
             (pid, signal.SIGTERM),
             (pid, signal.SIGTERM),
         ]
-        assert mock_alive.call_count == 100
+        # Ten polls a second: the daemon's own stop budget, then 5 s after the kill.
+        assert mock_alive.call_count == DAEMON_STOP_SECONDS * 10 + 50
         mock_clear_pid.assert_not_called()
         assert exc_info.value.code == 1
 
