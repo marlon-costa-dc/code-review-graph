@@ -1018,7 +1018,18 @@ main()
 
         database = tmp_path / "shared.db"
         monkeypatch.setenv("CRG_SHARED_DB", str(database))
-        primary, (lane,) = _shared_seed_worktrees(tmp_path, "lane")
+        primary = tmp_path / "primary"
+        primary.mkdir()
+        (primary / "app.py").write_text("def initial(): return 1\n", encoding="utf-8")
+        for args in (
+            ("init", "-q", "-b", "main"),
+            ("-c", "user.name=t", "-c", "user.email=t@t", "add", "app.py"),
+            ("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init"),
+            ("worktree", "add", "-q", str(tmp_path / "lane")),
+        ):
+            subprocess.run(["git", *args], cwd=primary, check=True)
+        lane = tmp_path / "lane"
+        cli_main_argv(["build", "--repo", str(primary)])
         seed = build_module.seed_checkout
         seeded: list[Path] = []
 

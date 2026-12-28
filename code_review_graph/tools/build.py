@@ -171,7 +171,7 @@ def refresh_shared_watch(
                 _publish_refresh(store, request, {**prior["result"], **postprocess})
             return
         store.invalidate_refresh()
-        seeded = None
+        seeded, moved = None, False
         if cold:
             seeded = seed_checkout(
                 store, profile=request.seed_profile, files=request.files,
@@ -281,6 +281,10 @@ def refresh_shared_watch(
             )
         _publish_refresh(store, request, result)
         _check_watch_cancelled()
+    if moved:
+        refresh_shared_watch(
+            root, store, follow, callback, initialize_embeddings=initialize_embeddings,
+        )
 
 
 def _refresh_request(
