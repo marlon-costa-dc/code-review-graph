@@ -54,14 +54,15 @@ def get_minimal_context(
     """
     root = _resolve_root(repo_root)
     db_path = get_db_path(root, read_only=True)
-    if not db_path.is_file():
-        return _not_ready(
-            "missing_graph",
-            "No graph database found. Build the graph before requesting context.",
-        )
-
-    store, _, _ = _get_store_for_read(str(root))
+    store, _, unavailable = _get_store_for_read(str(root))
     if store is None:
+        if unavailable and unavailable["status"] != "not_built":
+            return unavailable
+        if not db_path.is_file():
+            return _not_ready(
+                "missing_graph",
+                "No graph database found. Build the graph before requesting context.",
+            )
         return _not_ready(
             "empty_graph",
             "The graph database contains no nodes. Build the graph before requesting context.",

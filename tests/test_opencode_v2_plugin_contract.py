@@ -38,6 +38,7 @@ import pytest
 
 from code_review_graph import skills, uninstall
 from code_review_graph.skills import _opencode_plugin_content, install_opencode_plugin
+from tests.test_opencode_v1_plugin_contract import _node_with_type_stripping as _real_node
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -565,21 +566,7 @@ print(JSON.stringify(report))
 
 
 def _node_with_type_stripping() -> str | None:
-    if sys.platform == "win32":
-        return None
-    node = shutil.which("node")
-    if node is None:
-        return None
-    try:
-        out = subprocess.run(
-            [node, "--version"], capture_output=True, text=True, timeout=30
-        ).stdout.strip()
-    except (OSError, subprocess.SubprocessError):
-        return None
-    match = re.match(r"v(\d+)\.(\d+)", out)
-    if match is None or (int(match.group(1)), int(match.group(2))) < (22, 6):
-        return None
-    return node
+    return None if sys.platform == "win32" else _real_node()
 
 
 def _nfc(path: str) -> str:

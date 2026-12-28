@@ -330,7 +330,7 @@ def _match_files_to_forget(
     matched: set[str] = set()
 
     for raw in patterns:
-        pattern = str(raw).strip()
+        pattern = raw.strip()
         if not pattern:
             continue
         expanded = Path(pattern).expanduser()
@@ -1307,7 +1307,8 @@ def _open_graph_store(db_path: Path, command: str, *, checkout: Path | None = No
     if db_path == shared_database():
         from .graph import GraphStore
 
-        return GraphStore(db_path, checkout=checkout, read_only=command != "watch")
+        reading = command != "watch"
+        return GraphStore(db_path, checkout=checkout, read_only=reading, view_seed=reading)
 
     return open_store(db_path, command)
 
@@ -3236,7 +3237,7 @@ def _dispatch() -> None:
                 entry = registry.register(args.path, alias=args.alias)
                 alias_info = f" (alias: {entry['alias']})" if entry.get("alias") else ""
                 print(f"Registered: {entry['path']}{alias_info}")
-            except ValueError as exc:
+            except (OSError, ValueError) as exc:
                 logging.error(str(exc))
                 sys.exit(1)
         elif args.command == "unregister":

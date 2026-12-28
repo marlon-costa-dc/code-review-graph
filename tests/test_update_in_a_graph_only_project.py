@@ -11,8 +11,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -20,6 +18,7 @@ from pathlib import Path
 import pytest
 
 from code_review_graph import skills
+from tests.test_opencode_v1_plugin_contract import _node_with_type_stripping as _real_node
 
 
 def _crg(*args: str, cwd: Path) -> subprocess.CompletedProcess:
@@ -68,16 +67,7 @@ def test_update_without_repo_still_builds_nothing_outside_git(tmp_path):
 
 
 def _node() -> str | None:
-    if sys.platform == "win32":
-        return None
-    node = shutil.which("node")
-    if node is None:
-        return None
-    out = subprocess.run([node, "--version"], capture_output=True, text=True).stdout
-    match = re.match(r"v(\d+)\.(\d+)", out.strip())
-    if match is None or (int(match.group(1)), int(match.group(2))) < (22, 6):
-        return None
-    return node
+    return None if sys.platform == "win32" else _real_node()
 
 
 _DRIVER = r"""

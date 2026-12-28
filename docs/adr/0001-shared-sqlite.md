@@ -9,8 +9,11 @@ communities; SQLite stores all of them in the same WAL database. Existing
 single-checkout indexes stay where they are. Rebuild from source to populate
 the shared file.
 
-Shared schema version 3 stores each exact embedding payload once and keeps
-symbol links scoped to the checkout. A writer migrates version 1 vector
+Shared schema version 4 stores each exact embedding payload once and keeps
+symbol links scoped to the checkout. It records Git identity scopes for each
+published checkout so a later admission can find a compatible graph after its
+worktree is retired. Migration backfills these origins from verified legacy
+checkout namespaces. A writer migrates version 1 vector
 tables in one transaction, preserving legacy links without inferring Git
 provenance for the vectors. It seeds structural generations only for
 checkouts whose stored root matches the namespace and whose graph was
@@ -18,6 +21,12 @@ completed. Conflicting legacy vectors without timestamps keep their
 individual links. New payloads are eligible for reuse through a common Git
 directory or a directly shared read remote. Reusing a vector does not publish
 it under a different remote.
+
+An unresolved legacy origin only supplies negative evidence for a cold
+admission. Check its Git ancestry after ruling out all authorized seed
+generations and other reasons to refuse the admission. A required ancestry
+probe that times out leaves that checkout waiting for a verifiable seed
+while healthy watchers continue.
 
 `prune` previews orphan vector removal with the selected shared database.
 `CRG_RETENTION_DAYS`, `CRG_RETENTION_PERCENT`, and `CRG_RETENTION_MAX_MIB`
@@ -31,6 +40,14 @@ its uncommitted changes. A caller may reuse a completion only for its own
 checkout, matching inputs and graph profile. The watcher and tool callers use
 the same writer and completion records. Data directory routing and watcher
 health reporting do not change the refresh profile for a shared file.
+When a manifest admission preempts a startup, an in-flight SQLite seed row
+copy observes the same cancellation as the Python refresh. The interrupted
+copy publishes no checkout generation, and the watcher releases the slot
+before retrying the preempted checkout.
+When a checkout changes during its initial refresh, the manifest scheduler
+also releases the writer and startup slot. It requeues the live checkout
+with its existing manifest generation so queued peers can proceed. The
+standalone watcher retries within its own startup.
 
 A verified CLI, MCP or startup watcher refresh also interns its input manifest
 digest and records it in its checkout's completion in the same transaction.
@@ -39,7 +56,9 @@ profile; it excludes file timestamps and Git anchors. Equal inputs alone do
 not authorize graph reuse. Verified refreshes also intern normalized node and
 edge payloads by SHA-256 and bind their immutable generation to the checkout
 and Git ref in the same transaction. Equal materialized structural graphs
-share their payloads and membership. The watcher publishes structural changes
+share their payloads and membership. For a new generation the writer resolves
+payload digests in bounded SQLite batches, inserts missing rows and retains
+their IDs when writing membership. The watcher publishes structural changes
 without needing to rescan source files for the input manifest.
 
 `query --generation-ref refs/heads/main` and the corresponding MCP parameter

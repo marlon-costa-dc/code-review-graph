@@ -106,7 +106,7 @@ def enrich_jedi_calls(
     for file_path in scan_files:
         try:
             source = Path(file_path).read_bytes()
-        except (OSError, PermissionError):
+        except OSError:
             continue
         tree = ts_parser.parse(source)
         is_test = _parser_is_test_file(file_path, repo_root)

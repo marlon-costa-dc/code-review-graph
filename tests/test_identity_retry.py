@@ -63,11 +63,11 @@ def test_persistent_failure_retries_only_failed_file_and_survives_reopen(
     with monkeypatch.context() as failed:
         calls = failing_parser(failed)
         first = incremental_update(repo, store, changed_files=[])
-        assert first["identity_rebuild"] is True
+        assert first.get("identity_rebuild") is None
         assert first["errors"] == [{"file": "broken.cpp", "error": "persistent parse failure"}]
         assert store.get_metadata("cpp_identity_version") is None
         assert store.get_node(f"{source.as_posix()}::run") is not None
-        assert set(calls) == {path.name for path in repo.iterdir()}
+        assert calls == ["broken.cpp"]
         calls.clear()
         with GraphStore(db) as reopened:
             again = incremental_update(repo, reopened, changed_files=[])
@@ -144,7 +144,7 @@ def test_ignored_failed_file_is_removed_or_reported_pending(
 
 
 @pytest.mark.parametrize("change_kind", ["committed", "reverted"])
-def test_pending_identity_preserves_git_freshness_and_content_reconciliation(
+def test_pending_identity_reconciles_content_without_advancing_git_freshness(
     legacy_repo,
     monkeypatch,
     change_kind,
@@ -185,8 +185,8 @@ def test_pending_identity_preserves_git_freshness_and_content_reconciliation(
         assert set(calls) == {"healthy_0.py", "broken.cpp"}
         assert updated["files_updated"] == 1
         assert updated["errors"]
-        assert updated["freshness_advanced"] is True
-        assert store.get_metadata("git_head_sha") == git("rev-parse", "HEAD")
+        assert updated["freshness_advanced"] is False
+        assert store.get_metadata("git_head_sha") == initial_sha
         assert store.get_metadata("cpp_identity_version") is None
     with monkeypatch.context() as recovered:
         calls = failing_parser(recovered, failing=False)

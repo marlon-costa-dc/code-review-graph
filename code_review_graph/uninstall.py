@@ -270,7 +270,7 @@ def _remove_mcp_entry(
     try:
         rewritten = _remove_jsonc_paths(raw, paths)
         reparsed = json.loads(skills._strip_jsonc(rewritten))
-    except (IndexError, KeyError, RecursionError, ValueError, json.JSONDecodeError) as exc:
+    except (IndexError, KeyError, RecursionError, ValueError) as exc:
         report.skipped_paths.append(f"{path} (safe JSONC edit failed; left unchanged: {exc})")
         return
     if reparsed != expected_data:
@@ -771,7 +771,7 @@ def _remove_hooks(
     try:
         rewritten = _remove_jsonc_paths(raw, paths)
         reparsed = json.loads(skills._strip_jsonc(rewritten))
-    except (IndexError, KeyError, RecursionError, ValueError, json.JSONDecodeError) as exc:
+    except (IndexError, KeyError, RecursionError, ValueError) as exc:
         report.skipped_paths.append(f"{path} (safe hook edit failed; left unchanged: {exc})")
         return
     if reparsed != expected:

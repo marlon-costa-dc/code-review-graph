@@ -150,7 +150,7 @@ def forget_files(
             _relink_edges(edges, Path(repo_root).resolve(), followed_dirs)
             store.store_file_nodes_edges(str(abs_path), nodes, edges, fhash)
             reparsed.append(file_path)
-        except (OSError, PermissionError) as exc:
+        except OSError as exc:
             logger.warning("Could not re-parse referrer %s: %s", file_path, exc)
         except Exception as exc:  # noqa: BLE001 - a parser failure is non-fatal
             logger.warning("Error re-parsing referrer %s: %s", file_path, exc)

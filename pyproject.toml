@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "code-review-graph"
-version = "2.4.0+dc.9"
+version = "2.4.0+dc.16"
 description = "Local-first knowledge graph for token-efficient code review through MCP and CLI"
 readme = {file = "README.md", content-type = "text/markdown"}
 license = "MIT"
@@ -45,8 +45,10 @@ dependencies = [
     # fails to build from source on Python 3.12 and newer.
     "pyyaml>=6.0.2,<7",
     "networkx>=3.2,<4",
-    "watchdog>=4.0.0,<7",
-    "filelock>=3.32.5,<5",
+    "watchdog>=4.0.0,<7; python_version < '3.11'",
+    "watchdog>=7.1.1,<8; python_version >= '3.11'",
+    "filelock>=3.32.5,<5; python_version < '3.11'",
+    "filelock>=4.3.0,<5; python_version >= '3.11'",
     "tomli>=2.0.0,<3; python_version < '3.11'",
 ]
 

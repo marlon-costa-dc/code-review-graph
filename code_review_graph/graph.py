@@ -15,7 +15,7 @@ import re
 import sqlite3
 import threading
 import time
-from collections.abc import Iterable, Iterator
+from collections.abc import Generator, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -34,7 +34,7 @@ if TYPE_CHECKING:
     from .parser import CodeParser, EdgeInfo, NodeInfo
     from .shared_parser_facts import SharedPythonFacts
 
-from .build_state import REFRESH_REQUEST_KEY
+from .build_state import REFRESH_REQUEST_KEY, SEED_REFERENCE_KEY
 from .constants import (
     BFS_ENGINE,
     CALLER_TEST_ROUTE_DEPTH,
@@ -500,6 +500,9 @@ class FlowAdjacency:
     has_tested_by: set[str]
     nodes_by_qn: dict[str, "GraphNode"]
     nodes_by_id: dict[int, "GraphNode"]
+    #: The repository root the node paths live under, if known. Scoring reads
+    #: path conventions relative to it, never the directories above it.
+    repo_root: Optional[str] = None
 
 
 @dataclass
@@ -1022,6 +1025,8 @@ class GraphStore:
         *,
         read_only: bool | None = None,
         checkout: Path | None = None,
+        view_seed: bool = True,
+        watch_cache: bool = False,
     ) -> None:
         self.db_path = Path(db_path)
         self.read_only = read_only_requested() if read_only is None else read_only
@@ -1049,8 +1054,15 @@ class GraphStore:
                 # raises here, and it is one of the failures this constructor
                 # explains.
                 self.db_path.parent.mkdir(parents=True, exist_ok=True)
+                # Manifest writers are serialized by the database write lock.
+                # Share their SQLite schema and pages, never reader transactions.
+                shared_cache = watch_cache and self.checkout is not None
                 conn = sqlite3.connect(
-                    str(self.db_path), timeout=30, check_same_thread=False,
+                    self.db_path.resolve().as_uri() + "?cache=shared"
+                    if shared_cache else str(self.db_path),
+                    uri=shared_cache, timeout=30, check_same_thread=False,
+                    # Limit idle per-checkout bytecode across a long-lived manifest.
+                    cached_statements=16 if shared_cache else 128,
                     isolation_level=None,  # Disable implicit transactions (#135)
                     factory=CheckoutConnection,
                 )
@@ -1155,6 +1167,25 @@ class GraphStore:
         # Identifies the read transaction currently open on this connection,
         # so a reader cannot roll back a transaction a writer took from it.
         self._active_read_txn: object | None = None
+        self._seed_view = False
+        if view_seed and self.checkout and self.get_metadata(SEED_REFERENCE_KEY):
+            try:
+                self._open_seed_view()
+            except BaseException:
+                self._conn.close()
+                raise
+
+    def _open_seed_view(self) -> None:
+        from .shared_generations import checkout_view
+
+        assert self.checkout is not None and isinstance(self._conn, CheckoutConnection)
+        self._conn.execute("PRAGMA temp_store=FILE")
+        self._conn.execute("BEGIN DEFERRED")
+        if ref := self.get_metadata(SEED_REFERENCE_KEY):
+            checkout_view(self._conn, self.checkout, ref)
+            self._seed_view = True
+        else:
+            self._conn.rollback()
 
     @staticmethod
     def has_checkout_schema(conn: sqlite3.Connection) -> bool:
@@ -1171,14 +1202,31 @@ class GraphStore:
         return SharedPythonFacts(self._conn, self.checkout.resolve(), parser)
 
     @contextmanager
-    def refresh(self, *, bulk: bool = False) -> Iterator[None]:
+    def refresh(self, *, bulk: bool = False) -> Generator[None, None, None]:
         """Publish a complete shared refresh or roll it back on failure."""
         if self.checkout is None:
             yield
             return
         assert isinstance(self._conn, CheckoutConnection)
-        with self._conn.refresh(bulk=bulk):
-            yield
+        view = self._seed_view
+        if view:
+            # The temporary schema belongs to the pinned read transaction.
+            self._conn.rollback()
+            self._seed_view = False
+        try:
+            with self._conn.refresh(bulk=bulk or bool(self.get_metadata(SEED_REFERENCE_KEY))):
+                if ref := self.get_metadata(SEED_REFERENCE_KEY):
+                    head = self.get_metadata("git_head_sha") or ""
+                    self.seed_generation(self.checkout, ref, head)
+                    self._conn.execute("DELETE FROM metadata WHERE key=?", (SEED_REFERENCE_KEY,))
+                yield
+        except BaseException:
+            if view:
+                try:
+                    self._open_seed_view()
+                except Exception:
+                    logger.exception("Could not reopen the checkout's seed view after rollback")
+            raise
 
     def _read_only_uri(self) -> str:
         """Open SQLite without creating or updating any database sidecar."""
@@ -1787,7 +1835,7 @@ class GraphStore:
         return changed
 
     @contextmanager
-    def read_snapshot(self, *, strict: bool = False) -> Iterator[None]:
+    def read_snapshot(self, *, strict: bool = False) -> Generator[None, None, None]:
         """Hold one snapshot for the duration of a multi-statement read.
 
         The connection runs with ``isolation_level=None``, so without this
@@ -2165,8 +2213,23 @@ class GraphStore:
             publish_projections(self._conn, self.checkout, ref)
         else:
             _, base, base_ref = seeded_generation
-            seed_projections(self._conn, base, base_ref, self.checkout, ref)
+            seed_projections(
+                self._conn, base, base_ref, self.checkout, ref,
+                reference_only=self.get_metadata(SEED_REFERENCE_KEY) == ref,
+            )
         return digest
+
+    def publish_settled_communities(self, branch: str, head: str) -> None:
+        """Community membership is a projection, outside immutable node and edge rows."""
+        from .shared_generations import generation_id, git_ref, publish_projections
+
+        if self.checkout is None or not isinstance(self._conn, CheckoutConnection):
+            raise GraphStoreError("Community publication requires a shared checkout")
+        if not self._conn.refresh_active:
+            raise GraphStoreError("Community publication requires an active refresh")
+        ref = git_ref(branch, head)
+        generation_id(self._conn, self.checkout, ref, head)
+        publish_projections(self._conn, self.checkout, ref, communities_only=True)
 
     def historical_ref_for_checkout(self) -> str | None:
         """Return the live Git ref when the native view was built on another ref."""
@@ -2184,7 +2247,7 @@ class GraphStore:
     @contextmanager
     def open_generation(
         self, ref: str, *, projections: bool = False, require_communities: bool = False,
-    ) -> Iterator[GraphStore]:
+    ) -> Generator[GraphStore, None, None]:
         """Open the published nodes and edges for a ref as a native query store.
 
         Node IDs are local to this materialization. Optionally rebuild
@@ -2214,7 +2277,7 @@ class GraphStore:
 
     def seed_generation(self, base: Path, ref: str, expected_head: str) -> int:
         """Populate this empty checkout from a peer's committed generation."""
-        from .incremental import _check_watch_cancelled
+        from .incremental import _WATCH_CANCELLATION, _check_watch_cancelled
         from .search import rebuild_fts_index
         from .shared_generations import load_projections, seed_rows
 
@@ -2233,7 +2296,9 @@ class GraphStore:
             quoted = name.replace('"', '""')
             self._conn.execute(f'DROP INDEX "{quoted}"')
         _check_watch_cancelled()
-        generation = seed_rows(self._conn, base, ref, expected_head, self.checkout)
+        cancellation = _WATCH_CANCELLATION.get()
+        with self._conn.interruptible(cancellation.is_set if cancellation is not None else None):
+            generation = seed_rows(self._conn, base, ref, expected_head, self.checkout)
         _check_watch_cancelled()
         fts = load_projections(
             self._conn, self._conn, base, ref, destination_root=self.checkout,
@@ -4450,6 +4515,10 @@ class GraphStore:
 
     def get_file_hashes(self) -> dict[str, str]:
         """Return indexed file paths mapped to the hash last stored for each file."""
+        if self.checkout and not self._seed_view and (ref := self.get_metadata(SEED_REFERENCE_KEY)):
+            from .shared_generations import reference_file_hashes
+
+            return reference_file_hashes(self._conn, self.checkout, ref)
         rows = self._conn.execute(
             "SELECT file_path, file_hash FROM nodes WHERE kind = 'File'"
         ).fetchall()
@@ -4841,8 +4910,8 @@ class GraphStore:
         # Validate before the empty-input short circuits so a bad mode is an
         # error rather than a silently accepted no-op.
         resolution_guard = _impact_resolution_guard(resolution)
-        max_depth = max(0, int(max_depth))
-        max_nodes = max(0, int(max_nodes))
+        max_depth = max(0, max_depth)
+        max_nodes = max(0, max_nodes)
         if not changed_files:
             return {
                 "changed_nodes": [],
@@ -5083,8 +5152,8 @@ class GraphStore:
                 f"got {resolution!r}"
             )
         direct_only = resolution == RESOLUTION_DIRECT
-        max_depth = max(0, int(max_depth))
-        max_nodes = max(0, int(max_nodes))
+        max_depth = max(0, max_depth)
+        max_nodes = max(0, max_nodes)
         nxg = self._build_networkx_graph()
 
         seeds = self._impact_seed_qns(changed_files)
@@ -5847,7 +5916,7 @@ class GraphStore:
 
     def get_communities_by_ids(self, ids: Iterable[int]) -> dict[int, sqlite3.Row]:
         """``id -> row`` with ``id``, ``name`` and ``size`` for these communities."""
-        wanted = sorted({int(i) for i in ids})
+        wanted = sorted(set(ids))
         found: dict[int, sqlite3.Row] = {}
         batch_size = 450
         for i in range(0, len(wanted), batch_size):
@@ -5899,6 +5968,7 @@ class GraphStore:
             has_tested_by=has_tested_by,
             nodes_by_qn=nodes_by_qn,
             nodes_by_id=nodes_by_id,
+            repo_root=self.get_repo_root(),
         )
 
     # --- Internal helpers ---

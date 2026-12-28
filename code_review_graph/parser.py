@@ -981,13 +981,14 @@ def _clear_parser_probe_cache() -> None:
         _PARSER_PROBE_GRAMMAR_LOCKS.clear()
 
 
-def _load_tree_sitter_parser(grammar: str):
+def _load_tree_sitter_parser(grammar: str) -> Parser | None:
     """Load a probed grammar, suppressing only known availability errors."""
     if not _parser_load_probe_succeeds(grammar):
         return None
     try:
         language_pack = importlib.import_module("tree_sitter_language_pack")
-        return language_pack.get_parser(grammar)  # type: ignore[attr-defined]
+        parser: Parser = language_pack.get_parser(grammar)
+        return parser
     except _EXPECTED_PARSER_LOAD_ERRORS as exc:
         _mark_parser_unavailable(grammar)
         logger.debug("tree-sitter parser unavailable for %s: %s", grammar, exc)
@@ -4122,7 +4123,7 @@ class CodeParser:
             try:
                 with path.open("rb") as fh:
                     head = fh.read(_SHEBANG_PROBE_BYTES)
-            except (OSError, PermissionError):
+            except OSError:
                 return None
         if not head.startswith(b"#!"):
             return None
@@ -4177,7 +4178,7 @@ class CodeParser:
         """Parse a single file and return extracted nodes and edges."""
         try:
             source = path.read_bytes()
-        except (OSError, PermissionError):
+        except OSError:
             return [], []
         return self.parse_bytes(path, source)
 
@@ -9984,7 +9985,7 @@ class CodeParser:
         """Parse class property declarations without evaluating their bodies."""
         try:
             source = module_path.read_bytes()
-        except (OSError, PermissionError):
+        except OSError:
             return {}
         parser = self._get_parser("python")
         if not parser:
@@ -10551,7 +10552,7 @@ class CodeParser:
         """Parse one module for the return annotations of its top-level defs."""
         try:
             source = module_path.read_bytes()
-        except (OSError, PermissionError):
+        except OSError:
             return {}
         parser = self._get_parser("python")
         if not parser:
@@ -16603,7 +16604,7 @@ class CodeParser:
             value = ast.literal_eval(
                 expression.text.decode("utf-8", errors="strict"),
             )
-        except (SyntaxError, ValueError, UnicodeDecodeError):
+        except (SyntaxError, ValueError):
             return None
         return value if isinstance(value, str) else None
 
@@ -20618,7 +20619,7 @@ class CodeParser:
         resolved_module = normalize_file_path(module_path)
         try:
             source = module_path.read_bytes()
-        except (OSError, PermissionError):
+        except OSError:
             return {}
         try:
             parser = self._get_parser("python")
@@ -23186,7 +23187,7 @@ class CodeParser:
 
         try:
             source = path.read_bytes()
-        except (OSError, PermissionError):
+        except OSError:
             return None
 
         parser = self._get_parser(language)
@@ -24332,14 +24333,14 @@ class CodeParser:
                 for fields in body.named_children:
                     if fields.type != "field_declaration_list":
                         continue
-                    for field in fields.named_children:
+                    for declaration in fields.named_children:
                         if (
-                            field.type == "field_declaration"
-                            and field.child_by_field_name("name") is None
+                            declaration.type == "field_declaration"
+                            and declaration.child_by_field_name("name") is None
                         ):
                             # The optional '*' and tag are siblings of the
                             # type; named fields are composition, not embedding.
-                            embedded_types.append(field.child_by_field_name("type"))
+                            embedded_types.append(declaration.child_by_field_name("type"))
             elif body is not None and body.type == "interface_type":
                 for element in body.named_children:
                     if element.type != "type_elem":
