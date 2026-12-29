@@ -413,6 +413,10 @@ from source logs the same counts. Later refreshes keep reporting `seeded_from`
 until a full build replaces the graph. Outside shared mode, `--seed-from`
 continues to select a vstore bundle.
 
+Watcher admission uses legacy ancestry only while its checkout metadata
+table exists. Retired namespaces keep their migration diagnostics without
+blocking a new checkout.
+
 Use `code-review-graph query file_summary path.py --generation-ref refs/heads/main`
 to read the last published structural view of that ref for the selected
 checkout. The MCP `query_graph_tool` accepts the same `generation_ref`. This
