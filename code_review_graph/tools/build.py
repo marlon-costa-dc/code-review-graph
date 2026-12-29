@@ -131,11 +131,6 @@ def refresh_shared_watch(
     """Publish a watcher update while the caller holds the shared writer lock."""
     profile = _refresh_profile(False, None, "full", None, None, follow)
     request = _refresh_request(root, None, follow, profile)
-    if (completed := store.get_metadata(REFRESH_REQUEST_KEY)) and (
-        json.loads(completed)["request"] == request.request
-        and store.get_metadata(SEED_PROFILE_KEY) == request.seed_profile
-    ):
-        return
     base = store.get_metadata("git_head_sha")
     sentinel = store.get_metadata(_CPP_IDENTITY_PENDING_KEY)
     cold = (sentinel == _CPP_COLD_BUILD_SENTINEL

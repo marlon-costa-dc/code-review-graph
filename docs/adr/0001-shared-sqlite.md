@@ -86,3 +86,19 @@ persists newly found scopes without permitting workers to write SQLite.
 AI Hub selects and supervises the engine; it does not own graph data or
 refresh leases. Its runtime acceptance and activation remain governed by
 AI Hub ADR 0026 and ADR 0030.
+
+Shared schema version 5 adds an explicit checkout namespace lifecycle in
+`crg_checkout_namespaces`. A namespace is active while its checkout is in the
+active watch manifest, idle while its path still exists outside the watcher,
+and retired when its path is gone. `prune` reports expired namespaces in dry-run
+and, with `--apply`, removes the native `crg_<sha256(checkout)>_*` tables,
+bindings, projections and input bindings after `CRG_NAMESPACE_RETENTION_DAYS`
+days without use (default 7). Generations left without any binding enter the
+normal orphan-generation collection, so shared payloads survive only while a
+live generation references them.
+
+Shared vector payloads are keyed by `text_hash` alone. `provider` and
+`vector_sha` remain provenance/integrity columns, not sharing keys; a provider
+change for the same `text_hash` is refused until the vector payloads are
+explicitly reset. A checkout reuses a stored vector by `text_hash` regardless
+of its Git scope or checkout path.

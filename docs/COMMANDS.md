@@ -457,6 +457,20 @@ each reported retention budget. Set `CRG_RETENTION_DAYS`,
 Setting any limit to zero retains no unbound artifacts. Compact explicitly
 to reclaim unused SQLite pages on disk.
 
+In shared storage, `prune` also applies the checkout namespace retention.
+`CRG_NAMESPACE_RETENTION_DAYS` defaults to 7 and controls how long a checkout
+outside the active watch manifest keeps its materialized `crg_<hash>_*` tables.
+The active manifest is `$CRG_HOME/watch-manifest.json`; when it is absent the
+namespace purge is refused. `--apply` removes expired namespaces in batches
+(`CRG_NAMESPACE_PURGE_BATCH`, default 50), releases their shared bindings and
+queues orphan generations for collection. `--compact` remains explicit, runs
+outside the watcher, and refuses to start when free space cannot hold the live
+database copy.
+
+Embedding sharing is keyed only by `text_hash`. A stored vector with a
+different provider for the same `text_hash` is rejected instead of being mixed
+silently; reset the vector payloads before changing the embedding provider.
+
 `prune` also drops a registry entry whose repository is gone or whose
 registered `data_dir` no longer exists; with `CRG_SHARED_DB` set, checkouts
 never create their own directory, so only a missing repository counts there.
