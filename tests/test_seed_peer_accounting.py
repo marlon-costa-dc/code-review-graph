@@ -395,6 +395,12 @@ def test_legacy_removed_worktree_blocks_full_only_for_descendant_history(
         conn.execute("DROP TABLE crg_seed_origins")
         conn.execute("UPDATE _crg_shared SET version=3")
     assert migrate_selected_database() == (3, 5, 1)
+    with sqlite3.connect(db) as conn:
+        # A retained diagnostic outlives the materialization after namespace purge.
+        conn.execute(
+            "INSERT INTO crg_shared_migration_issues VALUES (?, ?)",
+            ("crg_" + "0" * 64 + "_", "unresolved legacy origin"),
+        )
 
     with GraphStore(db, checkout=child) as store:
         with pytest.raises(SeedUnavailableError, match="No compatible published graph"):
