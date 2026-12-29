@@ -1,5 +1,6 @@
 """Tests for the embeddings module."""
 
+import hashlib
 import json
 import os
 import random
@@ -208,14 +209,14 @@ class TestEmbeddingStore:
                     db, graph_store=graph,
                 ) as store:
                     assert store.embed_nodes([node]) == 1
-                assert provider.embed.call_count == max(1, index)
+                assert provider.embed.call_count == 1
                 with GraphStore(db, checkout=root, read_only=True) as graph, EmbeddingStore(
                     db, graph_store=graph,
                 ) as store:
-                    assert store.search("symbol") == [(name, 1.0 if index < 2 else 0.0)]
+                    assert store.search("symbol") == [(name, 1.0)]
 
         with sqlite3.connect(db) as conn:
-            assert conn.execute("SELECT COUNT(*) FROM crg_vector_payloads").fetchone() == (3,)
+            assert conn.execute("SELECT COUNT(*) FROM crg_vector_payloads").fetchone() == (1,)
 
     def test_shared_legacy_vectors_migrate_without_calls_or_losing_symbols(
         self, tmp_path, monkeypatch,
@@ -242,9 +243,11 @@ class TestEmbeddingStore:
                 assert set(store.search("f")) == {("left.py::f", 1.0), ("right.py::f", 1.0)}
             provider.embed.assert_not_called()
         with sqlite3.connect(db) as conn:
-            assert conn.execute("SELECT version FROM _crg_shared").fetchone() == (4,)
+            assert conn.execute("SELECT version FROM _crg_shared").fetchone() == (5,)
             assert conn.execute("SELECT COUNT(*) FROM crg_vector_payloads").fetchone() == (1,)
-            assert conn.execute("SELECT COUNT(*) FROM crg_vector_scopes").fetchone() == (0,)
+            assert conn.execute(
+                "SELECT COUNT(*) FROM sqlite_master WHERE name='crg_vector_scopes'"
+            ).fetchone() == (0,)
 
     def test_prune_previews_expired_vectors_and_keeps_active_links(self, tmp_path, monkeypatch):
         from code_review_graph.prune import prune
@@ -478,7 +481,8 @@ class TestEmbeddingStoreSearch:
 
     @staticmethod
     def _insert(store, name, vec, provider=PROVIDER):
-        shared_vectors.link(store._conn, [(name, _encode_vector(vec), "hash", provider)], (), set())
+        key = hashlib.sha256(f"{name}:{vec}:{provider}".encode()).hexdigest()
+        shared_vectors.link(store._conn, [(name, _encode_vector(vec), key, provider)], (), set())
 
     def test_matches_the_python_loop(self, tmp_path):
         pytest.importorskip("numpy")
@@ -514,9 +518,9 @@ class TestEmbeddingStoreSearch:
 
             assert results == [
                 ("aligned", 1.0),
-                ("zero_norm", 0.0),
-                ("two_dims", 0.0),
                 ("orthogonal", 0.0),
+                ("two_dims", 0.0),
+                ("zero_norm", 0.0),
             ]
             assert results == store._search_pure_python([1.0, 0.0, 0.0], self.PROVIDER, 10)
         finally:

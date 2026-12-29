@@ -7,6 +7,7 @@ on top of ``--apply`` (epic aihub-3t7yh.3.3).
 
 from __future__ import annotations
 
+import shutil
 import sqlite3
 import sys
 from contextlib import closing
@@ -18,7 +19,7 @@ if sys.version_info >= (3, 11):
 else:
     import tomli as tomllib
 
-from . import shared_artifact_retention, shared_generations, shared_vectors
+from . import shared_artifact_retention, shared_generations, shared_namespaces, shared_vectors
 from .constants import env_int
 from .daemon import (
     DaemonConfig,
@@ -40,6 +41,7 @@ class PruneReport:
     removed_watch: list[str] = field(default_factory=list)
     orphan_data_dirs: list[str] = field(default_factory=list)
     applied: bool = False
+    namespaces: str = ""
     vector_retention: str = ""
 
     def summary(self) -> str:
@@ -48,6 +50,7 @@ class PruneReport:
             f"prune ({mode}): registry -{len(self.removed_registry)}, "
             f"watch -{len(self.removed_watch)}, "
             f"orphan data dirs {len(self.orphan_data_dirs)}"
+            f", {self.namespaces}"
             f"{self.vector_retention}"
         )
 
@@ -147,7 +150,12 @@ def remove_orphan_data_dirs(orphans: list[str]) -> list[str]:
     return removed
 
 
-def _prune_shared_artifacts(path: Path, *, apply: bool, compact: bool) -> str:
+def _prune_shared_artifacts(
+    path: Path,
+    *,
+    apply: bool,
+    compact: bool,
+) -> tuple[str, str]:
     def limit(name: str, default: int, ceiling: int | None = None) -> int:
         value = env_int(name, default, strict=True)
         if value < 0 or (ceiling is not None and value > ceiling):
@@ -157,43 +165,85 @@ def _prune_shared_artifacts(path: Path, *, apply: bool, compact: bool) -> str:
     days = limit("CRG_RETENTION_DAYS", 7)
     percent = limit("CRG_RETENTION_PERCENT", 10, 100)
     mib = limit("CRG_RETENTION_MAX_MIB", 512)
+    namespace_days = limit("CRG_NAMESPACE_RETENTION_DAYS", 7)
+    batch = limit("CRG_NAMESPACE_PURGE_BATCH", 50)
+    if batch == 0:
+        raise ValueError("Invalid retention limit CRG_NAMESPACE_PURGE_BATCH=0")
     lock = WriteLock(path)
     if apply and not lock.acquire():
         raise RuntimeError(f"Cannot prune {path}: shared graph writer holds the lock")
     try:
         uri = path.as_uri() + ("?mode=rw" if apply else "?mode=ro")
-        with closing(sqlite3.connect(
-            uri, uri=True, isolation_level=None, factory=CheckoutConnection,
-        )) as conn:
+        with closing(
+            sqlite3.connect(
+                uri,
+                uri=True,
+                isolation_level=None,
+                factory=CheckoutConnection,
+            )
+        ) as conn:
+            verify_shared_file(conn, path, initialize=False)
+            active = shared_namespaces.read_active_checkouts()
+            namespaces = shared_namespaces.purge_namespaces(
+                conn,
+                active=active,
+                retention_days=namespace_days,
+                apply=apply,
+                batch_size=batch,
+            )
             conn.execute("BEGIN IMMEDIATE" if apply else "BEGIN")
             with conn:
-                verify_shared_file(conn, path, initialize=False)
                 table = conn.execute(
                     "SELECT 1 FROM sqlite_schema WHERE name='crg_vector_payloads'"
                 ).fetchone()
                 generation_count, generation_bytes, generation_budget = shared_generations.prune(
-                    conn, days=days, percent=percent, max_bytes=mib * 1024 ** 2, apply=apply,
+                    conn,
+                    days=days,
+                    percent=percent,
+                    max_bytes=mib * 1024**2,
+                    apply=apply,
                 )
                 facts, manifests, artifact_bytes, artifact_budget = shared_artifact_retention.prune(
-                    conn, days=days, percent=percent, max_bytes=mib * 1024 ** 2, apply=apply,
+                    conn,
+                    days=days,
+                    percent=percent,
+                    max_bytes=mib * 1024**2,
+                    apply=apply,
                 )
                 count, reclaimed, budget = (
                     shared_vectors.prune(
-                        conn, days=days, percent=percent, max_bytes=mib * 1024 ** 2, apply=apply,
-                    ) if table else (0, 0, 0)
+                        conn,
+                        days=days,
+                        percent=percent,
+                        max_bytes=mib * 1024**2,
+                        apply=apply,
+                    )
+                    if table
+                    else (0, 0, 0)
                 )
             if compact:
+                page = conn.execute("PRAGMA page_size").fetchone()[0]
+                pages = conn.execute("PRAGMA page_count").fetchone()[0]
+                free_pages = conn.execute("PRAGMA freelist_count").fetchone()[0]
+                needed = (pages - free_pages) * page
+                available = shutil.disk_usage(path.parent).free
+                if available < needed + 256 * 1024**2:
+                    raise RuntimeError(
+                        f"Cannot compact {path}: live database needs about {needed} bytes, "
+                        f"only {available} bytes are free"
+                    )
                 conn.execute("VACUUM")
     finally:
         if apply:
             lock.release()
     return (
+        namespaces.summary(),
         f", vector retention {days} days/{percent}%/{mib} MiB, "
         f"effective budget {budget} bytes, orphan vectors -{count} ({reclaimed} bytes), "
         f"generation budget {generation_budget} bytes, "
         f"orphan generations -{generation_count} ({generation_bytes} payload bytes), "
         f"artifact budget {artifact_budget} bytes, "
-        f"orphan parser facts -{facts}, orphan manifests -{manifests} ({artifact_bytes} bytes)"
+        f"orphan parser facts -{facts}, orphan manifests -{manifests} ({artifact_bytes} bytes)",
     )
 
 
@@ -212,7 +262,9 @@ def prune(
     if compact and (not apply or shared is None or not shared.is_file()):
         raise ValueError("--compact requires --apply and an existing CRG_SHARED_DB")
     if shared is not None and shared.is_file():
-        report.vector_retention = _prune_shared_artifacts(shared, apply=apply, compact=compact)
+        report.namespaces, report.vector_retention = _prune_shared_artifacts(
+            shared, apply=apply, compact=compact
+        )
     report.removed_registry = _dead_registry_paths(registry)
     report.removed_watch = [
         p for p in _raw_watch_paths(config_path or default_config_path()) if not _repo_is_alive(p)

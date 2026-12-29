@@ -8,17 +8,13 @@ and that a repository that fails leaves the others watched.
 
 from __future__ import annotations
 
-import errno
-import gc
 import json
 import os
 import shutil
-import sqlite3
 import subprocess
 import sys
 import threading
 import time
-import weakref
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -27,7 +23,7 @@ import pytest
 import code_review_graph.incremental as incremental
 import code_review_graph.watch_set as watch_set_module
 from code_review_graph import watch_registry
-from code_review_graph.daemon import read_watch_health, watch_health_path, watcher_status
+from code_review_graph.daemon import read_watch_health, watch_health_path
 from code_review_graph.graph import GraphStore
 from code_review_graph.incremental import full_build
 from code_review_graph.locking import WriteLock

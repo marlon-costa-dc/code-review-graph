@@ -8,16 +8,17 @@ import time
 from collections.abc import Generator, Sequence
 from contextlib import contextmanager
 
+from .errors import GraphStoreError
+
 _PAYLOADS = """
 CREATE TABLE IF NOT EXISTS crg_vector_payloads (
     id INTEGER PRIMARY KEY,
+    text_hash TEXT NOT NULL UNIQUE,
     provider TEXT NOT NULL,
-    text_hash TEXT NOT NULL,
     vector_sha TEXT NOT NULL,
     vector BLOB NOT NULL,
     link_count INTEGER NOT NULL DEFAULT 0,
-    orphaned_at REAL,
-    UNIQUE (provider, text_hash, vector_sha)
+    orphaned_at REAL
 )
 """
 _SCOPES = """
@@ -67,16 +68,46 @@ def _write(conn: sqlite3.Connection) -> Generator[None, None, None]:
         raise
 
 
+def _has_text_hash_unique(conn: sqlite3.Connection) -> bool:
+    for row in conn.execute("PRAGMA index_list(crg_vector_payloads)"):
+        if not row[2]:
+            continue
+        index_name = str(row[1]).replace('"', '""')
+        columns = [item[2] for item in conn.execute(f'PRAGMA index_info("{index_name}")')]
+        if columns == ["text_hash"]:
+            return True
+    return False
+
+
+def _ensure_text_hash_unique(conn: sqlite3.Connection) -> None:
+    """Make text_hash the one sharing key, migrating v4 tables in place."""
+    if _has_text_hash_unique(conn):
+        return
+    try:
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS crg_vector_payloads_text_hash "
+            "ON crg_vector_payloads(text_hash)"
+        )
+    except sqlite3.IntegrityError as exc:
+        raise GraphStoreError(
+            "Cannot share vectors by text_hash: the same text_hash has more than one "
+            "stored vector. Reset the vector payloads before switching providers."
+        ) from exc
+
+
 def initialize(conn: sqlite3.Connection) -> None:
     """Migrate one checkout atomically, retaining its legacy vector bindings."""
     if "payload_id" in columns(conn):
+        if not _has_text_hash_unique(conn):
+            with _write(conn):
+                conn.execute(_PAYLOADS)
+                _ensure_text_hash_unique(conn)
         return
     with _write(conn):
         old = columns(conn)
         if "payload_id" in old:
             return
         conn.execute(_PAYLOADS)
-        conn.execute(_SCOPES)
         if old:
             conn.execute("ALTER TABLE embeddings RENAME TO embeddings_before_payloads")
         conn.execute(_LINKS)
@@ -96,51 +127,64 @@ def initialize(conn: sqlite3.Connection) -> None:
                 payload = _intern(conn, identity, key, vector)
                 conn.execute("INSERT INTO embeddings VALUES (?, ?, ?, ?)",
                              (name, identity, key, payload))
-            # Legacy rows have no provenance for cross-checkout reuse. The
-            # migration keeps their original bindings but publishes no scopes.
             conn.execute("DROP TABLE embeddings_before_payloads")
+        _ensure_text_hash_unique(conn)
 
 
 def _intern(conn: sqlite3.Connection, provider: str, key: str, vector: bytes) -> int:
     digest = hashlib.sha256(vector).hexdigest()
+    row = conn.execute(
+        "SELECT id, provider, vector_sha FROM crg_vector_payloads WHERE text_hash=?",
+        (key,),
+    ).fetchone()
+    if row is not None:
+        if row[1] != provider:
+            raise GraphStoreError(
+                f"Cannot reuse embedding for text_hash {key}: stored provider {row[1]!r} "
+                f"differs from {provider!r}. Reset the vector payloads before changing "
+                "the embedding provider."
+            )
+        if row[2] != digest:
+            raise GraphStoreError(
+                f"Cannot reuse embedding for text_hash {key}: stored vector checksum differs."
+            )
+        return int(row[0])
     conn.execute(
-        "INSERT OR IGNORE INTO crg_vector_payloads (provider, text_hash, vector_sha, vector) "
+        "INSERT OR IGNORE INTO crg_vector_payloads (text_hash, provider, vector_sha, vector) "
         "VALUES (?, ?, ?, ?)",
-        (provider, key, digest, vector),
+        (key, provider, digest, vector),
     )
-    return int(conn.execute(
-        "SELECT id FROM crg_vector_payloads WHERE provider=? AND text_hash=? AND vector_sha=?",
-        (provider, key, digest),
-    ).fetchone()[0])
+    row = conn.execute(
+        "SELECT id, provider, vector_sha FROM crg_vector_payloads WHERE text_hash=?",
+        (key,),
+    ).fetchone()
+    if row is None or row[1] != provider or row[2] != digest:
+        raise GraphStoreError(f"Could not store embedding for text_hash {key}")
+    return int(row[0])
 
 
 def reusable(
     conn: sqlite3.Connection, provider: str, keys: Sequence[str], scopes: Sequence[str],
 ) -> dict[str, bytes]:
-    """Find matching payloads through the current checkout or direct peers."""
-    found: dict[str, bytes] = {}
-    conflicts: set[str] = set()
+    """Find matching payloads by text_hash, independent of checkout or scope."""
+    del scopes
+    if not keys:
+        return {}
     marks = ",".join("?" for _ in keys)
-
-    def collect(rows: sqlite3.Cursor) -> None:
-        for key, vector in rows:
-            if found.setdefault(key, vector) != vector:
-                conflicts.add(key)
-
-    collect(conn.execute(
-        "SELECT e.text_hash, p.vector FROM embeddings e "
-        "JOIN crg_vector_payloads p ON p.id=e.payload_id "
-        f"WHERE e.provider=? AND e.text_hash IN ({marks})",
-        (provider, *keys),
-    ))
-    for scope in scopes:
-        collect(conn.execute(
-            "SELECT s.text_hash, p.vector FROM crg_vector_scopes s "
-            "JOIN crg_vector_payloads p ON p.id=s.payload_id "
-            f"WHERE s.scope=? AND s.provider=? AND s.text_hash IN ({marks})",
-            (scope, provider, *keys),
-        ))
-    return {key: vector for key, vector in found.items() if key not in conflicts}
+    found: dict[str, bytes] = {}
+    for key, vector, stored_provider in conn.execute(
+        "SELECT text_hash, vector, provider FROM crg_vector_payloads "
+        f"WHERE text_hash IN ({marks})",
+        tuple(keys),
+    ):
+        if stored_provider != provider:
+            raise GraphStoreError(
+                f"Cannot reuse embedding for text_hash {key}: stored provider "
+                f"{stored_provider!r} differs from {provider!r}. Reset the vector "
+                "payloads before changing the embedding provider."
+            )
+        found[key] = vector
+    return found
 
 
 def link(
@@ -149,7 +193,8 @@ def link(
     scopes: Sequence[str],
     generated: set[str],
 ) -> None:
-    """Publish symbols and the payloads observed for those symbols together."""
+    """Publish symbols and their text_hash-addressed vector payloads together."""
+    del scopes, generated
     with _write(conn):
         payloads: dict[tuple[str, str], int] = {}
         for name, vector, key, provider in rows:
@@ -162,14 +207,6 @@ def link(
                 "text_hash=excluded.text_hash, payload_id=excluded.payload_id",
                 (name, provider, key, payloads[identity]),
             )
-        # A peer's hit creates a checkout link, not a new origin for the
-        # payload. Otherwise a repo with two remotes could bridge two pools.
-        conn.executemany(
-            "INSERT OR REPLACE INTO crg_vector_scopes VALUES (?, ?, ?, ?)",
-            ((scope, provider, key, payload)
-             for (provider, key), payload in payloads.items() if key in generated
-             for scope in scopes),
-        )
 
 
 def prune(
@@ -203,6 +240,9 @@ def prune(
         orphan -= size
         reclaimed += size
     if apply and victims:
-        conn.executemany("DELETE FROM crg_vector_scopes WHERE payload_id=?", victims)
+        if conn.execute(
+            "SELECT 1 FROM sqlite_schema WHERE name='crg_vector_scopes'"
+        ).fetchone():
+            conn.executemany("DELETE FROM crg_vector_scopes WHERE payload_id=?", victims)
         conn.executemany("DELETE FROM crg_vector_payloads WHERE id=? AND link_count=0", victims)
     return len(victims), reclaimed, budget

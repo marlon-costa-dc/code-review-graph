@@ -359,7 +359,7 @@ def test_legacy_shared_namespace_migration_restores_seed_origin(
 
     previous, current, issues = migrate_selected_database()
 
-    assert (previous, current, issues) == (3, 4, 0)
+    assert (previous, current, issues) == (3, 5, 0)
     with sqlite3.connect(db) as conn:
         rows = conn.execute(
             "SELECT root FROM crg_seed_origins WHERE root=?", (str(root.resolve()),),
@@ -394,7 +394,7 @@ def test_legacy_removed_worktree_blocks_full_only_for_descendant_history(
     with sqlite3.connect(db) as conn:
         conn.execute("DROP TABLE crg_seed_origins")
         conn.execute("UPDATE _crg_shared SET version=3")
-    assert migrate_selected_database() == (3, 4, 1)
+    assert migrate_selected_database() == (3, 5, 1)
 
     with GraphStore(db, checkout=child) as store:
         with pytest.raises(SeedUnavailableError, match="No compatible published graph"):
