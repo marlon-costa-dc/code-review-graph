@@ -47,6 +47,10 @@ _FRAMEWORK_BASE_CLASSES = liveness_rules.FRAMEWORK_BASE_CLASSES
 # Used as fallback when INHERITS edges to external base classes are absent.
 _CDK_CLASS_SUFFIXES = ("Stack", "Construct", "Pipeline", "Resources", "Layer")
 
+# Python's ``ast.NodeVisitor.visit`` dispatches to ``visit_<NodeType>`` by name;
+# the method has no call site in the source.
+_VISITOR_BASE_CLASSES = frozenset({"NodeVisitor", "NodeTransformer"})
+
 # Patterns for mock/stub variables in test files that should not be flagged dead.
 _MOCK_NAME_RE = re.compile(
     r"^(mock[A-Z_]|Mock[A-Z]|createMock[A-Z])|"  # mockDynamoClient, MockService, createMockX
@@ -2034,6 +2038,7 @@ def find_dead_code(
     max_class_name_length = max(map(len, class_names), default=0)
     class_bases: dict[str, list[str]] = {}
     base_targets: dict[str, set[str]] = {}
+    implemented_bases: dict[str, set[str]] = {}
     importer_files: dict[str, set[str]] = {}
     csharp_member_scopes: dict[str, set[str]] | None = None
     conn = store._conn
@@ -2044,22 +2049,26 @@ def find_dead_code(
         f"WHEN instr(e.extra, '\"{INHERITED_ENDPOINT_KEY}\"') AND json_valid(e.extra) "
         f"THEN json_extract(e.extra, '$.{INHERITED_ENDPOINT_KEY}') END, "
         f"CASE WHEN instr(e.extra, '\"{INHERITED_THROUGH_KEY}\"') AND json_valid(e.extra) "
-        f"THEN json_extract(e.extra, '$.{INHERITED_THROUGH_KEY}') END "
+        f"THEN json_extract(e.extra, '$.{INHERITED_THROUGH_KEY}') END, "
+        f"CASE WHEN instr(e.extra, '\"heritage\"') AND json_valid(e.extra) "
+        f"THEN json_extract(e.extra, '$.heritage') END "
         "FROM edges e LEFT JOIN nodes n ON n.qualified_name = e.source_qualified "
         "WHERE e.kind IN ('CALLS', 'TESTED_BY', 'IMPORTS_FROM', 'INHERITS', 'REFERENCES')"
     ):
-        edge_kind, source, target, file_path, language, claimed, through = row
+        edge_kind, source, target, file_path, language, claimed, through, heritage = row
         # The class hierarchy and import graph describe the code, not its use,
         # so a story still counts here. Only liveness evidence skips stories.
         if edge_kind == "INHERITS":
             class_bases.setdefault(source, []).append(target.rsplit("::", 1)[-1])
             base_targets.setdefault(source, set()).add(target)
+            if heritage == "implements":
+                implemented_bases.setdefault(source, set()).add(target)
         elif edge_kind == "IMPORTS_FROM":
             importer_files.setdefault(file_path, set()).add(target)
         if _STORYBOOK_FILE_RE.search(file_path):
             continue
         incoming_kinds.setdefault(target, set()).add(edge_kind)
-        if edge_kind in ("CALLS", "INHERITS"):
+        if edge_kind in ("CALLS", "INHERITS", "REFERENCES"):
             bare_files_by_language.setdefault((edge_kind, target, language), set()).add(file_path)
             bare_files_all.setdefault((edge_kind, target), set()).add(file_path)
         if edge_kind == "CALLS":
@@ -2309,6 +2318,22 @@ def find_dead_code(
             if base_name is not None:
                 continue
 
+        # Visitor dispatch: ast.NodeVisitor calls ``visit_<NodeType>`` by name
+        # and ``generic_visit`` is invoked through it as well.
+        if node.kind in ("Function", "Test") and node.parent_name:
+            parent_qn = node.qualified_name.rsplit(".", 1)[0]
+            if node.name.startswith("visit_") or node.name == "generic_visit":
+                base_leaves = {
+                    target.rsplit("::", 1)[-1].rsplit(".", 1)[-1]
+                    for target in base_targets.get(parent_qn, ())
+                }
+                if base_leaves & _VISITOR_BASE_CLASSES:
+                    continue
+            # A method of a class that implements an interface is the
+            # interface's contract, called by the runtime/framework.
+            if implemented_bases.get(parent_qn):
+                continue
+
         incoming = set(incoming_kinds.get(node.qualified_name, ()))
         # Also check class-qualified edges (e.g. "ClassName::method") which
         # lack the file-path prefix used in node.qualified_name.
@@ -2349,6 +2374,13 @@ def find_dead_code(
         has_test_refs = outgoing_tb
         has_importers = "IMPORTS_FROM" in incoming
         has_references = "REFERENCES" in incoming
+        if not has_references:
+            bare_ref_files = _bare_files(node.name, node.language or "", "REFERENCES")
+            if any(
+                _is_plausible_caller(file, node.file_path, node.name)
+                for file in bare_ref_files
+            ):
+                has_references = True
         has_subclasses = "INHERITS" in incoming
 
         # For classes with no direct references, check if any member has callers.

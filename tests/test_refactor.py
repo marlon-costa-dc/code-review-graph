@@ -1284,3 +1284,216 @@ class TestFindDeadCodeJavaAnnotations:
             {"toString", "hashCode", "qualified", "withArgs", "testNg", "rows"}
         )
         assert {"lookalike", "unusedHelper"} <= dead
+
+
+class TestDeadCodeFalsePositives:
+    """Real parser→store→find_dead_code regressions for reported false positives."""
+
+    @staticmethod
+    def _dead(tmp_path, files):
+        root = tmp_path.resolve()
+        for name, text in files.items():
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+        with GraphStore(root / "graph.db") as store:
+            full_build(root, store)
+            return find_dead_code(store, root=root)
+
+    def test_new_expression_keeps_typescript_class_alive(self, tmp_path):
+        dead = self._dead(tmp_path, {
+            "extension.ts": (
+                "export class UsedClass {}\n"
+                "export class UnusedClass {}\n"
+                "export const instance = new UsedClass();\n"
+            ),
+        })
+        names = {row["name"] for row in dead}
+        assert "UsedClass" not in names
+        assert "UnusedClass" in names
+
+    def test_anonymous_arrow_callback_has_no_phantom_function(self, tmp_path):
+        dead = self._dead(tmp_path, {
+            "app.ts": (
+                "function helper(value: number): number { return value; }\n"
+                "const mapped = [1, 2].map(m => helper(m));\n"
+                "function unused(): number { return 0; }\n"
+            ),
+        })
+        names = {row["name"] for row in dead}
+        assert "m" not in names
+        assert "helper" not in names
+        assert "unused" in names
+
+    def test_local_callback_and_returned_closure_are_live(self, tmp_path):
+        dead = self._dead(tmp_path, {
+            "helpers.ts": (
+                "function setup(register: (cb: () => void) => void) {\n"
+                "  const refresh = () => {};\n"
+                "  register(refresh);\n"
+                "}\n"
+                "function debounce() {\n"
+                "  const debounced = () => {};\n"
+                "  return debounced;\n"
+                "}\n"
+                "function unusedHelper() {}\n"
+            ),
+        })
+        names = {row["name"] for row in dead}
+        assert "refresh" not in names
+        assert "debounced" not in names
+        assert "unusedHelper" in names
+
+    def test_vscode_lifecycle_and_interface_methods_are_live(self, tmp_path):
+        dead = self._dead(tmp_path, {
+            "extension.ts": (
+                "import * as vscode from 'vscode';\n"
+                "export class Provider implements vscode.TreeDataProvider<vscode.TreeItem> {\n"
+                "  getTreeItem(element: vscode.TreeItem) { return element; }\n"
+                "  getChildren() { return []; }\n"
+                "}\n"
+                "export function activate() {}\n"
+                "export function deactivate() {}\n"
+                "class Plain {\n"
+                "  getTreeItem() { return null; }\n"
+                "}\n"
+            ),
+        })
+        qnames = {row["qualified_name"] for row in dead}
+        names = {row["name"] for row in dead}
+        assert not any(q.endswith("::Provider.getTreeItem") for q in qnames)
+        assert not any(q.endswith("::Provider.getChildren") for q in qnames)
+        assert "activate" not in names
+        assert "deactivate" not in names
+        assert any(q.endswith("::Plain.getTreeItem") for q in qnames)
+
+    def test_python_value_references_cover_containers_and_callables(self, tmp_path):
+        dead = self._dead(tmp_path, {
+            "app.py": (
+                "import functools\n"
+                "import threading\n"
+                "\n"
+                "class _WindowsJob:\n"
+                "    def __init__(self) -> None:\n"
+                "        class IoCounters:\n"
+                "            pass\n"
+                "        class BasicLimitInformation:\n"
+                "            pass\n"
+                "        class Extended:\n"
+                "            _fields_ = [('basic', BasicLimitInformation), ('io', IoCounters)]\n"
+                "\n"
+                "def d1():\n"
+                "    return 1\n"
+                "\n"
+                "def d2():\n"
+                "    return 2\n"
+                "\n"
+                "DIAGRAMS = [('a', d1), ('b', d2)]\n"
+                "\n"
+                "class Resolver:\n"
+                "    def __init__(self, exists) -> None:\n"
+                "        self._file_exists = exists or self._exists_exact\n"
+                "    def _exists_exact(self, path) -> bool:\n"
+                "        return True\n"
+                "\n"
+                "class Sources:\n"
+                "    def resolve_js_module(self, spec, from_file):\n"
+                "        return None\n"
+                "\n"
+                "def _session_status_body(cli):\n"
+                "    return cli\n"
+                "\n"
+                "def command(body=_session_status_body):\n"
+                "    return body('x')\n"
+                "\n"
+                "def install():\n"
+                "    def _restore():\n"
+                "        return None\n"
+                "    return _restore\n"
+                "\n"
+                "def use_partial(sources):\n"
+                "    return functools.partial(sources.resolve_js_module, from_file='x')\n"
+                "\n"
+                "def start_a():\n"
+                "    def run():\n"
+                "        return None\n"
+                "    return threading.Thread(target=run)\n"
+                "\n"
+                "def start_b():\n"
+                "    def run():\n"
+                "        return None\n"
+                "    return threading.Thread(target=run)\n"
+                "\n"
+                "def dead_helper():\n"
+                "    return None\n"
+            ),
+        })
+        names = {row["name"] for row in dead}
+        assert names.isdisjoint({
+            "IoCounters", "BasicLimitInformation", "d1", "d2",
+            "_exists_exact", "resolve_js_module", "_session_status_body",
+            "_restore", "run",
+        })
+        assert "dead_helper" in names
+
+    def test_python_ast_visitor_dispatch_is_live(self, tmp_path):
+        dead = self._dead(tmp_path, {
+            "visitor.py": (
+                "import ast\n"
+                "\n"
+                "class Base(ast.NodeVisitor):\n"
+                "    def visit_Name(self, node):\n"
+                "        return None\n"
+                "    def generic_visit(self, node):\n"
+                "        return None\n"
+                "\n"
+                "class Plain:\n"
+                "    def visit_Name(self, node):\n"
+                "        return None\n"
+            ),
+        })
+        qnames = {row["qualified_name"] for row in dead}
+        assert not any(q.endswith("::Base.visit_Name") for q in qnames)
+        assert not any(q.endswith("::Base.generic_visit") for q in qnames)
+        assert any(q.endswith("::Plain.visit_Name") for q in qnames)
+
+    def test_python_lazy_export_map_and_dunder_all_are_live(self, tmp_path):
+        dead = self._dead(tmp_path, {
+            "pkg/__init__.py": (
+                "_LAZY_EXPORTS = {\n"
+                "    'exported': ('.impl', 'exported'),\n"
+                "    'alias': 'local_api',\n"
+                "}\n"
+                "__all__ = ['local_api']\n"
+                "def local_api():\n"
+                "    return 1\n"
+            ),
+            "pkg/impl.py": (
+                "def exported():\n"
+                "    return 1\n"
+                "def dead_in_impl():\n"
+                "    return 2\n"
+            ),
+        })
+        names = {row["name"] for row in dead}
+        assert "exported" not in names
+        assert "local_api" not in names
+        assert "dead_in_impl" in names
+
+    def test_get_nodes_by_kind_file_pattern_is_literal(self, tmp_path):
+        with GraphStore(tmp_path / "g.db") as store:
+            store.upsert_node(NodeInfo(
+                kind="Function", name="vscodeFn",
+                file_path="/repo/code-review-graph-vscode/a.ts",
+                line_start=1, line_end=2, language="typescript",
+            ))
+            store.upsert_node(NodeInfo(
+                kind="Function", name="pkgFn",
+                file_path="/repo/code_review_graph/x.py",
+                line_start=1, line_end=2, language="python",
+            ))
+            store.commit()
+            rows = store.get_nodes_by_kind(
+                ["Function"], file_pattern="code_review_graph/",
+            )
+        assert [row.name for row in rows] == ["pkgFn"]

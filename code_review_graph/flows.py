@@ -456,6 +456,10 @@ _LANGUAGE_ENTRY_NAME_PATTERNS: dict[str, tuple[re.Pattern[str], ...]] = {
         re.compile(r"^(boot|register)$"),
         re.compile(r"^__invoke$"),
     ),
+    # VS Code loads the extension by calling these two exported functions.
+    "javascript": (re.compile(r"^(activate|deactivate)$"),),
+    "typescript": (re.compile(r"^(activate|deactivate)$"),),
+    "tsx": (re.compile(r"^(activate|deactivate)$"),),
 }
 
 

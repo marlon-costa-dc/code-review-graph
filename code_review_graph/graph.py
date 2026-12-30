@@ -5425,8 +5425,8 @@ class GraphStore:
         Args:
             kinds: List of node kind strings (e.g. ``["Function", "Test"]``).
             file_pattern: If provided, only nodes whose ``file_path``
-                contains *file_pattern* (SQL LIKE ``%pattern%``) are
-                returned.
+                contains *file_pattern* literally (``instr``, not SQL LIKE,
+                so ``_`` and ``%`` are not wildcards) are returned.
         """
         if not kinds:
             return []
@@ -5434,8 +5434,8 @@ class GraphStore:
         conditions = [f"kind IN ({placeholders})"]
         params: list[str] = list(kinds)
         if file_pattern:
-            conditions.append("file_path LIKE ?")
-            params.append(f"%{file_pattern}%")
+            conditions.append("instr(file_path, ?) > 0")
+            params.append(file_pattern)
         where = " AND ".join(conditions)
         rows = self._conn.execute(  # nosec B608
             f"SELECT * FROM nodes WHERE {where}", params,
