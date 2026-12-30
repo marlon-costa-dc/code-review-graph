@@ -367,6 +367,64 @@ def test_watch_batch_waits_out_another_writer_and_is_not_lost(repo, held):
             handler.stop()
 
 
+@pytest.mark.parametrize("in_quiet_pass", [False, True])
+def test_an_error_before_a_pass_starts_reaches_the_watch_loop(repo, monkeypatch, in_quiet_pass):
+    """The thread that runs the passes must not end while the watcher looks healthy."""
+    acquire = WriteLock.acquire
+    allowed = iter([True] if in_quiet_pass else [])  # the edit, before the quiet pass
+
+    def fail(self, *, blocking=False):
+        if next(allowed, False):
+            return acquire(self, blocking=blocking)
+        raise OSError(24, "Too many open files")
+
+    def failed() -> bool:
+        try:
+            handler.raise_if_failed()
+        except RuntimeError as failure:
+            return isinstance(failure.__cause__, OSError)
+        return False
+
+    monkeypatch.setattr(incremental, "_SETTLE_SECONDS", 0.5)
+    with GraphStore(incremental.get_db_path(repo)) as store:
+        handler = incremental._create_watch_handler(repo, store, lambda _store, **_batch: None)
+        handler.start()
+        try:
+            with monkeypatch.context() as patch:
+                patch.setattr(WriteLock, "acquire", fail)
+                handler.dispatch(_edit(repo, "firstEdit"))
+                assert _wait_for(failed)
+            assert ("firstEdit" in _names(repo, repo / "keep.py")) is in_quiet_pass
+            handler.dispatch(_edit(repo, "nextEdit"))
+            assert _wait_for(lambda: "nextEdit" in _names(repo, repo / "keep.py"))
+        finally:
+            handler.stop()
+
+
+@pytest.mark.parametrize(("requested", "error"), [
+    (False, KeyboardInterrupt), (True, KeyboardInterrupt), (True, OSError),
+])
+def test_only_a_requested_stop_ends_a_batch_without_a_failure(repo, monkeypatch, requested, error):
+    stop = threading.Event()
+    stopped = requested and error is KeyboardInterrupt
+
+    def interrupt(self, *, blocking=False):
+        if requested:
+            stop.set()
+        raise error
+
+    token = incremental._WATCH_CANCELLATION.set(stop)
+    try:
+        with GraphStore(incremental.get_db_path(repo)) as store:
+            handler = incremental._create_watch_handler(repo, store, None)
+            monkeypatch.setattr(WriteLock, "acquire", interrupt)
+            handler.process([_edit(repo, "stopped")])
+            with contextlib.nullcontext() if stopped else pytest.raises(RuntimeError):
+                handler.raise_if_failed()
+    finally:
+        incremental._WATCH_CANCELLATION.reset(token)
+
+
 def test_watch_reuses_graph_rows_already_refreshed_by_command(repo):
     event = _edit(repo, "updatedByCommand")
     db = incremental.get_db_path(repo)

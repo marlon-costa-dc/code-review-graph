@@ -10,6 +10,7 @@ import pytest
 
 from code_review_graph import incremental
 from code_review_graph import main as crg_main
+from code_review_graph.errors import GraphStoreError
 from code_review_graph.graph import GraphStore
 from code_review_graph.postprocessing import run_post_processing
 from tests.test_watch_robustness import FakeObserver, fake_registry
@@ -68,6 +69,21 @@ def test_start_watch_thread_forwards_callback_to_watch(tmp_path, monkeypatch):
             watch.assert_called_once_with(tmp_path, store, on_files_updated=callback)
         finally:
             thread.join(timeout=5)
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [RuntimeError("no observer"), GraphStoreError("deleted"), PermissionError("closed folder")],
+)
+def test_the_end_of_an_auto_watch_is_logged(tmp_path, monkeypatch, caplog, failure):
+    monkeypatch.setattr(incremental, "watch", Mock(side_effect=failure))
+
+    with GraphStore(tmp_path / "graph.db") as store:
+        thread = incremental.start_watch_thread(tmp_path, store)
+        assert thread is not None
+        thread.join(timeout=5)
+
+    assert f"Auto-watch for {tmp_path} stopped: {failure}" in caplog.text
 
 
 def test_main_auto_watch_reconciliation_keeps_fts_consistent(tmp_path, monkeypatch):

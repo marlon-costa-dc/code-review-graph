@@ -1,5 +1,98 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+
+- A repository that cannot be read no longer stops `crg-daemon status` and
+  `crg-daemon start`, nor the watchers of the others. It stays configured,
+  `status` says that it cannot be read, and it is watched once it can be. A
+  repository that is missing, also one whose disk is not mounted yet when the
+  daemon starts, comes back in the same way. Before, it was dropped from the
+  configuration that `crg-daemon add` writes.
+- A repository whose worktrees Git cannot list keeps those already watched.
+  Before, that failure stopped `crg-daemon start`.
+- `watch` ends with an error when its graph is deleted or replaced. Before, it
+  went on writing to the deleted file and looked healthy.
+- `watch --manifest` keeps its watch set when a later manifest is refused.
+  Before, one wrong entry stopped every watcher.
+- In `watch --manifest`, a repository that fails no longer stops the watchers of
+  all the others. It is logged by name, shown as `failed` by `crg-daemon status`,
+  and starts again after a growing delay. The process still ends when the failure
+  is its own or when every repository is failing.
+- In `watch --manifest`, a repository that is unreadable, or that lost its
+  graph, no longer makes the whole manifest invalid. Only that repository fails.
+- In `watch --manifest`, a repository deleted while it is watched is watched
+  again when it is back. Before, a manifest that changed meanwhile left it out
+  until the next change.
+- A file whose parse fails with an error that has no text, such as running out
+  of memory, is reported as an error. Before, a parse worker's empty error text
+  counted as success, and the file was stored without its symbols.
+- `watch --manifest` watches each repository with a watcher of its own. A
+  repository that is added or removed no longer costs the others an edit. One
+  watcher used to serve them all, and was replaced at each change of the
+  manifest. On Linux each repository, and each followed symlink folder outside
+  it, now takes one inotify instance: `fs.inotify.max_user_instances` must be
+  higher than their number.
+- `watch` no longer reports a repository as healthy when it receives or indexes
+  no edits: a watcher that failed during startup is never reported as
+  `watching`, one that failed later stays failed when the manifest changes, an
+  error before a batch or the pass after it starts is reported, and on Linux
+  with Python 3.11 or later a repository that cannot be watched is refused.
+- On Linux with Python 3.11 or later, `watch` keeps following a directory that
+  moves into a new one, that replaces an empty one, or that is created again
+  while a process still uses the deleted one.
+- With followed symlinks, `watch` drops a folder outside the repository from the
+  graph when it is moved away or becomes unreadable, and reads and watches it
+  again when it is back. One that was away or unreadable once could stay
+  unwatched for good.
+- `watch` notices a folder that is deleted and created again, or replaced, at
+  the same path. For the repository it ends with an error, and
+  `watch --manifest` starts it again. A followed folder outside it is read and
+  watched again. Before, `watch` stayed with the old folder, received no edits
+  and looked healthy.
+- `watch` returns the memory of a build or refresh to the system when that
+  work ends, as `build` and `update` do. Before, one large checkout could
+  leave the watcher holding hundreds of megabytes for as long as it ran.
+- In shared-database mode, a checkout that changes during its first refresh
+  no longer holds the startup slot of `watch --manifest` until it stops
+  changing. It goes back to the queue, and the other checkouts start.
+- `watch --manifest` with a shared database no longer stops every watcher
+  with `database schema is locked` or `database table is locked` when one
+  checkout starts while another changes the database schema. The starting
+  checkout waits for the write lock.
+- In `watch --manifest`, a checkout whose edit batch, community pass or startup
+  takes long no longer stops the delivery of events to all the other checkouts.
+- An `update` refused because the repository has no graph no longer leaves an
+  untracked `.code-review-graph/write.lock`: the data directory gets its inner
+  `.gitignore` before the refusal. The write lock itself now writes that file
+  when it creates the directory, so no other failure can leave the lock
+  untracked.
+- A watcher no longer creates a removed checkout again when its next batch
+  takes the write lock.
+- An `update` in a repository that only has the legacy
+  `.code-review-graph.db` moves it into the data directory and updates it,
+  instead of asking for a new build.
+- With one watcher process per repository, `crg-daemon` stops the watcher of a
+  repository removed from its configuration before it runs the initial builds
+  of the new ones, not after them.
+- `crg-daemon` no longer spawns a watcher in a directory that does not exist.
+- The restart delay of a watcher that keeps failing grows to its maximum and
+  stays there. The wait itself used to count as uptime and reset the delay.
+- With `consolidate = true`, a deleted checkout no longer prevents the restart
+  of `watch --manifest`. The daemon leaves out of the manifest a checkout that
+  is missing, or that has no graph where one is required, and puts it back when
+  that ends.
+- With `consolidate = true` and a shared database, `crg-daemon` starts the
+  watchers without waiting for the first build of new checkouts. The watch
+  process seeds or builds them in its own queue. The daemon builds those that
+  no other checkout can seed, one at a time, beside the watch process, and
+  retries a failed one after the restart delay. A checkout that loses its graph
+  after that is built again when its next startup finds no seed. Updates and
+  startups of the other checkouts wait while such a build writes.
+- An error in one health check no longer ends the health checker of
+  `crg-daemon`, which is the only owner of restarts.
+
 ## [2.4.0-dc.15] - 2026-12-03
 
 ### Fixed
@@ -264,6 +357,8 @@ carries every change listed for 2.4.0-dc.6.
 
 ### Fixed
 
+- Full builds now skip tracked symlinks whose targets cannot be read with a warning instead of
+  aborting with a permission error.
 - The MCP entry and every hook `install` writes now run the copy of
   code-review-graph that ran `install`. The MCP entry used `uvx` whenever it
   was on PATH, and hooks ran the first copy on PATH, so an older copy could

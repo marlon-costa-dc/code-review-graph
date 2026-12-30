@@ -648,6 +648,13 @@ def test_shared_cli_interns_equivalent_input_manifests_across_worktrees(tmp_path
 @pytest.mark.parametrize("delta", [False, True])
 def test_shared_cli_seeds_only_the_checkout_delta(tmp_path, delta, monkeypatch):
     base = _make_fixture_repo(tmp_path)
+    if not delta:
+        source = base / "pkg" / "service.py"
+        source.write_text(SERVICE_PY.replace(
+            '    return {"total":', '    """Reconcile aerospace invoices."""\n    return {"total":',
+        ) + "\n\ndef invoice_entry(items): return build_invoice(items)\n", encoding="utf-8")
+        _git(base, "add", "pkg/service.py")
+        _git(base, "commit", "-qm", "Document the main entry point")
     target = tmp_path / "peer"
     _git(base, "worktree", "add", "-q", "-b", "peer", str(target))
     env = {**_server_env(tmp_path / "home"), "CRG_SHARED_DB": str(tmp_path / "shared.db")}
@@ -689,6 +696,20 @@ def test_shared_cli_seeds_only_the_checkout_delta(tmp_path, delta, monkeypatch):
                 "SELECT COUNT(*), COUNT(DISTINCT generation_id) FROM crg_generation_bindings",
             ).fetchone() == (2, 1)
         monkeypatch.setenv("CRG_SHARED_DB", str(database))
+        with GraphStore(database, checkout=target, read_only=True, view_seed=False) as store:
+            assert not store.has_nodes()
+        search = json.loads(cli(target, "search", "aerospace"))
+        assert search["search_mode"] == "fts"
+        assert search["results"][0]["name"] == "build_invoice"
+        flows = json.loads(cli(target, "flows"))["flows"]
+        steps = json.loads(cli(target, "flow", "--id", str(flows[0]["id"])))["flow"]["steps"]
+        assert steps and all(Path(step["file"]).is_relative_to(target) for step in steps)
+        communities = json.loads(cli(target, "communities"))["communities"]
+        community_id = str(communities[0]["id"])
+        detail = json.loads(cli(target, "community", "--id", community_id, "--members"))
+        members = [entry["qualified_name"] for entry in detail["community"]["member_details"]]
+        assert members and all(Path(name.partition("::")[0]).is_relative_to(target)
+                               for name in members)
         with GraphStore(database, checkout=target, read_only=True) as store:
             with store.open_generation(
                 "refs/heads/peer", projections=True, require_communities=True,
@@ -909,8 +930,8 @@ def test_shared_cli_migrate_preserves_native_rows_and_publishes_existing_ref(
         for (table,) in tables:
             db.execute(f"DROP TABLE {table}")
         db.execute("UPDATE _crg_shared SET version=?", (legacy_version,))
-    assert f"{legacy_version} to 3; unresolved checkout records: 0" in run("migrate-shared")
-    assert "3 to 3; unresolved checkout records: 0" in run("migrate-shared")
+    assert f"{legacy_version} to 5; unresolved checkout records: 0" in run("migrate-shared")
+    assert "5 to 5; unresolved checkout records: 0" in run("migrate-shared")
     current = json.loads(run("query", "imports_of", "pkg/service.py", "--repo", str(repo)))
     historical = json.loads(run(
         "query", "imports_of", "pkg/service.py", "--generation-ref", "refs/heads/main",
@@ -1394,3 +1415,53 @@ def test_cli_daemon_status_reports_no_daemon(tmp_path: Path) -> None:
     assert "No repositories configured." in stdout, stdout
     # The isolated home is what the status came from, not the real one.
     assert _posix(str(crg_home)) in _posix(stdout), stdout
+
+
+@pytest.mark.e2e
+async def test_managed_session_reads_lane_only_after_publication(tmp_path, monkeypatch):
+    from code_review_graph.postprocessing import run_post_processing
+    from code_review_graph.tools.build import build_or_update_graph, refresh_shared_watch
+
+    origin = _make_fixture_repo(tmp_path)
+    lane = tmp_path / "lane"
+    _git(origin, "worktree", "add", "-q", "-b", "lane", str(lane))
+    db = tmp_path / "shared.db"
+    monkeypatch.setenv("CRG_SHARED_DB", str(db))
+    params = _server_params(lane, tmp_path / "crg-home")
+    params.env["CRG_WATCH_MANAGED"] = "1"
+    with GraphStore(db, checkout=lane) as store:
+        assert build_or_update_graph(full_rebuild=True, repo_root=str(origin))["status"] == "ok"
+        async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
+            await session.initialize()
+            assert any(t.name == "query_graph_tool" for t in (await session.list_tools()).tools)
+            args = {"pattern": "file_summary", "target": "pkg/core.py", "repo_root": str(lane)}
+            pending = _payload(await _call(session, "query_graph_tool", args))
+            assert pending["status"] == "pending" and pending["repo"] == str(lane)
+            for name in ("first_lane_symbol", "second_lane_symbol"):
+                (lane / "pkg/core.py").write_text(f"def {name}(): return 42\n")
+                _git(lane, "add", "pkg/core.py")
+                _git(lane, "commit", "-qm", name)
+                pending = _payload(await _call(session, "query_graph_tool", args))
+                assert pending["status"] == "pending"
+                hubs = _payload(
+                    await _call(session, "get_hub_nodes_tool", {"repo_root": str(lane)})
+                )
+                assert hubs["status"] == "pending", hubs
+                for tool_name in (
+                    "get_bridge_nodes_tool",
+                    "get_knowledge_gaps_tool",
+                    "get_surprising_connections_tool",
+                    "get_suggested_questions_tool",
+                    "get_review_context_tool",
+                    "get_affected_flows_tool",
+                    "detect_changes_tool",
+                    "refactor_tool",
+                ):
+                    response = _payload(
+                        await _call(session, tool_name, {"repo_root": str(lane)})
+                    )
+                    assert response["status"] == "pending", (tool_name, response)
+                refresh_shared_watch(lane, store, None, run_post_processing, preferred=origin)
+                result = _payload(await _call(session, "query_graph_tool", args))
+                assert result["_graph"]["head_matches_build"] is True
+                assert any(row["name"] == name for row in result["results"])

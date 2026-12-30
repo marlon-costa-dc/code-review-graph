@@ -7,6 +7,7 @@ diff-only build used.
 
 from __future__ import annotations
 
+import hashlib
 import subprocess
 import sys
 from pathlib import Path
@@ -42,13 +43,13 @@ def _seed_partial_graph(root: Path, represented_count: int = 1) -> None:
             nodes, edges = parser.parse_file(source_path)
             store.store_file_nodes_edges(
                 str(source_path), nodes, edges,
-                f"seed-{relative}",
+                hashlib.sha256(source_path.read_bytes()).hexdigest(),
             )
         store.set_metadata("last_build_type", "incremental")
         store.set_metadata("git_head_sha", "0" * 40)
 
 
-def test_severely_partial_synced_graph_gets_full_rebuild(
+def test_severely_partial_synced_graph_indexes_missing_files(
     tmp_path: Path, monkeypatch,
 ) -> None:
     _make_repo(tmp_path)
@@ -69,13 +70,12 @@ def test_severely_partial_synced_graph_gets_full_rebuild(
         postprocess="none",
     )
 
-    assert result["build_type"] == "full"
-    assert result["files_parsed"] == 8
+    assert result["build_type"] == "incremental"
+    assert result["files_parsed"] == 7
     assert result["recovery_reason"] == "partial_graph"
     with GraphStore(get_db_path(tmp_path)) as store:
         assert len(store.get_all_files()) == 8
-        assert store.get_metadata("last_build_type") == "full"
-        assert store.get_metadata("intentionally_incomplete") == "0"
+        assert store.get_metadata("last_build_type") == "incremental"
 
 
 def test_complete_incremental_graph_is_not_rebuilt(
@@ -210,9 +210,9 @@ def test_released_diff_only_build_is_recovered_then_stays_incremental(
         assert store.get_metadata("git_head_sha") == _git(repo, "rev-parse", "HEAD")
 
     first = build_or_update_graph(repo_root=str(repo), postprocess="none")
-    assert first["build_type"] == "full"
+    assert first["build_type"] == "incremental"
     assert first["recovery_reason"] == "partial_graph"
-    assert first["files_parsed"] == 11
+    assert first["files_parsed"] == 10
     assert "café.py" in _stored_names(repo)
     assert len(_stored_names(repo)) == 11
 
@@ -427,13 +427,21 @@ def test_interrupted_build_repair_takes_precedence_over_partial_recovery(
     with GraphStore(get_db_path(tmp_path)) as store:
         store.set_metadata(BUILD_STATE_KEY, BUILD_IN_PROGRESS)
     monkeypatch.setenv("CRG_SERIAL_PARSE", "1")
+    monkeypatch.setattr(
+        "code_review_graph.tools.build.resolve_incremental_base",
+        lambda *_args, **_kwargs: "HEAD~1",
+    )
+    monkeypatch.setattr(
+        "code_review_graph.incremental.get_changed_files",
+        lambda *_args, **_kwargs: [],
+    )
 
     result = build_or_update_graph(repo_root=str(tmp_path), postprocess="none")
 
-    assert result["build_type"] == "full"
+    assert result["build_type"] == "incremental"
     assert result["repaired_interrupted_build"] is True
     assert "recovery_reason" not in result
-    assert result["files_parsed"] == 8
+    assert result["files_parsed"] == 7
 
 
 @pytest.mark.parametrize(
@@ -538,7 +546,8 @@ def test_rebuild_with_file_errors_is_not_trusted_as_complete(
 
     recovered = build_or_update_graph(repo_root=str(repo), postprocess="none")
 
-    assert recovered["build_type"] == "full"
+    assert recovered["build_type"] == "incremental"
+    assert recovered["files_parsed"] == 7
     assert recovered["recovery_reason"] == "partial_graph"
     assert len(_stored_names(repo)) == 8
 

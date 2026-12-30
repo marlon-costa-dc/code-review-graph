@@ -6,7 +6,8 @@ import hashlib
 import os
 import re
 import sqlite3
-from collections.abc import Generator, Iterable
+import sys
+from collections.abc import Callable, Generator, Iterable
 from contextlib import closing, contextmanager
 from functools import lru_cache
 from pathlib import Path
@@ -17,7 +18,8 @@ from .errors import GraphStoreError
 from .migrations import RETIRED_TABLES
 
 SHARED_DB_ENV = "CRG_SHARED_DB"
-_SHARED_VERSION = 3
+_SHARED_VERSION = 5
+_PROGRESS_INTERVAL = 10_000
 
 
 class UnbuiltCheckoutError(GraphStoreError):
@@ -62,9 +64,13 @@ class CheckoutConnection(sqlite3.Connection):
     _atomic = False
     _step = False
 
-    def bind(self, root: Path) -> None:
+    @staticmethod
+    def checkout_prefix(root: Path) -> str:
         checkout = os.path.normcase(str(root.resolve()))
-        self._prefix = "crg_" + hashlib.sha256(os.fsencode(checkout)).hexdigest() + "_"
+        return "crg_" + hashlib.sha256(os.fsencode(checkout)).hexdigest() + "_"
+
+    def bind(self, root: Path) -> None:
+        self._prefix = self.checkout_prefix(root)
 
     def table(self, name: str) -> str:
         return self._prefix + name
@@ -120,6 +126,35 @@ class CheckoutConnection(sqlite3.Connection):
             raise RuntimeError("No graph write step to roll back")
 
     @contextmanager
+    def interruptible(self, cancelled: Callable[[], bool] | None) -> Generator[None, None, None]:
+        """Turn an interrupted native statement into watcher cancellation."""
+        if cancelled is None:
+            yield
+            return
+        interrupted = False
+
+        def progress() -> bool:
+            nonlocal interrupted
+            interrupted = cancelled()
+            return interrupted
+
+        self.set_progress_handler(progress, _PROGRESS_INTERVAL)
+        try:
+            yield
+        except sqlite3.OperationalError as exc:
+            if interrupted:
+                # Python 3.10 only exposes SQLite's canonical error string.
+                if sys.version_info >= (3, 11):
+                    aborted = exc.sqlite_errorcode == sqlite3.SQLITE_INTERRUPT
+                else:
+                    aborted = exc.args == ("interrupted",)
+                if aborted:
+                    raise KeyboardInterrupt from exc
+            raise
+        finally:
+            self.set_progress_handler(None, 0)
+
+    @contextmanager
     def refresh(self, *, bulk: bool = False) -> Generator[None, None, None]:
         """Keep native graph write steps in one SQLite publication."""
         # A seed commits durably in the WAL. Let a normal writer checkpoint
@@ -149,6 +184,11 @@ def _migrate_namespaces(conn: CheckoutConnection, tables: set[str], version: int
     """Preserve the native checkout tables and seed confirmed current bindings."""
     prefix = conn._prefix
     conn.execute("""
+        CREATE TABLE IF NOT EXISTS crg_seed_origins (
+            scope TEXT, root TEXT, PRIMARY KEY(scope, root)
+        ) WITHOUT ROWID
+    """)
+    conn.execute("""
         CREATE TABLE IF NOT EXISTS crg_shared_migration_issues (
             namespace TEXT PRIMARY KEY, reason TEXT NOT NULL
         ) WITHOUT ROWID
@@ -169,6 +209,12 @@ def _migrate_namespaces(conn: CheckoutConnection, tables: set[str], version: int
                 conn.bind(root)
             if not root.is_absolute() or conn._prefix != namespace:
                 reason = "unverified checkout root"
+            elif not root.is_dir():
+                conn.execute(
+                    "INSERT OR REPLACE INTO crg_shared_migration_issues VALUES (?, ?)",
+                    (namespace, "unresolved legacy origin"),
+                )
+                continue
             elif metadata.get("build_state") == "in-progress":
                 reason = "incomplete checkout graph"
             else:
@@ -180,6 +226,22 @@ def _migrate_namespaces(conn: CheckoutConnection, tables: set[str], version: int
                     conn, root, ref, head, metadata.get("last_updated", ""),
                 )
                 shared_generations.publish_projections(conn, root, ref)
+                from .repository_identity import repository_scopes
+
+                try:
+                    scopes = repository_scopes(root)
+                except GraphStoreError:
+                    # Old graph metadata has no trustworthy Git identity. Keep
+                    # its published HEAD for conservative ancestry checks.
+                    conn.execute(
+                        "INSERT OR REPLACE INTO crg_shared_migration_issues VALUES (?, ?)",
+                        (namespace, "unresolved legacy origin"),
+                    )
+                    continue
+                conn.executemany(
+                    "INSERT OR IGNORE INTO crg_seed_origins VALUES (?, ?)",
+                    [(scope, str(root)) for scope in scopes],
+                )
                 continue
             conn.execute(
                 "INSERT OR REPLACE INTO crg_shared_migration_issues VALUES (?, ?)",
@@ -201,7 +263,7 @@ def verify_shared_file(
         ).fetchone()
         if marker is not None:
             versions = [row[0] for row in conn.execute("SELECT version FROM _crg_shared")]
-            if versions not in ([1], [2], [_SHARED_VERSION]):
+            if versions not in ([1], [2], [3], [4], [_SHARED_VERSION]):
                 raise GraphStoreError(f"Unsupported CRG shared schema in {path}")
             version = versions[0]
             if version < _SHARED_VERSION and initialize:
@@ -210,7 +272,10 @@ def verify_shared_file(
                     for row in conn.execute("SELECT name FROM sqlite_schema WHERE type='table'")
                 }
                 shared_generations.initialize(conn)
-                _migrate_namespaces(conn, tables, version)
+                if version < 4:
+                    _migrate_namespaces(conn, tables, version)
+                from . import shared_namespaces
+                shared_namespaces.initialize(conn)
                 conn.execute("UPDATE _crg_shared SET version=?", (_SHARED_VERSION,))
         elif not initialize or conn.execute(
             "SELECT 1 FROM sqlite_schema WHERE type='table' LIMIT 1"
@@ -219,6 +284,8 @@ def verify_shared_file(
         else:
             version = _SHARED_VERSION
             shared_generations.initialize(conn)
+            from . import shared_namespaces
+            shared_namespaces.initialize(conn)
             conn.execute("CREATE TABLE _crg_shared (version INTEGER PRIMARY KEY)")
             conn.execute("INSERT INTO _crg_shared VALUES (?)", (_SHARED_VERSION,))
         if validate or (initialize and version < _SHARED_VERSION):

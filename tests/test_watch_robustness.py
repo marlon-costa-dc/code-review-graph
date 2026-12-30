@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import logging
 import shutil
+import subprocess
 import sys
 import threading
 import time
@@ -111,7 +112,7 @@ class FakeObserver:
 
 
 def _registry_double(observer: FakeObserver) -> dict[str, object]:
-    """The shared-watcher functions, routed through *observer* instead of the OS.
+    """The registry functions, routed through *observer* instead of the OS.
 
     ``register`` starts the observer and hands it the watched handler, so a
     test injects events with ``observer.handler.process([...])``; ``alive``
@@ -127,7 +128,7 @@ def _registry_double(observer: FakeObserver) -> dict[str, object]:
         observer.stop()
         observer.join()
 
-    def alive():
+    def alive(owner):
         readers = [getattr(emitter, "_inotify", None) for emitter in observer.emitters]
         return observer.started and all(r is None or r.is_alive() for r in readers)
 
@@ -136,7 +137,7 @@ def _registry_double(observer: FakeObserver) -> dict[str, object]:
 
 @contextmanager
 def fake_registry(observer: FakeObserver):
-    """Patch the shared watcher with :func:`_registry_double` for a block."""
+    """Patch the registry with :func:`_registry_double` for a block."""
     double = _registry_double(observer)
     with (
         patch("code_review_graph.watch_registry.register", double["register"]),
@@ -147,7 +148,7 @@ def fake_registry(observer: FakeObserver):
 
 
 def install_fake_registry(monkeypatch, observer: FakeObserver) -> None:
-    """Patch the shared watcher with :func:`_registry_double` for a whole test."""
+    """Patch the registry with :func:`_registry_double` for a whole test."""
     from code_review_graph import watch_registry
 
     for name, function in _registry_double(observer).items():
@@ -213,7 +214,7 @@ class TestWatchLoop:
 
         try:
             with caplog.at_level(logging.ERROR):
-                with pytest.raises(RuntimeError, match="shared file watcher stopped"):
+                with pytest.raises(RuntimeError, match="the file watcher stopped"):
                     self._watch_with(
                         tmp_path,
                         store,
@@ -243,7 +244,7 @@ class TestWatchLoop:
             thread.join(timeout=5)
 
         with GraphStore(tmp_path / "graph.db") as store:
-            with pytest.raises(RuntimeError, match="shared file watcher stopped"):
+            with pytest.raises(RuntimeError, match="the file watcher stopped"):
                 self._watch_with(
                     tmp_path, store, observer, _TickDriver(die_before_first_tick),
                 )
@@ -254,6 +255,57 @@ class TestWatchLoop:
         assert health["stalled"] is True
         assert health["dead_threads"] == ["crg-watchfiles"]
         assert observer.stopped is True
+
+    def test_reader_that_died_during_startup_is_never_reported_as_watching(
+        self, tmp_path, monkeypatch,
+    ):
+        """``watch --wait-ready`` would take that report for a ready watcher."""
+        thread, gate = _live_thread()
+        gate.set()
+        thread.join(timeout=5)
+        observer = FakeObserver()
+        observer.emitters = [FakeEmitter(thread)]
+        reports = []
+        monkeypatch.setattr(
+            _WatchSupervisor, "report_health", lambda self, **health: reports.append(health),
+        )
+
+        with GraphStore(tmp_path / "graph.db") as store:
+            with pytest.raises(RuntimeError, match="the file watcher stopped"):
+                self._watch_with(tmp_path, store, observer, _TickDriver())
+
+        assert {health.get("phase") for health in reports[:-1]} == {"initial-build"}
+        assert reports[-1]["observer_alive"] is False
+
+    def test_failed_update_leaves_no_healthy_report(self, tmp_path, monkeypatch):
+        """The process can live on, as the MCP server does."""
+        from watchdog.events import FileCreatedEvent
+
+        from code_review_graph import incremental
+
+        thread, gate = _live_thread()
+        observer = FakeObserver()
+        observer.emitters = [FakeEmitter(thread)]
+
+        def fail_an_update():
+            monkeypatch.setattr(
+                incremental, "incremental_update", MagicMock(side_effect=OSError("disk")),
+            )
+            handler = observer.handler
+            handler.process([FileCreatedEvent(str(tmp_path / "app.py"))])
+
+        (tmp_path / "app.py").write_text("X = 1\n")
+        try:
+            with GraphStore(tmp_path / "graph.db") as store:
+                with pytest.raises(RuntimeError, match="watch update failed"):
+                    self._watch_with(tmp_path, store, observer, _TickDriver(fail_an_update))
+        finally:
+            gate.set()
+
+        health = read_watch_health(tmp_path)
+        assert health is not None
+        assert health["observer_alive"] is False
+        assert health["dead_threads"] == []
 
     def test_cli_watch_turns_a_dead_observer_into_exit_code_1(self):
         """The daemon restarts on process exit, so the exit code has to be non-zero."""
@@ -822,6 +874,77 @@ class TestRealObserver:
         assert not failure, f"deleting a watched directory killed the watcher: {failure[0]!r}"
         assert still_running
 
+    def test_an_edit_made_while_stopped_is_recovered_by_the_next_start(self, tmp_path):
+        """The no-loss contract is startup reconciliation, not draining the queue.
+
+        ``_WatchDebouncer.stop`` drops events still queued. What keeps an edit
+        from being lost is that the next ``watch`` reconciles the checkout
+        against its graph before serving. This edits while nothing watches and
+        proves the file reaches the graph after the restart.
+        """
+        repo = tmp_path / "repo"
+        (repo / "src").mkdir(parents=True)
+        (repo / "src" / "app.py").write_text(
+            "def handler():\n    return 1\n", encoding="utf-8"
+        )
+        for command in (
+            ("git", "init", "-q"),
+            ("git", "config", "user.email", "test@example.invalid"),
+            ("git", "config", "user.name", "Test"),
+            ("git", "add", "."),
+            ("git", "commit", "-qm", "init"),
+        ):
+            subprocess.run(command, cwd=repo, check=True)
+
+        store = GraphStore(repo / "graph.db")
+        reader = GraphStore(repo / "graph.db")
+        incremental_update(repo, store, changed_files=["src/app.py"])
+        assert reader.get_all_files(), "precondition: the original graph was built"
+        failure: list[BaseException] = []
+
+        def run(stop: threading.Event) -> None:
+            try:
+                watch(repo, store, stop_event=stop)
+            except BaseException as exc:  # noqa: BLE001 - surfaced by the assertions
+                failure.append(exc)
+
+        with patch("code_review_graph.incremental._WATCH_TICK_SECONDS", 0.05):
+            first = threading.Event()
+            thread = threading.Thread(
+                target=run, args=(first,), name="watch-first", daemon=True
+            )
+            thread.start()
+            try:
+                assert self._wait_until_watching(repo)
+            finally:
+                first.set()
+                thread.join(timeout=20)
+            assert not thread.is_alive(), "the first watcher did not stop"
+
+            # Nothing watches now: this edit produces no event for anyone.
+            (repo / "src" / "late.py").write_text(
+                "def late():\n    return 2\n", encoding="utf-8"
+            )
+
+            second = threading.Event()
+            thread = threading.Thread(
+                target=run, args=(second,), name="watch-second", daemon=True
+            )
+            thread.start()
+            try:
+                assert self._wait_until_watching(repo)
+                recovered = self._wait_for(
+                    lambda: any(p.endswith("late.py") for p in reader.get_all_files())
+                )
+            finally:
+                second.set()
+                thread.join(timeout=20)
+                store.close()
+                reader.close()
+
+        assert not failure, f"watch() raised: {failure[0]!r}"
+        assert recovered, "an edit made while stopped never reached the graph"
+
 
 # ---------------------------------------------------------------------------
 # Status reporting
@@ -844,6 +967,8 @@ def _write_health(repo_root: Path, **fields) -> None:
     path = watch_health_path(repo_root)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(payload), encoding="utf-8")
+
+
 
 
 class TestStatusSurfacesStalls:
@@ -991,6 +1116,76 @@ class TestStatusSurfacesStalls:
             daemon._check_health()
 
         assert daemon.restart_count("repo") == 1, "a long healthy run clears the history"
+
+    @pytest.mark.parametrize("spawns", [True, False], ids=["dies-at-once", "cannot-spawn"])
+    def test_restart_delay_stays_at_its_maximum(self, tmp_path, spawns):
+        """Waiting for the next attempt is not uptime and must not clear the count."""
+        from code_review_graph import daemon as daemon_module
+
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        config = DaemonConfig(
+            repos=[WatchRepo(path=str(repo), alias="repo")],
+            log_dir=tmp_path / "logs",
+        )
+        daemon = daemon_module.WatchDaemon(config=config, config_path=tmp_path / "watch.toml")
+        daemon._state_path = tmp_path / "state.json"
+        daemon._current_repos = {"repo": config.repos[0]}
+        dead = MagicMock(pid=999)
+        dead.poll.return_value = 1
+        daemon._children = {"repo": dead}
+        # The first death ends a healthy run, which may clear the count only once.
+        daemon._restarts["repo"] = {"count": 5, "next_attempt": 0.0, "started_at": -100000.0}
+
+        now = 0.0
+        attempts: list[float] = []
+
+        def spawn(*_args, **_kwargs):
+            attempts.append(now)
+            if not spawns:
+                raise OSError("no process")
+            return dead
+
+        clock = MagicMock(wraps=time)
+        clock.monotonic.side_effect = lambda: now
+        with (
+            patch.object(daemon_module, "time", clock),
+            patch.object(daemon_module.subprocess, "Popen", side_effect=spawn),
+        ):
+            while len(attempts) < 9:
+                daemon._check_health()
+                now += daemon_module._HEALTH_CHECK_INTERVAL
+
+        delays = [after - before for before, after in zip(attempts, attempts[1:])]
+        assert delays == [30, 60, 120, 240, 480, 900, 900, 900]
+
+    def test_missing_checkout_is_not_spawned(self, tmp_path, caplog):
+        """A watcher cannot run in a directory that is gone; it starts when it returns."""
+        from code_review_graph.daemon import WatchDaemon
+
+        repo = tmp_path / "repo"
+        config = DaemonConfig(
+            repos=[WatchRepo(path=str(repo), alias="repo")],
+            log_dir=tmp_path / "logs",
+        )
+        daemon = WatchDaemon(config=config, config_path=tmp_path / "watch.toml")
+        daemon._state_path = tmp_path / "state.json"
+        daemon._current_repos = {"repo": config.repos[0]}
+        dead = MagicMock()
+        dead.poll.return_value = 1
+        daemon._children = {"repo": dead}
+
+        with patch(
+            "code_review_graph.daemon.subprocess.Popen", return_value=MagicMock(pid=999)
+        ) as popen:
+            daemon._check_health()
+            popen.assert_not_called()
+            assert "is missing" in caplog.text
+
+            repo.mkdir()
+            daemon._restarts["repo"]["next_attempt"] = 0.0  # window elapsed
+            daemon._check_health()
+            popen.assert_called_once()
 
     def test_reaping_a_child_clears_its_health_file(self, tmp_path):
         """A killed child cannot clear its own file; the leftover reads as stalled."""

@@ -3,7 +3,7 @@
 `main` mirrors upstream. Merge the upstream tip into a dedicated candidate
 based on `dc-use`, and merge that candidate through a reviewed PR. Never
 rewrite either integration branch. The package in this candidate is
-`2.4.0+dc.15`; a host-tools pin may refer only to the published release SHA.
+`2.4.0+dc.16`; a host-tools pin may refer only to the published release SHA.
 The usage guide, feature history, and upstream Action pins refer to the
 upstream base release. The fork package version belongs in its package
 metadata and bug-report form. Publish fork assets from a matching tag on
