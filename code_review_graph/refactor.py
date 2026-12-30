@@ -2355,11 +2355,24 @@ def find_dead_code(
         if node.kind in ("Function", "Test") and node.parent_name:
             parent_qn = node.qualified_name.rsplit(".", 1)[0]
             if node.name.startswith("visit_") or node.name == "generic_visit":
-                base_leaves = {
-                    target.rsplit("::", 1)[-1].rsplit(".", 1)[-1]
-                    for target in base_targets.get(parent_qn, ())
-                }
-                if base_leaves & _VISITOR_BASE_CLASSES:
+                pending = [parent_qn]
+                seen: set[str] = set()
+                is_visitor = False
+                while pending and not is_visitor:
+                    current = pending.pop()
+                    if current in seen:
+                        continue
+                    seen.add(current)
+                    for target in base_targets.get(current, ()):
+                        leaf = target.rsplit("::", 1)[-1].rsplit(".", 1)[-1]
+                        if leaf in _VISITOR_BASE_CLASSES:
+                            is_visitor = True
+                            break
+                        pending.extend(
+                            key for key in base_targets
+                            if key.rsplit("::", 1)[-1].rsplit(".", 1)[-1] == leaf
+                        )
+                if is_visitor:
                     continue
             # A method of a class that implements an interface is the
             # interface's contract, called by the runtime/framework.

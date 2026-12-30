@@ -1334,7 +1334,7 @@ class TestDeadCodeFalsePositives:
                 "}\n"
                 "function debounce() {\n"
                 "  const debounced = () => {};\n"
-                "  return debounced;\n"
+                "  return debounced as unknown as () => void;\n"
                 "}\n"
                 "function unusedHelper() {}\n"
             ),
@@ -1447,6 +1447,10 @@ class TestDeadCodeFalsePositives:
                 "    def generic_visit(self, node):\n"
                 "        return None\n"
                 "\n"
+                "class Derived(Base):\n"
+                "    def visit_Call(self, node):\n"
+                "        return None\n"
+                "\n"
                 "class Plain:\n"
                 "    def visit_Name(self, node):\n"
                 "        return None\n"
@@ -1455,6 +1459,7 @@ class TestDeadCodeFalsePositives:
         qnames = {row["qualified_name"] for row in dead}
         assert not any(q.endswith("::Base.visit_Name") for q in qnames)
         assert not any(q.endswith("::Base.generic_visit") for q in qnames)
+        assert not any(q.endswith("::Derived.visit_Call") for q in qnames)
         assert any(q.endswith("::Plain.visit_Name") for q in qnames)
 
     def test_python_lazy_export_map_and_dunder_all_are_live(self, tmp_path):

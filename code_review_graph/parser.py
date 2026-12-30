@@ -19349,7 +19349,7 @@ class CodeParser:
         if node_type == "return_statement":
             values = [
                 part for part in child.children
-                if part.type not in ("return", "comment")
+                if part.type not in ("return", "comment", ";")
             ]
             value_node = values[-1] if values else None
             for name in self._value_reference_names(value_node, language):
