@@ -70,6 +70,13 @@ def _annotation_declares_values(text: str) -> bool:
     return text.lstrip().startswith(_LITERAL_GENERICS)
 
 
+# One cache per parse context: tree root -> every function/class name defined
+# in that tree (including local and variable-assigned functions).
+_LOCAL_FUNCTION_NAMES: ContextVar[Optional[dict[Any, frozenset[str]]]] = (
+    ContextVar("_LOCAL_FUNCTION_NAMES", default=None)
+)
+
+
 class CellInfo(NamedTuple):
     """Represents a single cell in a notebook with its language."""
     cell_index: int
@@ -3969,11 +3976,6 @@ class CodeParser:
         # files never existed on disk. See ``forget.forget_files``.
         self._excluded_files: set[str] = set()
         self._export_symbol_cache: dict[str, Optional[str]] = {}
-        # File path -> every function/class name defined below file scope.
-        # A closure handed to a library has no call-shaped caller, so value
-        # reference emission needs the names `_collect_file_scope` leaves out
-        # (it owns module exports, where a nested name is not an export).
-        self._nested_definition_names: dict[str, frozenset[str]] = {}
         self._tsconfig_resolver = TsconfigResolver()
         self._workspace_resolver = WorkspaceResolver(
             repo_root=self._repo_root, file_exists=self._file_exists_exact,
@@ -4044,7 +4046,6 @@ class CodeParser:
         self._ruby_load_roots_cache.clear()
         self._python_reexport_cache.clear()
         self._export_symbol_cache.clear()
-        self._nested_definition_names.clear()
         self._dart_pubspec_cache.clear()
         self._rust_project_cache.clear()
         self._tsconfig_resolver = TsconfigResolver()
@@ -19233,6 +19234,7 @@ class CodeParser:
             language, file_path, caller, edges,
             import_map or {}, defined_names or set(),
             line=child.start_point[0] + 1,
+            value_node=child,
         )
 
     def _extract_value_references(
@@ -19282,6 +19284,7 @@ class CodeParser:
                     name, language, file_path, caller, edges,
                     imap, dnames,
                     line=child.start_point[0] + 1,
+                    value_node=child,
                 )
             return
 
@@ -19306,6 +19309,7 @@ class CodeParser:
             self._emit_reference_if_known(
                 name, language, file_path, caller, edges, imap, dnames,
                 line=child.start_point[0] + 1,
+                value_node=child,
             )
             return
 
@@ -19343,6 +19347,7 @@ class CodeParser:
                 self._emit_reference_if_known(
                     name, language, file_path, caller, edges, imap, dnames,
                     line=value_node.start_point[0] + 1,
+                    value_node=value_node,
                 )
             return
 
@@ -19356,6 +19361,7 @@ class CodeParser:
                 self._emit_reference_if_known(
                     name, language, file_path, caller, edges, imap, dnames,
                     line=value_node.start_point[0] + 1,
+                    value_node=value_node,
                 )
             return
 
@@ -19364,6 +19370,51 @@ class CodeParser:
             self._ref_from_arguments(
                 child, source, language, file_path, caller, edges, imap, dnames,
             )
+
+    def _local_function_names(self, root, language: str) -> frozenset[str]:
+        """Every function/class name in one tree, local ones included."""
+        cache = _LOCAL_FUNCTION_NAMES.get()
+        if cache is None:
+            cache = {}
+            _LOCAL_FUNCTION_NAMES.set(cache)
+        if root in cache:
+            return cache[root]
+        wanted = set(self._function_types.get(language, []))
+        wanted.update(self._class_types.get(language, []))
+        names: set[str] = set()
+        pending = [root]
+        while pending:
+            node = pending.pop()
+            if node.type in wanted:
+                name_node = node.child_by_field_name("name")
+                if name_node is not None:
+                    names.add(name_node.text.decode("utf-8", errors="replace"))
+            if (
+                language in ("javascript", "typescript", "tsx")
+                and node.type == "variable_declarator"
+            ):
+                name_node = node.child_by_field_name("name")
+                if name_node is not None and name_node.type == "identifier":
+                    for part in node.children:
+                        if part.type in self._JS_FUNC_VALUE_TYPES or (
+                            part.type == "call_expression"
+                            and self._js_wrapped_function(part) is not None
+                        ):
+                            names.add(
+                                name_node.text.decode("utf-8", errors="replace")
+                            )
+                            break
+            pending.extend(node.children)
+        result = frozenset(names)
+        cache[root] = result
+        return result
+
+    @staticmethod
+    def _tree_root(node):
+        current = node
+        while current is not None and current.parent is not None:
+            current = current.parent
+        return current
 
     def _emit_reference_if_known(
         self,
@@ -19375,6 +19426,7 @@ class CodeParser:
         import_map: dict[str, str],
         defined_names: set[str],
         line: int = 0,
+        value_node=None,
     ) -> None:
         """Emit a ``REFERENCES`` edge if *name* is a known function/import."""
         if not name or name in self._VALUE_REF_SKIP_NAMES:
@@ -19384,12 +19436,8 @@ class CodeParser:
             return
         # Must be a known local definition or import to be worth tracking.
         if name not in defined_names and name not in import_map:
-            # A closure or nested class is not a module export, so it never
-            # reaches `defined_names`. It is still a definition this file owns:
-            # hand it to the same-file resolver as a bare target, which binds it
-            # only when exactly one definition carries that leaf name.
-            scoped = self._nested_definition_names.get(file_path, frozenset())
-            if name not in scoped:
+            root = self._tree_root(value_node) if value_node is not None else None
+            if root is None or name not in self._local_function_names(root, language):
                 return
             edges.append(EdgeInfo(
                 kind="REFERENCES",
@@ -19439,6 +19487,7 @@ class CodeParser:
                 name, language, file_path, caller, edges,
                 import_map, defined_names,
                 line=value_node.start_point[0] + 1,
+                value_node=value_node,
             )
 
     def _ref_from_assignment(
@@ -19476,6 +19525,7 @@ class CodeParser:
                 name, language, file_path, caller, edges,
                 import_map, defined_names,
                 line=rhs.start_point[0] + 1,
+                value_node=rhs,
             )
 
     def _ref_from_array(
@@ -19496,6 +19546,7 @@ class CodeParser:
                     name, language, file_path, caller, edges,
                     import_map, defined_names,
                     line=ch.start_point[0] + 1,
+                    value_node=ch,
                 )
 
     def _python_annotation_names(self, node) -> list[str]:
@@ -19669,6 +19720,7 @@ class CodeParser:
                         self._emit_reference_if_known(
                             name, "python", file_path, caller, edges,
                             import_map, defined_names, line=line,
+                            value_node=right,
                         )
             return
         if right.type != "dictionary":
@@ -19684,6 +19736,7 @@ class CodeParser:
                 self._emit_reference_if_known(
                     value, "python", file_path, caller, edges,
                     import_map, defined_names, line=line,
+                    value_node=right,
                 )
             elif (
                 isinstance(value, (tuple, list)) and len(value) == 2
@@ -19821,6 +19874,7 @@ class CodeParser:
                         name, language, file_path, caller, edges,
                         import_map, defined_names,
                         line=reference_node.start_point[0] + 1,
+                        value_node=reference_node,
                     )
                 continue
             for name in self._value_reference_names(reference_node, language):
@@ -19828,6 +19882,7 @@ class CodeParser:
                     name, language, file_path, caller, edges,
                     import_map, defined_names,
                     line=reference_node.start_point[0] + 1,
+                    value_node=reference_node,
                 )
 
     def _extract_solidity_constructs(
@@ -20626,54 +20681,7 @@ class CodeParser:
                 root, source, import_map,
             )
 
-        if file_path:
-            self._nested_definition_names[file_path] = (
-                self._collect_scoped_definition_names(root, language)
-            )
-
         return import_map, defined_names
-
-    def _collect_scoped_definition_names(
-        self,
-        root,
-        language: str,
-    ) -> frozenset[str]:
-        """Every function/class name defined in *root*, file scope included.
-
-        A closure or nested class has no entry in ``defined_names`` because
-        that set owns module exports. Value references need the full inventory
-        to recognise a definition handed to a library, so it is collected once
-        per file and read only by ``_emit_reference_if_known``.
-        """
-        wanted = set(self._function_types.get(language, []))
-        wanted.update(self._class_types.get(language, []))
-        if not wanted:
-            return frozenset()
-        names: set[str] = set()
-        pending = [root]
-        while pending:
-            node = pending.pop()
-            if node.type in wanted:
-                name_node = node.child_by_field_name("name")
-                if name_node is not None:
-                    names.add(name_node.text.decode("utf-8", errors="replace"))
-            if (
-                language in ("javascript", "typescript", "tsx")
-                and node.type == "variable_declarator"
-            ):
-                name_node = node.child_by_field_name("name")
-                if name_node is not None and name_node.type == "identifier":
-                    for part in node.children:
-                        if part.type in self._JS_FUNC_VALUE_TYPES or (
-                            part.type == "call_expression"
-                            and self._js_wrapped_function(part) is not None
-                        ):
-                            names.add(
-                                name_node.text.decode("utf-8", errors="replace")
-                            )
-                            break
-            pending.extend(node.children)
-        return frozenset(names)
 
     def _collect_julia_scoped_import_names(
         self,

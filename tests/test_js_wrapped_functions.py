@@ -369,6 +369,9 @@ def test_the_rest_of_a_wrapper_call_stays_in_the_enclosing_scope(tmp_path):
         ("setup", "Base"),
         ("setup", "mapState"),
         ("setup", "Props"),
+        ("setup", "Box"),
+        ("setup", "Page"),
+        ("setup", "Button"),
     }
 
 
@@ -404,7 +407,11 @@ def test_memo_takes_a_props_comparator(tmp_path):
         ("Chart", "draw"),
         ("Row", "paint"),
     }
-    assert _reference_pairs(path, edges) == {("setup", "arePropsEqual")}
+    assert _reference_pairs(path, edges) == {
+        ("setup", "arePropsEqual"),
+        ("setup", "Chart"),
+        ("setup", "Row"),
+    }
 
 
 def test_forward_ref_takes_exactly_one_argument(tmp_path):
@@ -478,7 +485,13 @@ def test_comments_are_not_wrapper_arguments(tmp_path):
         ("Chart", "draw"),
         ("Legacy", "render"),
     }
-    assert _reference_pairs(path, edges) == {("setup", "isEqual")}
+    assert _reference_pairs(path, edges) == {
+        ("setup", "isEqual"),
+        ("setup", "Input"),
+        ("setup", "Label"),
+        ("setup", "Chart"),
+        ("setup", "Legacy"),
+    }
 
 
 def test_a_wrapped_declaration_keeps_its_type_annotation_reference(tmp_path):
@@ -496,7 +509,10 @@ def test_a_wrapped_declaration_keeps_its_type_annotation_reference(tmp_path):
 
     assert set(_functions(nodes)) == {"setup", "Card"}
     assert _call_pairs(path, edges) == {("setup", "memo"), ("Card", "paint")}
-    assert _reference_pairs(path, edges) == {("setup", "Props")}
+    assert _reference_pairs(path, edges) == {
+        ("setup", "Props"),
+        ("setup", "Card"),
+    }
 
 
 def test_a_directly_assigned_function_does_not_walk_its_annotation(tmp_path):
@@ -519,7 +535,7 @@ def test_a_directly_assigned_function_does_not_walk_its_annotation(tmp_path):
 
     assert set(_functions(nodes)) == {"setup", "Card"}
     assert _call_pairs(path, edges) == {("Card", "paint")}
-    assert _reference_pairs(path, edges) == set()
+    assert _reference_pairs(path, edges) == {("setup", "Card")}
 
 
 _FORK_REF_TEST = (
@@ -936,6 +952,9 @@ def test_each_part_of_a_wrapper_call_is_recorded_once(tmp_path):
             ("REFERENCES", "setup", "eq", 5): 1,
             ("CALLS", "Card", "fill", 5): 1,
             ("CALLS", "setup", "nextToken", 5): 1,
+            ("REFERENCES", "setup", "Box", 6): 1,
+            ("REFERENCES", "setup", "Linked", 6): 1,
+            ("REFERENCES", "setup", "Card", 6): 1,
         }
     )
 
