@@ -54,10 +54,20 @@ from .constants import (
     release_os_memory,
 )
 from .custom_languages import CustomLanguage, load_custom_languages
-from .liveness_rules import annotation_declares_values
 from .npm_alias_resolver import NpmAliasResolver
 from .tsconfig_resolver import TsconfigResolver
 from .workspace_resolver import WorkspaceResolver
+
+_LITERAL_GENERICS = (
+    "Literal[",
+    "typing.Literal[",
+    "typing_extensions.Literal[",
+)
+
+
+def _annotation_declares_values(text: str) -> bool:
+    """Return whether an annotation is a ``Literal`` (its strings are values)."""
+    return text.lstrip().startswith(_LITERAL_GENERICS)
 
 
 class CellInfo(NamedTuple):
@@ -19507,7 +19517,7 @@ class CodeParser:
         ):
             root = root.parent
         leading = root.text.decode("utf-8", errors="replace")
-        literal_values = annotation_declares_values(leading)
+        literal_values = _annotation_declares_values(leading)
         pending = [node]
         while pending:
             current = pending.pop()

@@ -15,7 +15,6 @@ from collections import deque
 from pathlib import Path
 from typing import Iterable, Optional
 
-from . import liveness_rules
 from .constants import SECURITY_KEYWORDS as _SECURITY_KEYWORDS
 from .graph import FlowAdjacency, GraphNode, GraphStore, _sanitize_name
 from .parser import _repo_relative_path, normalize_file_path
@@ -397,10 +396,17 @@ _FRAMEWORK_DECORATOR_PATTERNS: list[re.Pattern[str]] = [
     re.compile(r"\w+\.route\b", re.IGNORECASE),
 ]
 
-# The Python runtime/framework hooks (Pydantic surfaces, property, abstract and
-# overload declarations, `@override`) come from the shared catalog so the
-# dead-code engine, the parser and this heuristic cannot drift apart.
-_FRAMEWORK_DECORATOR_PATTERNS.extend(liveness_rules.PYTHON_HOOK_DECORATORS)
+# Python runtime/framework hooks: Pydantic surfaces, property/computed fields,
+# abstract and overload declarations.
+_FRAMEWORK_DECORATOR_PATTERNS.extend((
+    re.compile(r"^(?:[\w.]+\.)?(?:property|cached_property|computed_field)$"),
+    re.compile(
+        r"^(?:[\w.]+\.)?(?:field_validator|model_validator|field_serializer"
+        r"|model_serializer|validator|root_validator)(?:\s*\(.*)?$",
+        re.DOTALL,
+    ),
+    re.compile(r"^(?:[\w.]+\.)?(?:abstractmethod|overload)$"),
+))
 
 # An override implements a supertype contract, so its caller is that contract:
 # a supertype-typed reference, a framework, or the runtime for Object.hashCode and

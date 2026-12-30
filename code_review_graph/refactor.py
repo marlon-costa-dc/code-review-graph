@@ -23,7 +23,6 @@ from collections import deque
 from pathlib import Path, PurePosixPath
 from typing import Any, Optional, Union
 
-from . import liveness_rules
 from .constants import (
     CLAIMED_ENDPOINT_KEY,
     INHERITED_ENDPOINT_KEY,
@@ -40,7 +39,45 @@ logger = logging.getLogger(__name__)
 # Base class names that indicate a framework-managed class (ORM models,
 # Pydantic schemas, settings).  Classes inheriting from these are invoked
 # via metaclass/framework magic and should not be flagged as dead code.
-_FRAMEWORK_BASE_CLASSES = liveness_rules.FRAMEWORK_BASE_CLASSES
+_FRAMEWORK_BASE_CLASSES = frozenset({
+    "Base", "DeclarativeBase", "Model", "BaseModel", "BaseSettings",
+    "db.Model", "TableBase",
+    # AWS CDK constructs -- instantiated by CDK app wiring, not explicit CALLS.
+    "Stack", "NestedStack", "Construct", "Resource",
+    # Ansible plugin bases: the runner loads and instantiates the subclass.
+    "ActionBase", "CallbackBase", "LookupBase", "ConnectionBase",
+    "BecomeBase", "CacheBase", "StrategyBase", "VarsBase", "InventoryBase",
+})
+
+# Languages whose documents an orchestrator, a provider or a query engine runs.
+# They have no call site to be missing.
+NON_CODE_SUBJECT_LANGUAGES = frozenset({
+    "ansible", "yaml", "json", "toml", "hcl", "sql", "markdown", "md",
+    "dockerfile", "ini", "xml", "csv",
+})
+
+_PLUGIN_ENTRY_DIRECTORIES = ("/plugins/",)
+_PLUGIN_ENTRY_CLASS_NAMES = frozenset({
+    "ActionModule", "CallbackModule", "FilterModule", "LookupModule",
+    "InventoryModule", "VarsModule", "StrategyModule", "CacheModule",
+    "BecomeModule", "ShellModule", "TerminalModule", "HttpApi", "Connection",
+})
+
+
+def _is_plugin_entry_class(name: str, file_path: str) -> bool:
+    """Return whether *name* is a class a loader instantiates in this location."""
+    return name in _PLUGIN_ENTRY_CLASS_NAMES and any(
+        directory in f"/{file_path.replace(chr(92), '/')}"
+        for directory in _PLUGIN_ENTRY_DIRECTORIES
+    )
+
+
+_PYTEST_HOOK_PREFIX = "pytest_"
+
+
+def _is_pytest_hook(name: str) -> bool:
+    """Return whether *name* is a pytest hook implementation."""
+    return name.startswith(_PYTEST_HOOK_PREFIX)
 
 # Class name suffixes that indicate CDK/IaC constructs.
 # These are instantiated by framework wiring, not direct CALLS edges.
@@ -1952,11 +1989,6 @@ def _csharp_member_scopes(conn: Any) -> dict[str, set[str]]:
     return scopes
 
 
-# The subject taxonomy lives in one catalog; this alias keeps the old import
-# path working for callers and tests.
-NON_CODE_SUBJECT_LANGUAGES = liveness_rules.NON_CODE_SUBJECT_LANGUAGES
-
-
 def find_dead_code(
     store: GraphStore,
     kind: Optional[str] = None,
@@ -2173,7 +2205,7 @@ def find_dead_code(
             continue
 
         # A pytest hook implementation is found by name by the plugin manager.
-        if node.kind in ("Function", "Test") and liveness_rules.is_pytest_hook(node.name):
+        if node.kind in ("Function", "Test") and _is_pytest_hook(node.name):
             continue
 
         # Skip test nodes and anything defined in test files.
@@ -2249,7 +2281,7 @@ def find_dead_code(
                 continue
             # A plugin loader instantiates these by name from a plugin folder;
             # no import or call site ever reaches them.
-            if liveness_rules.is_plugin_entry_class(node.name, node.file_path):
+            if _is_plugin_entry_class(node.name, node.file_path):
                 continue
             # Fallback: CDK class name suffixes (no INHERITS edge for external bases)
             if any(node.name.endswith(s) for s in _CDK_CLASS_SUFFIXES):
@@ -2259,7 +2291,7 @@ def find_dead_code(
         if (
             node.kind == "Function"
             and node.parent_name
-            and liveness_rules.is_plugin_entry_class(node.parent_name, node.file_path)
+            and _is_plugin_entry_class(node.parent_name, node.file_path)
         ):
             continue
         # Also skip methods whose parent class name matches CDK suffixes
