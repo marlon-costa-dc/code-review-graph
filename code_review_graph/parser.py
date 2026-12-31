@@ -4213,7 +4213,11 @@ class CodeParser:
         *source* so the stored file hash always describes the bytes that were
         actually parsed (issue #746).
         """
-        nodes, edges = self._extract_bytes(path, source)
+        token = _LOCAL_FUNCTION_NAMES.set({})
+        try:
+            nodes, edges = self._extract_bytes(path, source)
+        finally:
+            _LOCAL_FUNCTION_NAMES.reset(token)
         # Every node from a test file is test code, whatever its kind: the
         # test classes, the fixtures and the private helpers as much as the
         # test functions.  Marking them here rather than at each of the ~40
