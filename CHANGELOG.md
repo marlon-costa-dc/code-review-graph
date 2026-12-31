@@ -4,6 +4,14 @@
 
 ### Fixed
 
+- `refactor dead_code` and `refactor suggest` no longer report live code as
+  unused: Python function values inside tuples, assignments, default parameters,
+  returns and attribute arguments; `ast.NodeVisitor` dispatch; methods that
+  implement an external interface; JS/TS `new` constructors and anonymous arrow
+  callbacks; `activate`/`deactivate` VS Code entry points; lazy export maps and
+  `__all__`; and unresolved bare `REFERENCES`. `get_nodes_by_kind(file_pattern)`
+  matches the pattern literally instead of treating `_` and `%` as SQL LIKE
+  wildcards.
 - A repository that cannot be read no longer stops `crg-daemon status` and
   `crg-daemon start`, nor the watchers of the others. It stays configured,
   `status` says that it cannot be read, and it is watched once it can be. A

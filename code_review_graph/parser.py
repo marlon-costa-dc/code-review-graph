@@ -1412,10 +1412,36 @@ _CPP_HEADER_TEXT_EVIDENCE_RE = re.compile(
     rb"\b(?:class|namespace|template|concept|using|public|private|protected"
     rb"|constexpr|noexcept|consteval|constinit|Q_SIGNALS)\b"
     rb"|::|->"
-    rb"|\benum\b[^;{}]{0,1024}\bstruct\b"
-    rb"|\b(?:struct|union)\b[^;{}]{0,1024}:"
     rb"|\]\s*(?:\[\[|[^\s;,)=\[\].+\-*/%&|^!?:>])",
 )
+
+# The two bounded-clause shapes are checked without a backtracking regex so a
+# hostile repeated keyword stays linear (see test_cpp_header_prefilter).
+_CPP_ENUM_WORD_RE = re.compile(rb"\benum\b")
+_CPP_BASE_WORD_RE = re.compile(rb"\b(?:struct|union)\b")
+_CPP_CLAUSE_END_RE = re.compile(rb"[;{}]")
+_CPP_CLAUSE_WINDOW = 1024
+
+
+def _cpp_windowed_evidence(code: bytes) -> bool:
+    """Match ``enum ... struct`` and ``struct|union ... :`` in linear time."""
+    stops = [match.start() for match in _CPP_CLAUSE_END_RE.finditer(code)]
+
+    def window_end(start: int) -> int:
+        index = bisect_left(stops, start)
+        stop = stops[index] if index < len(stops) else len(code)
+        return min(stop, start + _CPP_CLAUSE_WINDOW + 1)
+
+    for match in _CPP_ENUM_WORD_RE.finditer(code):
+        end = window_end(match.end())
+        limit = min(len(code), end + len(b"struct") + 1)
+        if code.find(b"struct", match.end(), limit) != -1:
+            return True
+    for match in _CPP_BASE_WORD_RE.finditer(code):
+        end = window_end(match.end())
+        if code.find(b":", match.end(), end) != -1:
+            return True
+    return False
 
 _CPP_QT_STRUCTURAL_MACRO_REPLACEMENTS = {
     b"QT_BEGIN_NAMESPACE": b" " * len(b"QT_BEGIN_NAMESPACE"),
@@ -4546,7 +4572,10 @@ class CodeParser:
     def _has_cpp_header_text_evidence(source: bytes) -> bool:
         """Cheaply decide whether a C header merits a speculative C++ parse."""
         code = _CPP_HEADER_NON_CODE_RE.sub(b" ", source)
-        return _CPP_HEADER_TEXT_EVIDENCE_RE.search(code) is not None
+        return (
+            _CPP_HEADER_TEXT_EVIDENCE_RE.search(code) is not None
+            or _cpp_windowed_evidence(code)
+        )
 
     @staticmethod
     def _mask_cpp_qt_macros(source: bytes) -> bytes:
