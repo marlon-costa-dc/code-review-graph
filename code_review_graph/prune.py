@@ -22,10 +22,9 @@ else:
 from . import shared_artifact_retention, shared_generations, shared_namespaces, shared_vectors
 from .constants import env_int
 from .daemon import (
-    DaemonConfig,
-    WatchRepo,
     clear_watch_health,
     default_config_path,
+    load_config,
     save_config,
 )
 from .locking import WriteLock
@@ -109,7 +108,8 @@ def prune_watch(config_path: Path | None = None) -> tuple[list[str], list[str]]:
     if not removed:
         return [], raw_paths
     alive = [p for p in raw_paths if _repo_is_alive(p)]
-    config = DaemonConfig(repos=[WatchRepo(path=p, alias=Path(p).name) for p in alive])
+    config = load_config(config_path)
+    config.repos = [repo for repo in config.repos if _repo_is_alive(repo.path)]
     save_config(config, config_path)
     for path in removed:
         try:

@@ -94,6 +94,32 @@ def test_prune_apply_rewrites_registry_and_watch(
     assert [repo.path for repo in config.repos] == [str(live)]
 
 
+def test_prune_apply_keeps_the_settings_of_what_survives(
+    live_and_dead: tuple[Path, Path], home: Path
+) -> None:
+    live, dead = live_and_dead
+    shutil.rmtree(dead)
+    config_path = home / "watch.toml"
+    config_path.write_text(
+        f'[daemon]\nsession_name = "crg-watch"\nlog_dir = "{home}/own-logs"\n'
+        f"consolidate = true\nmemory_budget_mib = 512\n"
+        f'\n[[repos]]\npath = "{live}"\nalias = "kept-alias"\n'
+        f"discover_worktrees = true\nactivity_ttl_seconds = 90\n\n"
+        f'[[repos]]\npath = "{dead}"\nalias = "dead"\n',
+        encoding="utf-8",
+    )
+
+    prune(registry=Registry(home / "registry.json"), config_path=config_path, apply=True)
+
+    config = load_config(config_path)
+    assert config.consolidate is True
+    assert config.memory_budget_mib == 512
+    assert config.log_dir == home / "own-logs"
+    assert [repo.alias for repo in config.repos] == ["kept-alias"]
+    assert config.repos[0].discover_worktrees is True
+    assert config.repos[0].activity_ttl_seconds == 90
+
+
 def test_prune_detects_orphan_external_data_dirs(
     live_and_dead: tuple[Path, Path], home: Path, tmp_path: Path
 ) -> None:
