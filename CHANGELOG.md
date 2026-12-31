@@ -12,6 +12,11 @@
   `__all__`; and unresolved bare `REFERENCES`. `get_nodes_by_kind(file_pattern)`
   matches the pattern literally instead of treating `_` and `%` as SQL LIKE
   wildcards.
+- The watch daemon ignores a repeated stop signal (SIGTERM or SIGINT) while
+  shutting down instead of deadlocking, and `prune --apply` drops dead watch
+  entries before aliases are resolved, validates the watch config before
+  changing the registry, and keeps a live entry that shares a dead entry's
+  alias.
 - A repository that cannot be read no longer stops `crg-daemon status` and
   `crg-daemon start`, nor the watchers of the others. It stays configured,
   `status` says that it cannot be read, and it is watched once it can be. A

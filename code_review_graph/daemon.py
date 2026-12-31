@@ -20,7 +20,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -427,11 +427,12 @@ class DaemonConfig:
 # ---------------------------------------------------------------------------
 
 
-def load_config(path: Path | None = None) -> DaemonConfig:
+def load_config(path: Path | None = None, *, exclude: Collection[str] = ()) -> DaemonConfig:
     """Load daemon configuration from a TOML file.
 
     Args:
         path: Explicit config path.  Falls back to :func:`default_config_path`.
+        exclude: Entry paths, as written, left out before aliases are resolved.
 
     Returns:
         A fully-validated :class:`DaemonConfig`.
@@ -470,6 +471,8 @@ def load_config(path: Path | None = None) -> DaemonConfig:
         repo_path_str: str = entry.get("path", "")
         if not repo_path_str:
             logger.warning("Skipping repo entry with empty path")
+            continue
+        if repo_path_str.strip() in exclude:
             continue
 
         repo_path = Path(repo_path_str).expanduser().resolve()
@@ -2124,18 +2127,20 @@ class WatchDaemon:
         logger.info("Daemonized (PID %d)", os.getpid())
 
     def _setup_signal_handlers(self) -> None:
-        """Install SIGTERM/SIGHUP handlers for graceful shutdown."""
+        """Install SIGTERM/SIGINT/SIGHUP handlers for graceful shutdown."""
 
         def _handle_sigterm(signum: int, frame: Any) -> None:
             logger.info("Received signal %d — shutting down", signum)
             # stop() holds a non-reentrant lock: a second signal must not re-enter it.
             signal.signal(signal.SIGTERM, signal.SIG_IGN)
+            signal.signal(signal.SIGINT, signal.SIG_IGN)
             if sys.platform != "win32":
                 signal.signal(signal.SIGHUP, signal.SIG_IGN)
             self.stop()
             sys.exit(0)
 
         signal.signal(signal.SIGTERM, _handle_sigterm)
+        signal.signal(signal.SIGINT, _handle_sigterm)
         if sys.platform != "win32":
             signal.signal(signal.SIGHUP, _handle_sigterm)
 
@@ -2143,14 +2148,10 @@ class WatchDaemon:
         """Block forever, keeping the daemon alive.
 
         The config watcher and health checker run in background threads.
-        This method sleeps in the main thread until interrupted.
+        This method sleeps in the main thread until a signal handler exits.
         """
-        try:
-            while True:
-                time.sleep(1)
-        except KeyboardInterrupt:
-            logger.info("Keyboard interrupt — stopping daemon")
-            self.stop()
+        while True:
+            time.sleep(1)
 
     # ------------------------------------------------------------------
     # Internal helpers
