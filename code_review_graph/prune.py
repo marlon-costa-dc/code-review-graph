@@ -108,9 +108,8 @@ def prune_watch(config_path: Path | None = None) -> tuple[list[str], list[str]]:
     if not removed:
         return [], raw_paths
     alive = [p for p in raw_paths if _repo_is_alive(p)]
-    config = load_config(config_path)
-    config.repos = [repo for repo in config.repos if _repo_is_alive(repo.path)]
-    save_config(config, config_path)
+    # Dead entries leave before alias resolution, so none shadows a live one.
+    save_config(load_config(config_path, exclude=removed), config_path)
     for path in removed:
         try:
             clear_watch_health(path)
@@ -272,8 +271,9 @@ def prune(
     report.orphan_data_dirs = find_orphan_data_dirs(registry)
     if not apply:
         return report
-    report.removed_registry = prune_registry(registry)
+    # The watch config goes first: a refused one leaves the registry untouched.
     report.removed_watch, _ = prune_watch(config_path)
+    report.removed_registry = prune_registry(registry)
     if data_dirs and report.orphan_data_dirs:
         remove_orphan_data_dirs(report.orphan_data_dirs)
     return report
