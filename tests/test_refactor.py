@@ -1487,9 +1487,10 @@ class TestDeadCodeFalsePositives:
 
     def test_get_nodes_by_kind_file_pattern_is_literal(self, tmp_path):
         with GraphStore(tmp_path / "g.db") as store:
+            # Old LIKE '%code_review_graph/%' matches this through '_' == '-'.
             store.upsert_node(NodeInfo(
-                kind="Function", name="vscodeFn",
-                file_path="/repo/code-review-graph-vscode/a.ts",
+                kind="Function", name="likeUnderscore",
+                file_path="/repo/code-review-graph/a.ts",
                 line_start=1, line_end=2, language="typescript",
             ))
             store.upsert_node(NodeInfo(
@@ -1497,8 +1498,18 @@ class TestDeadCodeFalsePositives:
                 file_path="/repo/code_review_graph/x.py",
                 line_start=1, line_end=2, language="python",
             ))
+            # Old LIKE '%a%b%' matches this through '%' == 'xx'.
+            store.upsert_node(NodeInfo(
+                kind="Function", name="likePercent",
+                file_path="/repo/axxb/y.py",
+                line_start=1, line_end=2, language="python",
+            ))
             store.commit()
             rows = store.get_nodes_by_kind(
                 ["Function"], file_pattern="code_review_graph/",
             )
-        assert [row.name for row in rows] == ["pkgFn"]
+            percent_rows = store.get_nodes_by_kind(
+                ["Function"], file_pattern="a%b",
+            )
+        assert {row.name for row in rows} == {"pkgFn"}
+        assert percent_rows == []

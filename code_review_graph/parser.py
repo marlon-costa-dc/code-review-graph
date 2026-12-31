@@ -1423,23 +1423,52 @@ _CPP_CLAUSE_END_RE = re.compile(rb"[;{}]")
 _CPP_CLAUSE_WINDOW = 1024
 
 
+def _cpp_word_byte(byte: int) -> bool:
+    return (
+        byte == 95
+        or 48 <= byte <= 57
+        or 65 <= byte <= 90
+        or 97 <= byte <= 122
+    )
+
+
+def _cpp_bound_word_at(code: bytes, start: int, word: bytes) -> bool:
+    end = start + len(word)
+    before_ok = start == 0 or not _cpp_word_byte(code[start - 1])
+    after_ok = end >= len(code) or not _cpp_word_byte(code[end])
+    return before_ok and after_ok
+
+
+def _cpp_find_word(code: bytes, word: bytes, start: int, max_start: int) -> int:
+    """Earliest word-bounded *word* starting in ``[start, max_start]``."""
+    pos = start
+    search_end = min(len(code), max_start + len(word))
+    while True:
+        found = code.find(word, pos, search_end)
+        if found == -1 or found > max_start:
+            return -1
+        if _cpp_bound_word_at(code, found, word):
+            return found
+        pos = found + 1
+
+
 def _cpp_windowed_evidence(code: bytes) -> bool:
     """Match ``enum ... struct`` and ``struct|union ... :`` in linear time."""
     stops = [match.start() for match in _CPP_CLAUSE_END_RE.finditer(code)]
 
-    def window_end(start: int) -> int:
+    def first_stop(start: int) -> int:
         index = bisect_left(stops, start)
-        stop = stops[index] if index < len(stops) else len(code)
-        return min(stop, start + _CPP_CLAUSE_WINDOW + 1)
+        return stops[index] if index < len(stops) else len(code)
 
     for match in _CPP_ENUM_WORD_RE.finditer(code):
-        end = window_end(match.end())
-        limit = min(len(code), end + len(b"struct") + 1)
-        if code.find(b"struct", match.end(), limit) != -1:
+        start = match.end()
+        max_start = min(first_stop(start), start + _CPP_CLAUSE_WINDOW)
+        if _cpp_find_word(code, b"struct", start, max_start) != -1:
             return True
     for match in _CPP_BASE_WORD_RE.finditer(code):
-        end = window_end(match.end())
-        if code.find(b":", match.end(), end) != -1:
+        start = match.end()
+        max_colon = min(first_stop(start), start + _CPP_CLAUSE_WINDOW)
+        if code.find(b":", start, max_colon + 1) != -1:
             return True
     return False
 
