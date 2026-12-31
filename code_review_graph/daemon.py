@@ -2128,6 +2128,10 @@ class WatchDaemon:
 
         def _handle_sigterm(signum: int, frame: Any) -> None:
             logger.info("Received signal %d — shutting down", signum)
+            # stop() holds a non-reentrant lock: a second signal must not re-enter it.
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
+            if sys.platform != "win32":
+                signal.signal(signal.SIGHUP, signal.SIG_IGN)
             self.stop()
             sys.exit(0)
 
