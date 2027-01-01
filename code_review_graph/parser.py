@@ -2869,6 +2869,8 @@ _DOC_COMMENT_NODE_TYPES = frozenset({
     "block_comment",
     "line_comment",
     "doc_comment",
+    # tree-sitter-c-sharp 0.25: one node holds the whole ``///`` block.
+    "documentation_comment",
 })
 _DOC_COMMENT_SKIP_TYPES = frozenset({"attribute_item", "decorator"})
 _DOC_COMMENT_WRAPPER_TYPES = frozenset({
@@ -16929,8 +16931,14 @@ class CodeParser:
         # ordinary comment.  This attaches only the nearest documentation
         # block and avoids hoovering unrelated implementation notes into it.
         payloads: list[str] = []
-        for comment in siblings:
-            text = comment.text.decode("utf-8", errors="replace")
+        lines = (
+            line.strip()
+            for comment in siblings
+            for line in reversed(
+                comment.text.decode("utf-8", errors="replace").strip().splitlines()
+            )
+        )
+        for text in lines:
             payload = self._line_doc_payload(text, language)
             if payload is None:
                 break
@@ -18203,6 +18211,28 @@ class CodeParser:
             else:
                 return _csharp_name(receiver_node), method
             return None, method
+
+        # tree-sitter-c-sharp 0.25 nests the call inside the access:
+        # ``obj?.Method()`` is access(obj, invocation(binding, args)).
+        if callee.type == "member_binding_expression":
+            name_node = callee.child_by_field_name("name")
+            if name_node is None:
+                return None, None
+            access = node.parent
+            receiver_node = None
+            if access is not None and access.type == "conditional_access_expression":
+                receiver_node = access.child_by_field_name("condition")
+            # ``this.field?.Save()``: the class field is the receiver.
+            if (
+                receiver_node is not None
+                and receiver_node.type == "member_access_expression"
+            ):
+                root = receiver_node.child_by_field_name("expression")
+                if root is not None and root.type in ("this", "this_expression"):
+                    receiver_node = receiver_node.child_by_field_name("name")
+            if receiver_node is not None and receiver_node.type == "identifier":
+                return _csharp_name(receiver_node), _csharp_name(name_node)
+            return None, _csharp_name(name_node)
 
         if callee.type == "conditional_access_expression":
             bindings = [
@@ -25661,7 +25691,7 @@ class CodeParser:
             "attribute", "member_expression",
             "field_expression", "selector_expression",
             "navigation_expression", "member_access_expression",
-            "conditional_access_expression",
+            "conditional_access_expression", "member_binding_expression",
         )
         if first.type in member_types:
             # Get the rightmost identifier (the method name)

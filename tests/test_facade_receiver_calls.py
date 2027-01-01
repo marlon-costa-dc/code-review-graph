@@ -172,6 +172,33 @@ def test_chain_reaches_only_the_class_the_language_would(tmp_path, case):
     assert found == expected
 
 
+def test_chain_from_a_name_that_is_not_an_indexed_class_stays_bare(tmp_path):
+    (tmp_path / "test_app.py").write_text(
+        "from lib import m, x\n\n\n"
+        "class TestOuter:\n"
+        "    @staticmethod\n"
+        "    def test_build() -> None:\n"
+        '        """Build."""\n\n'
+        "        class Options(m.ContractModel):\n"
+        "            label: str\n\n"
+        "        class Service(x):\n"
+        "            options: Options = m.Field(description='o')\n\n"
+        "        label = 'a'\n"
+        "        service = Service(options=Options(label=label))\n"
+        "        expected = (\n"
+        "            label.strip() if Options.model_config.get('strip') else label\n"
+        "        )\n"
+        "        assert service, expected\n",
+        encoding="utf-8",
+    )
+    (tmp_path / ".git").mkdir()
+    with GraphStore(tmp_path / "graph.db") as store:
+        full_build(tmp_path, store)
+        store.refresh_target_resolution()
+
+        assert [e.kind for e in store.get_edges_by_target("get")] == ["CALLS"]
+
+
 def test_broken_chain_returns_the_call_to_its_bare_name(built):
     store, root = built
     (root / "pkg/facade.py").write_text(

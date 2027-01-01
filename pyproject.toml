@@ -103,6 +103,9 @@ dev = [
     "ruff>=0.3.0,<1",
     "pyrefly>=1.4,<2",
     "tomli>=2.0; python_version < '3.11'",
+    # The export suite (`pytest -m exports`) validates GraphML and renders SVG.
+    "matplotlib>=3.7.0",
+    "xmlschema>=3.0",
 ]
 # Real-browser tests for the generated visualization page
 # (tests/test_visualization_browser.py, `pytest -m browser`). Deliberately

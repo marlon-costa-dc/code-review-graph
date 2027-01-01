@@ -157,6 +157,15 @@ class TestDocumentationSummaryExtraction:
 
         assert node.extra["docstring"] == "Parse a RateSheet."
 
+    def test_dart_documentation_comment_block_is_attached(self):
+        node = _parsed_node(
+            "parser.dart",
+            b"/// Parse a rate sheet.\n/// Twice a day.\nvoid parse() {}\n",
+            "parse",
+        )
+
+        assert node.extra["docstring"] == "Parse a rate sheet. Twice a day."
+
     def test_csharp_xml_summary_crosses_attribute(self):
         node = _parsed_node(
             "Parser.cs",
