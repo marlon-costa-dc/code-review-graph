@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
 import re
 import sqlite3
 import threading
@@ -4490,6 +4491,15 @@ class GraphStore:
                 endpoint_label,
             )
         return resolved
+
+    def has_file_under(self, directory: Path) -> bool:
+        """Is any file below *directory* represented? Stops at the first row."""
+        prefix = f"{directory}{os.sep}"
+        end = f"{directory}{chr(ord(os.sep) + 1)}"
+        return self._conn.execute(
+            "SELECT 1 FROM nodes WHERE file_path >= ? AND file_path < ? LIMIT 1",
+            (prefix, end),
+        ).fetchone() is not None
 
     def get_all_files(self) -> list[str]:
         # A partially failed file update can leave Function/Class nodes or

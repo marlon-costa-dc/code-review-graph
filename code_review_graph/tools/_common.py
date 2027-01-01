@@ -15,6 +15,7 @@ from typing import Any, TypedDict
 from pydantic_core import to_json
 
 from ..build_state import BUILD_COMPLETE, BUILD_STATE_KEY
+from ..errors import GraphStoreError
 from ..graph import GraphStore, _sanitize_name
 from ..incremental import find_project_root, get_db_path
 from ..parser import normalize_file_path
@@ -191,7 +192,11 @@ def _graph_is_built(store: GraphStore) -> bool:
 
 
 def _covering_root(root: Path) -> Path | None:
-    """The nearest watched ancestor, when its shared graph holds *root*'s files."""
+    """The nearest watched ancestor, when it can answer for *root*'s files.
+
+    Only a hint: an ancestor that is unhealthy, or whose graph cannot be read,
+    is not offered and never fails the caller's query.
+    """
     from ..daemon import read_watch_health
 
     database = shared_database()
@@ -201,14 +206,13 @@ def _covering_root(root: Path) -> Path | None:
         health = read_watch_health(parent)
         if health is None or health.get("repo") != str(parent):
             continue
-        prefix = f"{root}{os.sep}"
+        if _managed_watch_diagnosis(parent, graph_built=True) is not None:
+            return None
         try:
             with GraphStore(database, checkout=parent, read_only=True) as store:
-                held = any(
-                    str(parent / stored).startswith(prefix)
-                    for stored in store.get_all_files()
-                )
-        except UnbuiltCheckoutError:
+                held = store.has_file_under(root)
+        except (GraphStoreError, sqlite3.Error) as exc:
+            logger.warning("Cannot read the graph of %s: %s", parent, exc)
             return None
         return parent if held else None
     return None
@@ -226,7 +230,7 @@ def _managed_watch_diagnosis(
         covering = _covering_root(root)
         if covering is not None:
             message = (
-                f"{root} has no watcher of its own; its files are in the graph of "
+                f"{root} has no watcher of its own; files under it are in the graph of "
                 f"{covering}. Re-run with repo_root={covering}."
             )
         pending = {"status": "pending", "repo": str(root), "phase": "awaiting-admission",
