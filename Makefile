@@ -130,7 +130,7 @@ test-parser-reuse:
 
 .PHONY: test-receivers
 test-receivers:
-	uv run --locked --extra dev pytest tests/test_facade_receiver_calls.py tests/test_typed_receiver_calls.py tests/test_untyped_receiver_method_calls.py -q --tb=short
+	uv run --locked --extra dev pytest tests/test_facade_receiver_calls.py tests/test_typed_receiver_calls.py tests/test_untyped_receiver_method_calls.py tests/test_inherited_calls.py tests/test_inheritance_c3.py -q --tb=short
 
 .PHONY: test-promotion-gate
 test-promotion-gate:

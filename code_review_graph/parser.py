@@ -670,6 +670,27 @@ def _python_syntax_facts(source: bytes) -> PythonSyntaxFacts:
 # ---------------------------------------------------------------------------
 
 
+def _python_class_rebinds(class_node) -> list[str]:
+    """Names a class body binds to a value that may itself be a class."""
+    body = class_node.child_by_field_name("body")
+    names: set[str] = set()
+    for statement in body.named_children if body is not None else ():
+        if statement.type == "expression_statement" and statement.named_children:
+            statement = statement.named_children[0]
+        if statement.type != "assignment":
+            continue
+        left = statement.child_by_field_name("left")
+        right = statement.child_by_field_name("right")
+        if (
+            left is not None
+            and left.type == "identifier"
+            and right is not None
+            and right.type in ("identifier", "attribute", "call", "assignment")
+        ):
+            names.add(left.text.decode("utf-8", errors="replace"))
+    return sorted(names)
+
+
 def _node_is_in_child(node, child_node) -> bool:
     """Return True if *node* is *child_node* or one of its descendants.
 
@@ -9691,6 +9712,40 @@ class CodeParser:
             if depth > self._MAX_AST_DEPTH:
                 return
             node_type = node.type
+            # ``for``, ``lambda``, comprehensions and ``:=`` rebind a name too:
+            # whatever it meant before, it no longer is that.
+            rebound: list = []
+            if node_type == "for_statement":
+                rebound = [node.child_by_field_name("left")]
+            elif node_type == "named_expression":
+                rebound = [node.child_by_field_name("name")]
+            elif node_type == "lambda":
+                env = dict(env)
+                parameters = node.child_by_field_name("parameters")
+                for parameter in parameters.named_children if parameters else ():
+                    name = (
+                        parameter if parameter.type == "identifier"
+                        else next(
+                            (c for c in parameter.children if c.type == "identifier"),
+                            None,
+                        )
+                    )
+                    rebound.append(name)
+            elif node_type in (
+                "list_comprehension", "set_comprehension",
+                "dictionary_comprehension", "generator_expression",
+            ):
+                env = dict(env)
+                rebound = [
+                    clause.child_by_field_name("left")
+                    for clause in node.named_children
+                    if clause.type == "for_in_clause"
+                ]
+            for target in rebound:
+                if target is None:
+                    continue
+                for name, _path in self._python_binding_targets(target):
+                    env[name] = ("unknown", "")
             if node_type == "class_definition":
                 fields = self._collect_python_class_fields(node, context)
                 name_node = node.child_by_field_name("name")
@@ -17063,6 +17118,10 @@ class CodeParser:
         docstring = self._get_docstring_summary(child, language)
         if docstring:
             extra["docstring"] = docstring
+        if language == "python":
+            rebinds = _python_class_rebinds(child)
+            if rebinds:
+                extra["python_class_rebinds"] = rebinds
 
         node = NodeInfo(
             kind="Class",

@@ -72,6 +72,94 @@ def test_facade_call_resolves_to_the_inherited_method(built):
     assert _callers(store, root) == {"direct", "through_type_checking"}
 
 
+_RUN = "        def run(self):\n            return 1\n"
+
+# name -> (defining files, consumer body, {method: callers expected to reach it})
+_CASES = {
+    "sibling_nested_classes": (
+        {
+            "app.py": (
+                f"class Utilities:\n    class A:\n{_RUN}\n    class B:\n{_RUN}\n\nu = Utilities\n"
+            )
+        },
+        (
+            "def a():\n    u.A.run()\n\n\n"
+            "def b():\n    u.B.run()\n\n\n"
+            "def both():\n    u.A.run(), u.B.run()\n"
+        ),
+        {"app.py::A.run": {"a"}, "app.py::B.run": {"b"}},
+    ),
+    "dotted_base_keeps_its_prefix": (
+        {
+            "core.py": f"class Web:\n    class Runner:\n{_RUN}",
+            "app.py": (
+                "from core import Web\n\n\n"
+                f"class Tools:\n    class Runner:\n{_RUN}\n\n"
+                "class Utilities:\n    class Job(Web.Runner):\n        pass\n\n\n"
+                "u = Utilities\n"
+            ),
+        },
+        "def job():\n    u.Job.run()\n",
+        {"core.py::Runner.run": {"job"}, "app.py::Runner.run": set()},
+    ),
+    "dotted_base_named_like_the_class": (
+        {
+            "core.py": f"class Base:\n    class Infra:\n{_RUN}",
+            "mix.py": "class Mixin:\n    def run(self):\n        return 2\n",
+            "app.py": (
+                "from core import Base\nfrom mix import Mixin\n\n\n"
+                "class Utilities:\n    class Infra(Base.Infra, Mixin):\n        pass\n\n\n"
+                "u = Utilities\n"
+            ),
+        },
+        "def infra():\n    u.Infra.run()\n",
+        {"core.py::Infra.run": {"infra"}, "mix.py::Mixin.run": set()},
+    ),
+    "nearest_class_rebinds_the_name": (
+        {
+            "core.py": f"class Parent:\n    class Infra:\n{_RUN}",
+            "app.py": (
+                "from core import Parent\n\n\nclass Other:\n    pass\n\n\n"
+                "class Utilities(Parent):\n    Infra = Other\n\n\nu = Utilities\n"
+            ),
+        },
+        "def infra():\n    u.Infra.run()\n",
+        {"core.py::Infra.run": set()},
+    ),
+    "local_name_hides_the_import": (
+        {"app.py": f"class Utilities:\n    class A:\n{_RUN}\n\nu = Utilities\n"},
+        (
+            "def loop(items):\n    for u in items:\n        u.A.run()\n\n\n"
+            "def anonymous():\n    return lambda u: u.A.run()\n\n\n"
+            "def comprehension(items):\n    return [u.A.run() for u in items]\n"
+        ),
+        {"app.py::A.run": set()},
+    ),
+}
+
+
+@pytest.mark.parametrize("case", sorted(_CASES))
+def test_chain_reaches_only_the_class_the_language_would(tmp_path, case):
+    files, consumer, expected = _CASES[case]
+    _write(tmp_path, {**files, "consumer.py": f"from app import u\n\n\n{consumer}"})
+    (tmp_path / ".git").mkdir()
+    with GraphStore(tmp_path / "graph.db") as store:
+        full_build(tmp_path, store)
+        found = {
+            method: {
+                edge.source_qualified.rpartition("::")[2]
+                for edge in store.get_edges_by_target(
+                    f"{(tmp_path / method.partition('::')[0]).resolve().as_posix()}"
+                    f"::{method.partition('::')[2]}"
+                )
+                if edge.kind == "CALLS"
+            }
+            for method in expected
+        }
+
+    assert found == expected
+
+
 def test_broken_chain_returns_the_call_to_its_bare_name(built):
     store, root = built
     (root / "pkg/facade.py").write_text(
