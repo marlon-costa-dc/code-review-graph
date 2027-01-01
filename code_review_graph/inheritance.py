@@ -334,6 +334,9 @@ class InheritanceIndex:
 
     def member_class(self, class_name: str, name: str) -> Optional[str]:
         """The class *name* nested in *class_name*, or in the nearest ancestor."""
+        if class_name not in self._classes:
+            # A local or nested name is no class at this path: nothing to walk.
+            return None
         for owner in self.linearization(class_name) or (class_name,):
             if name in self._rebinds.get(owner, ()):
                 return None
