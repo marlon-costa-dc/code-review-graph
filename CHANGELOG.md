@@ -2,8 +2,25 @@
 
 ## [Unreleased]
 
+## [2.4.0-dc.17] - 2027-01-01
+
+A full graph rebuild is required after upgrading: Python class nodes carry new
+metadata that an incremental update does not add to unchanged files.
+
+### Added
+
+- Calls through a facade alias (`alias.Inner.method()`) resolve to the nested
+  class method through re-exports, module alias assignments, nested classes and
+  the MRO, only when there is a single candidate.
+- A query on a checkout without its own graph names the admitted root that
+  contains it.
+
 ### Fixed
 
+- `callers_of` and `references_to` count and locate same-name edges that cannot
+  be attributed, as unconfirmed sites, and no longer report such a zero as a real
+  absence.
+- `make test-upgrade-path` runs its cases again and fails when all are skipped.
 - `refactor dead_code` and `refactor suggest` no longer report live code as
   unused: Python function values inside tuples, assignments, default parameters,
   returns and attribute arguments; `ast.NodeVisitor` dispatch; methods that
