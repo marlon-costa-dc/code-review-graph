@@ -190,6 +190,30 @@ def _graph_is_built(store: GraphStore) -> bool:
     return any(store.get_metadata(key) for key in _BUILD_MARKER_KEYS)
 
 
+def _covering_root(root: Path) -> Path | None:
+    """The nearest watched ancestor, when its shared graph holds *root*'s files."""
+    from ..daemon import read_watch_health
+
+    database = shared_database()
+    if database is None:
+        return None
+    for parent in root.parents:
+        health = read_watch_health(parent)
+        if health is None or health.get("repo") != str(parent):
+            continue
+        prefix = f"{root}{os.sep}"
+        try:
+            with GraphStore(database, checkout=parent, read_only=True) as store:
+                held = any(
+                    str(parent / stored).startswith(prefix)
+                    for stored in store.get_all_files()
+                )
+        except UnbuiltCheckoutError:
+            return None
+        return parent if held else None
+    return None
+
+
 def _managed_watch_diagnosis(
     root: Path, *, graph_built: bool,
 ) -> dict[str, Any] | None:
@@ -199,8 +223,17 @@ def _managed_watch_diagnosis(
     health = read_watch_health(root)
     if health is None:
         message = f"No watcher health has been published for {root}; graph admission is pending."
-        return {"status": "pending", "repo": str(root), "phase": "awaiting-admission",
-                "summary": message, "message": message}
+        covering = _covering_root(root)
+        if covering is not None:
+            message = (
+                f"{root} has no watcher of its own; its files are in the graph of "
+                f"{covering}. Re-run with repo_root={covering}."
+            )
+        pending = {"status": "pending", "repo": str(root), "phase": "awaiting-admission",
+                   "summary": message, "message": message}
+        if covering is not None:
+            pending["covering_root"] = str(covering)
+        return pending
     phase = health.get("phase")
     if health.get("repo") != str(root):
         return _error_response(
