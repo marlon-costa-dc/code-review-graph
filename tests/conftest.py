@@ -150,6 +150,12 @@ _OPT_IN_MARKERS = frozenset({
 # Environment escape hatches, for suites that also need to be switchable on
 # without a ``-m`` expression (CI runs them alongside the ordinary suite).
 _OPT_IN_ENV_OVERRIDES = {"packaging": "CRG_RUN_PACKAGING_TESTS"}
+_OPT_IN_SWITCHES = frozenset({
+    "CRG_CONCURRENCY_TESTS",
+    "CRG_SURFACE_TESTS",
+    "CRG_UPGRADE_TEST",
+    *_OPT_IN_ENV_OVERRIDES.values(),
+})
 
 
 def pytest_configure(config):
@@ -163,9 +169,10 @@ def pytest_configure(config):
     # the live shared database. Cleared before any fixture runs, because a
     # module- or session-scoped fixture builds its graph before per-test
     # fixtures exist, and would otherwise write into that database. Tests
-    # that need one of these set it themselves.
+    # that need one of these set it themselves. The switches that select a
+    # suite are the caller's request, not host settings, and stay.
     for key in list(os.environ):
-        if key.startswith("CRG_"):
+        if key.startswith("CRG_") and key not in _OPT_IN_SWITCHES:
             del os.environ[key]
 
 
