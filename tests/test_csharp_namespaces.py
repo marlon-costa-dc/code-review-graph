@@ -359,6 +359,23 @@ def test_nullable_receivers_keep_raw_spelling_and_generic_boundaries(tmp_path, t
             assert "unresolved_targets" not in extra
 
 
+@pytest.mark.parametrize("access", [".", "?."])
+def test_this_field_receiver_is_typed_with_and_without_null_conditional(
+    tmp_path, access,
+):
+    with _build(tmp_path, {
+        "Service.cs": "namespace Other; public class Service { public void Run() {} }",
+        "Caller.cs": (
+            "using Other; namespace App; class C { Service field; "
+            f"void Go() {{ this.field{access}Run(); }} }}"
+        ),
+    }) as store:
+        (call,) = _calls(store, "App.C.Go")
+        assert call["target_qualified"] == (
+            f"{tmp_path / 'Service.cs'}::Other.Service.Run"
+        )
+
+
 @pytest.mark.parametrize("separator", [" ", "\n"])
 def test_typed_receiver_evidence_and_test_mirrors_follow_each_call(tmp_path, separator):
     with _build(tmp_path, {

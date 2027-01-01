@@ -17,6 +17,10 @@ metadata that an incremental update does not add to unchanged files.
 
 ### Fixed
 
+- A full build no longer aborts on a call through a local or nested class name.
+- With tree-sitter-c-sharp 0.25, `x?.Method()` calls, `this.field?.Method()`
+  receivers and `///` summaries are read again.
+- Dart `///` documentation blocks are attached to their definitions.
 - `callers_of` and `references_to` count and locate same-name edges that cannot
   be attributed, as unconfirmed sites, and no longer report such a zero as a real
   absence.

@@ -18222,6 +18222,14 @@ class CodeParser:
             receiver_node = None
             if access is not None and access.type == "conditional_access_expression":
                 receiver_node = access.child_by_field_name("condition")
+            # ``this.field?.Save()``: the class field is the receiver.
+            if (
+                receiver_node is not None
+                and receiver_node.type == "member_access_expression"
+            ):
+                root = receiver_node.child_by_field_name("expression")
+                if root is not None and root.type in ("this", "this_expression"):
+                    receiver_node = receiver_node.child_by_field_name("name")
             if receiver_node is not None and receiver_node.type == "identifier":
                 return _csharp_name(receiver_node), _csharp_name(name_node)
             return None, _csharp_name(name_node)
