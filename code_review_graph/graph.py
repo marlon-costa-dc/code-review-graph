@@ -11,7 +11,6 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import os
 import re
 import sqlite3
 import threading
@@ -19,7 +18,7 @@ import time
 from collections.abc import Generator, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
-from pathlib import Path, PurePosixPath, PureWindowsPath
+from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 from typing import TYPE_CHECKING, Any, Optional
 
 from .shared_sqlite import (
@@ -4492,13 +4491,13 @@ class GraphStore:
             )
         return resolved
 
-    def has_file_under(self, directory: Path) -> bool:
+    def has_file_under(self, directory: PurePath) -> bool:
         """Is any file below *directory* represented? Stops at the first row."""
-        prefix = f"{directory}{os.sep}"
-        end = f"{directory}{chr(ord(os.sep) + 1)}"
+        base = normalize_file_path(directory)
+        # "0" sorts right after "/", so the range holds exactly "base/...".
         return self._conn.execute(
             "SELECT 1 FROM nodes WHERE file_path >= ? AND file_path < ? LIMIT 1",
-            (prefix, end),
+            (f"{base}/", f"{base}0"),
         ).fetchone() is not None
 
     def get_all_files(self) -> list[str]:

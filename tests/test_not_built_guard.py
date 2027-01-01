@@ -10,7 +10,7 @@ from __future__ import annotations
 import builtins
 import json
 import sqlite3
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 import pytest
 
@@ -403,6 +403,21 @@ def test_unusable_ancestor_is_not_offered_and_does_not_break_the_answer(
     assert result["status"] == "pending"
     assert result["phase"] == "awaiting-admission"
     assert "covering_root" not in result
+
+
+def test_directory_membership_uses_graph_separators(tmp_path):
+    """Stored paths always use ``/``, whatever the platform of the query."""
+    with GraphStore(tmp_path / "graph.db") as store:
+        store.upsert_node(
+            NodeInfo(
+                kind="File", name="C:/r/member/a.py", file_path="C:/r/member/a.py",
+                line_start=1, line_end=1, language="python",
+            )
+        )
+        store.commit()
+
+        assert store.has_file_under(PureWindowsPath("C:/r/member"))
+        assert not store.has_file_under(PureWindowsPath("C:/r/memb"))
 
 
 def test_managed_stale_graph_waits_without_health_evidence(tmp_path, monkeypatch):
