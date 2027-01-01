@@ -3378,8 +3378,9 @@ class GraphStore:
         """Is this call provably a method of another class by the same name?
 
         Only where the rule above would refuse *node* for the class the file
-        names, and that class declares the method itself. A class that declares
-        none may still inherit *node*, so its call stays unproven.
+        names, and that name belongs to one class which declares the method
+        itself. A class that declares none may still inherit *node*, and a
+        shared class name does not say which one is meant: both stay unproven.
         """
         if "receiver_binding" in edge_extra:
             return False
@@ -3393,7 +3394,10 @@ class GraphStore:
             owner = receiver_type
         if _same_owner(node.parent_name, owner):
             return False
-        return self.count_nodes_by_qualified_tail(f"{owner}.{node.name}") > 0
+        return (
+            self.count_nodes_by_qualified_tail(owner) == 1
+            and self.count_nodes_by_qualified_tail(f"{owner}.{node.name}") > 0
+        )
 
     @classmethod
     def _receiver_evidence_admits_candidate(

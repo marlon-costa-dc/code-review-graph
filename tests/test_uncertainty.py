@@ -307,10 +307,18 @@ def test_cpp_call_no_overload_can_claim_is_unconfirmed(repo, extra):
     assert "real absence" not in result["confidence"]
 
 
-def test_call_on_a_class_with_its_own_method_is_not_unconfirmed(repo):
-    """``Other.login`` exists, so a call typed ``Other`` cannot be this one."""
+@pytest.mark.parametrize("homonym", [False, True])
+def test_call_on_a_class_with_its_own_method_is_not_unconfirmed(repo, homonym):
+    """One ``Other`` with its own ``login`` rules the call out; two cannot."""
     main = (repo / "main.py").as_posix()
     with _store(repo) as store:
+        for path in [main, (repo / "other.py").as_posix()][: 1 + homonym]:
+            store.upsert_node(
+                NodeInfo(
+                    kind="Class", name="Other", file_path=path,
+                    line_start=1, line_end=2, language="python",
+                )
+            )
         store.upsert_node(
             NodeInfo(
                 kind="Function", name="login", parent_name="Other",
@@ -335,7 +343,34 @@ def test_call_on_a_class_with_its_own_method_is_not_unconfirmed(repo):
         repo_root=str(repo),
     )
 
-    assert "unconfirmed_sites" not in result
+    assert ("unconfirmed_sites" in result) is homonym
+
+
+def test_references_to_does_not_count_a_call_to_a_shared_name(repo):
+    main = (repo / "main.py").as_posix()
+    with _store(repo) as store:
+        store.upsert_node(
+            NodeInfo(
+                kind="Function", name="login", file_path=(repo / "other.py").as_posix(),
+                line_start=1, line_end=2, language="python",
+            )
+        )
+        store.upsert_edge(
+            EdgeInfo(
+                kind="CALLS", source=f"{main}::process", target="login",
+                file_path=main, line=6,
+            )
+        )
+        store.commit()
+
+    result = query_graph(
+        pattern="references_to",
+        target=f"{(repo / 'auth.py').as_posix()}::login",
+        repo_root=str(repo),
+    )
+
+    assert "1 call(s)" in result["confidence"]
+    assert result["unconfirmed_sites"] == {"count": 1, "sites": [f"{main}:6"]}
 
 
 def test_guessed_rows_and_unconfirmed_sites_are_both_said(repo):

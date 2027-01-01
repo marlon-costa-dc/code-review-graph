@@ -1404,18 +1404,15 @@ def query_graph(
                     ):
                         if e.source_qualified in seen_reference_sources:
                             continue
-                        admitted = (
-                            "ambiguous_targets" not in e.extra
+                        if not (
+                            unique
+                            and "ambiguous_targets" not in e.extra
                             and store.receiver_evidence_admits(e.extra, node)
-                        )
-                        if kind == "CALLS":
-                            if admitted:
-                                calls_instead += 1
-                            else:
-                                add_unconfirmed(e)
-                            continue
-                        if not (unique and admitted):
+                        ):
                             add_unconfirmed(e)
+                            continue
+                        if kind == "CALLS":
+                            calls_instead += 1
                             continue
                         source = lookup_node(e.source_qualified)
                         if source:
