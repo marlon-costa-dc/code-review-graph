@@ -2056,6 +2056,8 @@ if jq_filter is None:
 # Real `gh api --jq` runs the filter in raw-output mode.
 done = subprocess.run(
     ["jq", "-r", jq_filter], input=payload, capture_output=True, text=True,
+    # A version-manager shim for jq finds its tool only under the caller's HOME.
+    env={**os.environ, "HOME": os.environ["CRG_JQ_HOME"]},
 )
 sys.stderr.write(done.stderr)
 sys.stdout.write(done.stdout)
@@ -2094,6 +2096,7 @@ def _run_sticky_step(
             "CRG_GH_LOG": str(gh_log),
             "CRG_FAKE_COMMENTS": str(payload),
             "CRG_FAKE_WHOAMI": whoami,
+            "CRG_JQ_HOME": _CALLER_HOME,
         },
     )
     return [
@@ -2102,6 +2105,9 @@ def _run_sticky_step(
         if line.strip()
     ]
 
+
+#: Read at import, before conftest points ``HOME`` at a scratch directory.
+_CALLER_HOME = str(Path.home())
 
 _needs_jq = pytest.mark.skipif(
     shutil.which("jq") is None,
