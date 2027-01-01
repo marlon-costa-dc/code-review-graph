@@ -146,7 +146,7 @@ test-vscode:
 # `browser` (needs the browser-test extra) stay out.
 .PHONY: test-opt-in
 test-opt-in:
-	CRG_CONCURRENCY_TESTS=1 CRG_SURFACE_TESTS=1 uv run --locked --extra dev pytest tests -m "surface or cli_surface or concurrency or determinism or packaging or platform_lifecycle" -q -rsxX --junitxml=build/junit-opt-in.xml
+	CRG_CONCURRENCY_TESTS=1 CRG_SURFACE_TESTS=1 uv run --locked --extra dev --with xmlschema --with matplotlib pytest tests -m "surface or cli_surface or concurrency or determinism or packaging or platform_lifecycle or action_e2e or exports" -q -rsxX --junitxml=build/junit-opt-in.xml
 
 .PHONY: test-upgrade-path
 test-upgrade-path:
