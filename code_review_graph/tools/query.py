@@ -48,6 +48,7 @@ from ..uncertainty import (
     empty_query_confidence,
     empty_search_confidence,
     guessed_calls_confidence,
+    unconfirmed_note,
 )
 from ._common import (
     _BUILTIN_CALL_NAMES,
@@ -1135,6 +1136,14 @@ def query_graph(
                 return
             call_sites.append((key, _attach_call_site(result, edge), edge))
 
+        # Same-name bare edges the evidence rules would not attribute. Dropping
+        # them silently made a zero read as proof of absence, so they are
+        # counted and located, never added to the results.
+        unconfirmed: list[str] = []
+
+        def add_unconfirmed(edge: GraphEdge) -> None:
+            unconfirmed.append(f"{edge.file_path}:{edge.line}")
+
         # For callers_of, skip common builtins early (bare names only)
         # "Who calls .map()?" returns hundreds of useless hits.
         # Qualified names (e.g. "utils.py::map") bypass this filter.
@@ -1329,13 +1338,15 @@ def query_graph(
                     # A C++ overload set deliberately keeps the target bare.
                     # Its candidates support disambiguation, but do not prove
                     # that any one exact overload was called.
+                    if node.language == "cpp" and (
+                        e.extra.get("receiver") or cpp_overload_count > 1
+                    ):
+                        continue
                     if (
                         "ambiguous_targets" in e.extra
                         or "unresolved_targets" in e.extra
-                        or (node.language == "cpp" and e.extra.get("receiver"))
                     ):
-                        continue
-                    if cpp_overload_count > 1:
+                        add_unconfirmed(e)
                         continue
                     # A bare target plus a matching name is not evidence that
                     # this node was called: `some_dict.get(...)` writes the
@@ -1343,6 +1354,7 @@ def query_graph(
                     # receiver is, hold the fallback to the same rule the
                     # endpoint resolver applies. See: #997
                     if not store.receiver_evidence_admits(e.extra, node):
+                        add_unconfirmed(e)
                         continue
                     if e.source_qualified in seen_sources:
                         continue
@@ -1370,25 +1382,36 @@ def query_graph(
             # "<file>::<Symbol>". Without this pass those dependents are
             # dropped silently, which reads as proof of absence. Only merge
             # when the bare name identifies exactly one node, so a name shared
-            # by two symbols is never attributed to both.
-            if node and store.count_nodes_by_name(node.name) == 1:
-                for e in store.iter_edges_by_target_name(
-                    node.name,
-                    kind="REFERENCES",
-                    language=node.language or None,
-                ):
-                    if (
-                        "ambiguous_targets" in e.extra
-                        or e.source_qualified in seen_reference_sources
-                        or not store.receiver_evidence_admits(e.extra, node)
+            # by two symbols is never attributed to both. Bare CALLS the
+            # receiver rule rejects are reported too: an agent reads a zero
+            # here as "unused".
+            if node:
+                unique = store.count_nodes_by_name(node.name) == 1
+                for kind in ("REFERENCES", "CALLS"):
+                    for e in store.iter_edges_by_target_name(
+                        node.name,
+                        kind=kind,
+                        language=node.language or None,
                     ):
-                        continue
-                    source = lookup_node(e.source_qualified)
-                    if source:
-                        add_call_site(
-                            e.source_qualified, node_to_dict(source), e,
-                            certain=False,
+                        if e.source_qualified in seen_reference_sources:
+                            continue
+                        admitted = (
+                            "ambiguous_targets" not in e.extra
+                            and store.receiver_evidence_admits(e.extra, node)
                         )
+                        if kind == "CALLS":
+                            if not admitted:
+                                add_unconfirmed(e)
+                            continue
+                        if not (unique and admitted):
+                            add_unconfirmed(e)
+                            continue
+                        source = lookup_node(e.source_qualified)
+                        if source:
+                            add_call_site(
+                                e.source_qualified, node_to_dict(source), e,
+                                certain=False,
+                            )
 
         elif pattern == "callees_of":
             # The candidate list for an unresolved target is the same list at
@@ -1758,7 +1781,11 @@ def query_graph(
         # they filtered by resolution and so already know.
         confidence: str | None = None
         if total_results == 0:
-            confidence = empty_query_confidence(store, root, pattern, target, node)
+            confidence = empty_query_confidence(
+                store, root, pattern, target, node, unconfirmed=len(unconfirmed),
+            )
+        elif unconfirmed:
+            confidence = unconfirmed_note(len(unconfirmed), empty=False)
         elif resolution == RESOLUTION_ALL:
             confidence = guessed_calls_confidence(resolution_split)
 
@@ -1796,6 +1823,10 @@ def query_graph(
                 minimal_response["resolution_split"] = resolution_split
             if confidence:
                 minimal_response["confidence"] = confidence
+            if unconfirmed:
+                minimal_response["unconfirmed_sites"] = {
+                    "count": len(unconfirmed), "sites": unconfirmed[:response_limit],
+                }
             return finish(minimal_response)
 
         response: dict[str, Any] = {
@@ -1814,6 +1845,10 @@ def query_graph(
             response["resolution_split"] = resolution_split
         if confidence:
             response["confidence"] = confidence
+        if unconfirmed:
+            response["unconfirmed_sites"] = {
+                "count": len(unconfirmed), "sites": unconfirmed[:response_limit],
+            }
         return finish(response)
     finally:
         stack.close()

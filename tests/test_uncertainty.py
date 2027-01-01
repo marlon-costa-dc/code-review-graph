@@ -206,6 +206,76 @@ def test_builtin_skip_branch_is_left_alone(repo):
 
 
 # ---------------------------------------------------------------------------
+# The rejected bare edge: counted and located, never promoted
+# ---------------------------------------------------------------------------
+
+
+def _add_unproven_call(repo: Path, line: int) -> None:
+    """A ``facade.Ns.login()`` call: bare target, receiver the parser cannot type."""
+    main = (repo / "main.py").as_posix()
+    with _store(repo) as store:
+        store.upsert_edge(
+            EdgeInfo(
+                kind="CALLS",
+                source=f"{main}::process",
+                target="login",
+                file_path=main,
+                line=line,
+                extra={"receiver": "facade.Ns", "receiver_binding": "unknown"},
+            )
+        )
+        store.commit()
+
+
+@pytest.fixture()
+def facade_repo(repo):
+    """``login`` is only ever called through a receiver nothing can type."""
+    main = (repo / "main.py").as_posix()
+    auth = (repo / "auth.py").as_posix()
+    with _store(repo) as store:
+        store._conn.execute(
+            "DELETE FROM edges WHERE target_qualified = ?", (f"{auth}::login",),
+        )
+        store.commit()
+    _add_unproven_call(repo, 5)
+    return repo, f"{main}:5"
+
+
+@pytest.mark.parametrize("pattern", ["callers_of", "references_to"])
+@pytest.mark.parametrize("detail_level", ["standard", "minimal"])
+def test_rejected_edge_is_reported_and_never_a_real_absence(
+    facade_repo, pattern, detail_level,
+):
+    root, site = facade_repo
+    result = query_graph(
+        pattern=pattern,
+        target=f"{(root / 'auth.py').as_posix()}::login",
+        repo_root=str(root),
+        detail_level=detail_level,
+    )
+
+    assert result["result_count"] == 0
+    assert result["results"] == []
+    assert result["unconfirmed_sites"] == {"count": 1, "sites": [site]}
+    assert "real absence" not in result["confidence"]
+    assert "unproven receiver" in result["confidence"]
+    assert len(result["confidence"]) <= MAX_CONFIDENCE_CHARS
+
+
+def test_rejected_edge_qualifies_a_nonempty_answer(repo):
+    _add_unproven_call(repo, 4)
+    result = query_graph(
+        pattern="callers_of",
+        target=f"{(repo / 'auth.py').as_posix()}::login",
+        repo_root=str(repo),
+    )
+
+    assert result["result_count"] == 1
+    assert result["unconfirmed_sites"]["count"] == 1
+    assert "may be short" in result["confidence"]
+
+
+# ---------------------------------------------------------------------------
 # Language gap table: per language and per pattern
 # ---------------------------------------------------------------------------
 
