@@ -3374,6 +3374,31 @@ class GraphStore:
             return None
         return inheritance.method_of(caller_class, bare_name)
 
+    def receiver_names_another_method(self, edge_extra: dict, node: GraphNode) -> bool:
+        """Is this call provably a method of another class by the same name?
+
+        Only where the rule above would refuse *node* for the class the file
+        names, and that name belongs to one class which declares the method
+        itself. A class that declares none may still inherit *node*, and a
+        shared class name does not say which one is meant: both stay unproven.
+        """
+        if "receiver_binding" in edge_extra:
+            return False
+        owner = _claimed_owner(edge_extra)
+        if owner is None:
+            receiver_type = edge_extra.get("receiver_type")
+            if edge_extra.get("receiver_resolution") != "typed_receiver_unresolved":
+                return False
+            if not isinstance(receiver_type, str):
+                return False
+            owner = receiver_type
+        if _same_owner(node.parent_name, owner):
+            return False
+        return (
+            self.count_nodes_by_qualified_tail(owner) == 1
+            and self.count_nodes_by_qualified_tail(f"{owner}.{node.name}") > 0
+        )
+
     @classmethod
     def _receiver_evidence_admits_candidate(
         cls,
