@@ -721,7 +721,11 @@ call is written outside the row's own `file_path`), and rows whose target was
 matched by bare name alone carry `target_resolution: "unresolved"`. The response
 adds `distinct_nodes` and a `resolution_split` of the whole answer. When some of
 the rows are only name matches and `resolution` is `"all"`, a short `confidence`
-sentence says how many. Call sites
+sentence says how many. Same-name sites that `callers_of` or `references_to`
+could not attribute are listed apart, as `unconfirmed_sites` (`count` and
+`sites`); they are not results, and a zero that has them is not proof of absence.
+A `references_to` zero on a symbol that is only called says to use `callers_of`.
+Call sites
 are ordered so every distinct node appears before any node's second call site,
 so truncation never costs a caller. Within that order, calls bound to a node come
 before bare-name guesses.

@@ -288,8 +288,20 @@ def _confirmed_note(target: str, current: bool) -> str:
     )
 
 
-def unconfirmed_note(count: int, empty: bool) -> str:
-    """Say same-name sites exist that the evidence rules could not attribute."""
+def unconfirmed_note(
+    count: int, empty: bool, split: dict[str, int] | None = None,
+) -> str:
+    """Say same-name sites exist that the evidence rules could not attribute.
+
+    An answer that also holds guessed rows says both, in the one sentence the
+    budget allows.
+    """
+    if split and split.get("unresolved"):
+        total = split["unresolved"] + split.get("direct", 0)
+        return _bounded(
+            f"{split['unresolved']} of {total} rows match by name only; "
+            f"{count} more site(s) in unconfirmed_sites are unproven"
+        )
     return _interpolated(
         "",
         str(count),
@@ -472,6 +484,7 @@ def empty_query_confidence(
     target: str,
     node: Any | None = None,
     unconfirmed: int = 0,
+    calls_instead: int = 0,
 ) -> str | None:
     """Return the marker for an empty ``query_graph`` result, or ``None``.
 
@@ -496,6 +509,12 @@ def empty_query_confidence(
         stale, current = _staleness(store, root, getattr(node, "file_path", None))
         if stale:
             return _bounded(stale)
+
+        if calls_instead:
+            return _bounded(
+                f"no reference edge, but {calls_instead} call(s) reach it: "
+                "use callers_of; this 0 does not mean unused"
+            )
 
         if unconfirmed:
             return _bounded(unconfirmed_note(unconfirmed, empty=True))

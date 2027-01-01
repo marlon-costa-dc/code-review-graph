@@ -1141,7 +1141,13 @@ def query_graph(
         # counted and located, never added to the results.
         unconfirmed: list[str] = []
 
+        # Calls to the target seen while answering references_to: they are not
+        # references, but a zero that ignores them reads as "unused".
+        calls_instead = 0
+
         def add_unconfirmed(edge: GraphEdge) -> None:
+            if node and store.receiver_names_another_method(edge.extra, node):
+                return
             unconfirmed.append(f"{edge.file_path}:{edge.line}")
 
         # For callers_of, skip common builtins early (bare names only)
@@ -1341,6 +1347,7 @@ def query_graph(
                     if node.language == "cpp" and (
                         e.extra.get("receiver") or cpp_overload_count > 1
                     ):
+                        add_unconfirmed(e)
                         continue
                     if (
                         "ambiguous_targets" in e.extra
@@ -1368,6 +1375,8 @@ def query_graph(
         elif pattern == "references_to":
             seen_reference_sources: set[str] = set()
             for e in store.iter_edges_by_target(qn):
+                if e.kind == "CALLS":
+                    calls_instead += 1
                 if e.kind != "REFERENCES":
                     continue
                 source = lookup_node(e.source_qualified)
@@ -1400,7 +1409,9 @@ def query_graph(
                             and store.receiver_evidence_admits(e.extra, node)
                         )
                         if kind == "CALLS":
-                            if not admitted:
+                            if admitted:
+                                calls_instead += 1
+                            else:
                                 add_unconfirmed(e)
                             continue
                         if not (unique and admitted):
@@ -1783,9 +1794,13 @@ def query_graph(
         if total_results == 0:
             confidence = empty_query_confidence(
                 store, root, pattern, target, node, unconfirmed=len(unconfirmed),
+                calls_instead=calls_instead,
             )
         elif unconfirmed:
-            confidence = unconfirmed_note(len(unconfirmed), empty=False)
+            confidence = unconfirmed_note(
+                len(unconfirmed), empty=False,
+                split=resolution_split if resolution == RESOLUTION_ALL else None,
+            )
         elif resolution == RESOLUTION_ALL:
             confidence = guessed_calls_confidence(resolution_split)
 
