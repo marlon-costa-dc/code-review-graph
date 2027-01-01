@@ -2452,7 +2452,7 @@ def traverse_graph_func(
             if seen_at is None:
                 entry = {
                     "name": _sanitize_name(node.name),
-                    "qualified_name": node.qualified_name,
+                    "qualified_name": _sanitize_name(node.qualified_name),
                     "kind": node.kind,
                     "file": node.file_path,
                     "depth": cur_depth,

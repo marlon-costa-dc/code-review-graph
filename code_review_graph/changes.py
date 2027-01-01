@@ -1997,7 +1997,13 @@ def _change_bound(name: str) -> int | None:
     raw = os.environ.get(name)
     if raw is None:
         return None
-    bound = int(raw)
+    try:
+        bound = int(raw)
+    except ValueError:
+        bound = 0
     if bound < 1:
-        raise ValueError(f"{name} must be a positive integer, got {raw!r}")
+        logger.warning(
+            "%s=%r is not a positive integer; the analysis stays unbounded", name, raw
+        )
+        return None
     return bound

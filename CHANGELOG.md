@@ -21,6 +21,9 @@ metadata that an incremental update does not add to unchanged files.
 - With tree-sitter-c-sharp 0.25, `x?.Method()` calls, `this.field?.Method()`
   receivers and `///` summaries are read again.
 - Dart `///` documentation blocks are attached to their definitions.
+- An unusable `CRG_MAX_CHANGED_FUNCS` or `CRG_MAX_CHANGED_YAML_PATHS` logs a
+  warning and leaves the analysis unbounded instead of ending in a traceback.
+- `traverse_graph_tool` sanitises and caps `qualified_name` like the other tools.
 - `callers_of` and `references_to` count and locate same-name edges that cannot
   be attributed, as unconfirmed sites, and no longer report such a zero as a real
   absence.
