@@ -92,13 +92,24 @@ class InheritanceIndex:
         self._by_name: dict[str, list[str]] = {}
         self._java_fqcn: dict[str, Optional[str]] = {}
         self._java_package: dict[str, str] = {}
+        # (file, short name) -> line spans of the Python classes so named.
+        self._spans: dict[tuple[str, str], list[tuple[int, int, str]]] = {}
+        # class -> names its body rebinds, which hide an ancestor's nested class.
+        self._rebinds: dict[str, frozenset[str]] = {}
         for row in conn.execute(
-            "SELECT qualified_name, name, file_path, parent_name, language, extra "
-            "FROM nodes WHERE kind = 'Class'"
+            "SELECT qualified_name, name, file_path, parent_name, language, extra, "
+            "line_start, line_end FROM nodes WHERE kind = 'Class'"
         ):
             qualified = row["qualified_name"]
             language = row["language"] or ""
             extra = _load_extra(row["extra"])
+            if language == "python":
+                self._spans.setdefault((row["file_path"], row["name"]), []).append(
+                    (row["line_start"] or 0, row["line_end"] or 0, qualified),
+                )
+                self._rebinds[qualified] = frozenset(
+                    extra.get("python_class_rebinds") or ()
+                )
             self._classes[qualified] = (
                 row["name"], row["file_path"], language,
                 _is_interface(language, extra),
@@ -138,10 +149,23 @@ class InheritanceIndex:
         # the last dot.
         self._methods: dict[tuple[str, str], str] = {}
         for row in conn.execute(
-            "SELECT qualified_name, name FROM nodes "
+            "SELECT qualified_name, name, file_path, parent_name, line_start FROM nodes "
             "WHERE kind IN ('Function', 'Test') AND parent_name IS NOT NULL"
         ):
             owner = row["qualified_name"].rpartition(".")[0]
+            if owner not in self._classes:
+                # A nested class's method names only its immediate class; the
+                # innermost class around it says which one that is.
+                line = row["line_start"] or 0
+                around = [
+                    (end - start, qualified)
+                    for start, end, qualified in self._spans.get(
+                        (row["file_path"], row["parent_name"]), (),
+                    )
+                    if start <= line <= end
+                ]
+                if around:
+                    owner = min(around)[1]
             if owner in self._classes:
                 self._methods.setdefault((owner, row["name"]), row["qualified_name"])
 
@@ -308,6 +332,16 @@ class InheritanceIndex:
             ]
         return result
 
+    def member_class(self, class_name: str, name: str) -> Optional[str]:
+        """The class *name* nested in *class_name*, or in the nearest ancestor."""
+        for owner in self.linearization(class_name) or (class_name,):
+            if name in self._rebinds.get(owner, ()):
+                return None
+            candidate = f"{owner}.{name}"
+            if candidate in self._classes:
+                return candidate
+        return None
+
     def inherited_method(self, class_name: str, method: str) -> Optional[str]:
         """The ancestor method a call to *method* on *class_name* runs, if sure.
 
@@ -346,7 +380,46 @@ class InheritanceIndex:
             if isinstance(java_type, str) and "." in _strip_type(java_type):
                 # The parser read the imports and the package for us.
                 return self._java_fqcn.get(_strip_type(java_type))
+        if language == "python":
+            text = _strip_type(raw)
+            if "." in text and "::" not in text:
+                return self._python_dotted_base(child, child_file, text)
         return self.resolve_type(raw, child_file, language)
+
+    def _python_dotted_base(
+        self, child: str, child_file: str, text: str,
+    ) -> Optional[str]:
+        """``root.Inner`` by its whole path; the last name alone proves nothing."""
+        parts = text.split(".")
+        imported = self._imports.get(child_file, set())
+        enclosing = child.rpartition(".")[0]
+        # A class body sees its siblings first, then the module, then imports.
+        local = [f"{enclosing}.{parts[0]}"] if "::" in enclosing else []
+        local.append(f"{child_file}::{parts[0]}")
+        owner = next(
+            (name for name in local if name != child and name in self._classes), None,
+        ) or self._only(
+            [f"{f}::{parts[0]}" for f in imported if f"{f}::{parts[0]}" in self._classes]
+        )
+        rest = parts[1:]
+        if owner is None:
+            # ``module.Base`` for an imported module file.
+            for split in range(len(parts) - 1, 0, -1):
+                suffix = "/" + "/".join(parts[:split])
+                found = [
+                    f"{f}::{parts[split]}"
+                    for f in imported
+                    if f.removesuffix(".py").removesuffix("/__init__").endswith(suffix)
+                    and f"{f}::{parts[split]}" in self._classes
+                ]
+                if found:
+                    owner, rest = self._only(found), parts[split + 1:]
+                    break
+        for segment in rest:
+            if owner is None:
+                break
+            owner = self.member_class(owner, segment)
+        return owner
 
     def _parents_of(self, class_name: str) -> tuple[list[str], bool]:
         """(parents that can hold inherited code, whether any parent is unknown)."""

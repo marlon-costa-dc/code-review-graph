@@ -15,6 +15,7 @@ from typing import Any, TypedDict
 from pydantic_core import to_json
 
 from ..build_state import BUILD_COMPLETE, BUILD_STATE_KEY
+from ..errors import GraphStoreError
 from ..graph import GraphStore, _sanitize_name
 from ..incremental import find_project_root, get_db_path
 from ..parser import normalize_file_path
@@ -190,6 +191,33 @@ def _graph_is_built(store: GraphStore) -> bool:
     return any(store.get_metadata(key) for key in _BUILD_MARKER_KEYS)
 
 
+def _covering_root(root: Path) -> Path | None:
+    """The nearest watched ancestor, when it can answer for *root*'s files.
+
+    Only a hint: an ancestor that is unhealthy, or whose graph cannot be read,
+    is not offered and never fails the caller's query.
+    """
+    from ..daemon import read_watch_health
+
+    database = shared_database()
+    if database is None:
+        return None
+    for parent in root.parents:
+        health = read_watch_health(parent)
+        if health is None or health.get("repo") != str(parent):
+            continue
+        if _managed_watch_diagnosis(parent, graph_built=True) is not None:
+            return None
+        try:
+            with GraphStore(database, checkout=parent, read_only=True) as store:
+                held = store.has_file_under(root)
+        except (GraphStoreError, sqlite3.Error) as exc:
+            logger.warning("Cannot read the graph of %s: %s", parent, exc)
+            return None
+        return parent if held else None
+    return None
+
+
 def _managed_watch_diagnosis(
     root: Path, *, graph_built: bool,
 ) -> dict[str, Any] | None:
@@ -199,8 +227,17 @@ def _managed_watch_diagnosis(
     health = read_watch_health(root)
     if health is None:
         message = f"No watcher health has been published for {root}; graph admission is pending."
-        return {"status": "pending", "repo": str(root), "phase": "awaiting-admission",
-                "summary": message, "message": message}
+        covering = _covering_root(root)
+        if covering is not None:
+            message = (
+                f"{root} has no watcher of its own; files under it are in the graph of "
+                f"{covering}. Re-run with repo_root={covering}."
+            )
+        pending = {"status": "pending", "repo": str(root), "phase": "awaiting-admission",
+                   "summary": message, "message": message}
+        if covering is not None:
+            pending["covering_root"] = str(covering)
+        return pending
     phase = health.get("phase")
     if health.get("repo") != str(root):
         return _error_response(

@@ -128,6 +128,14 @@ test-parser-process-locks:
 test-parser-reuse:
 	uv run --locked --extra dev pytest tests/test_parser.py tests/test_nested_method_identities.py -q --tb=short
 
+.PHONY: test-receivers
+test-receivers:
+	uv run --locked --extra dev pytest tests/test_facade_receiver_calls.py tests/test_typed_receiver_calls.py tests/test_untyped_receiver_method_calls.py tests/test_inherited_calls.py tests/test_inheritance_c3.py -q --tb=short
+
+.PHONY: test-promotion-gate
+test-promotion-gate:
+	uv run --locked --extra dev pytest tests/test_promotion_gate.py -q --tb=short
+
 .PHONY: test-vscode
 test-vscode:
 	npm --prefix code-review-graph-vscode run compile
@@ -136,4 +144,4 @@ test-vscode:
 
 .PHONY: test-upgrade-path
 test-upgrade-path:
-	CRG_UPGRADE_TEST=1 uv run --locked --extra dev pytest -m upgrade -q -rsxX
+	CRG_UPGRADE_TEST=1 uv run --locked --extra dev python scripts/promotion_gate.py run --check upgrade-path --out build/upgrade-path.json -- -m upgrade -q -rsxX
