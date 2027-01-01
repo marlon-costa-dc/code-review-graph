@@ -2452,7 +2452,7 @@ def traverse_graph_func(
             if seen_at is None:
                 entry = {
                     "name": _sanitize_name(node.name),
-                    "qualified_name": node.qualified_name,
+                    "qualified_name": _selectable_qualified_name(node, root),
                     "kind": node.kind,
                     "file": node.file_path,
                     "depth": cur_depth,
@@ -2481,7 +2481,7 @@ def traverse_graph_func(
                     queue.append((src, next_depth))
 
         return {
-            "start_node": _sanitize_name(start_qn),
+            "start_node": _selectable_qualified_name(start, root),
             "mode": mode,
             "max_depth": depth,
             "token_budget": token_budget,
