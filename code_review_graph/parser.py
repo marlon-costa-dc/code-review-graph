@@ -670,12 +670,6 @@ def _python_syntax_facts(source: bytes) -> PythonSyntaxFacts:
 # ---------------------------------------------------------------------------
 
 
-_PY_LITERAL_TYPES = frozenset({
-    "string", "concatenated_string", "integer", "float", "true", "false",
-    "none", "list", "dictionary", "set", "tuple",
-})
-
-
 def _python_class_rebinds(class_node) -> list[str]:
     """Names a class body binds to a value that may itself be a class."""
     body = class_node.child_by_field_name("body")
@@ -691,7 +685,7 @@ def _python_class_rebinds(class_node) -> list[str]:
             left is not None
             and left.type == "identifier"
             and right is not None
-            and right.type not in _PY_LITERAL_TYPES
+            and right.type not in _PY_LITERAL_VALUE_TYPES
         ):
             names.add(left.text.decode("utf-8", errors="replace"))
     return sorted(names)
