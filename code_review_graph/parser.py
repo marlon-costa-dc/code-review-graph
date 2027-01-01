@@ -130,6 +130,9 @@ _PYTHON_MODULE_CLASS_IDENTITY_CACHE_LOCK = threading.RLock()
 # in the receiver-evidence map. ``\x00`` cannot occur in a Python identifier,
 # so the two key spaces cannot collide.
 _PY_EXPR_RECEIVER_KEY = "\x00expr:"
+#: Evidence key of ``root.Inner.method()``: the class behind ``root`` and the
+#: attributes walked from it, for the graph to follow through nesting and MRO.
+_PY_CHAIN_KEY = "\x00chain:"
 _PY_CLASS_IDENTITY_PREFIX = "\x00python-class\x00"
 
 _PY_TUPLE_ANNOTATION_NAMES = frozenset({"Tuple", "tuple"})
@@ -9530,6 +9533,52 @@ class CodeParser:
         evidence: dict[tuple[int, str], tuple[str, str]] = {}
         expression_evidence: dict[tuple[int, str], list[tuple[str, str]]] = {}
         property_read_edges: list[EdgeInfo] = []
+        chain_evidence: dict[tuple[int, str], set[tuple[str, str]]] = {}
+        # Reading the class behind a name parses a file; ask once per name.
+        behind_names: dict[str, Optional[tuple[str, str]]] = {}
+
+        def record_chain(node, env: dict[str, tuple[str, str]]) -> None:
+            callee = node.child_by_field_name("function")
+            if callee is None or callee.type != "attribute":
+                return
+            method = callee.child_by_field_name("attribute")
+            owner = callee.child_by_field_name("object")
+            segments: list[str] = []
+            while owner is not None and owner.type == "attribute":
+                attribute = owner.child_by_field_name("attribute")
+                segments.insert(0, attribute.text.decode("utf-8", errors="replace"))
+                owner = owner.child_by_field_name("object")
+            # ``Name.method()`` already has a named receiver; only a longer
+            # chain reaches the graph as an expression.
+            if not segments or method is None or owner is None or owner.type != "identifier":
+                return
+            root_name = owner.text.decode("utf-8", errors="replace")
+            # Only a name that still means the class it was imported or declared
+            # as: a parameter or a local rebinding of it is something else.
+            if env.get(root_name) != ("class", root_name):
+                return
+            if root_name not in behind_names:
+                if root_name in symbol_origins:
+                    behind_names[root_name] = self._python_class_behind_name(
+                        symbol_origins[root_name], symbol_names[root_name],
+                    )
+                else:
+                    behind_names[root_name] = (
+                        (normalize_file_path(file_path), root_name)
+                        if root_name in class_names
+                        else None
+                    )
+            behind = behind_names[root_name]
+            if behind is None:
+                return
+            key = (
+                node.start_point[0] + 1,
+                _PY_CHAIN_KEY + method.text.decode("utf-8", errors="replace"),
+            )
+            chain_evidence.setdefault(key, set()).add(
+                (behind[0], ".".join([behind[1], *segments])),
+            )
+
         facts = _python_syntax_facts(source)
         unreachable_positions = facts.dead_calls
         function_scopes = facts.scopes
@@ -9789,6 +9838,7 @@ class CodeParser:
                             extra={"python_property_read": True},
                         ))
             if node_type == "call":
+                record_chain(node, env)
                 receiver, method = self._get_member_call_receiver_method(
                     node, "python",
                 )
@@ -9836,7 +9886,88 @@ class CodeParser:
             # Two expression receivers on one line sharing a method name are
             # indistinguishable downstream, so they must agree to count.
             evidence[key] = self._merge_python_evidence(found)
+        for key, chains in chain_evidence.items():
+            if len(chains) == 1:
+                evidence[key] = next(iter(chains))
         return evidence, property_read_edges
+
+    def _python_class_behind_name(
+        self, module_file: str, name: str, depth: int = 0,
+    ) -> Optional[tuple[str, str]]:
+        """The class *name* stands for in *module_file*, through module aliases.
+
+        ``u = Utilities`` binds no node, so a call through ``u`` has to be read
+        as a call through ``Utilities``. Returns the defining file and class
+        name, or None when the name is not visibly one class.
+        """
+        if depth > 4 or not module_file.endswith(".py"):
+            return None
+        module_file = self._python_reexport_origin(module_file, name)
+        parser = self._get_parser("python")
+        try:
+            path = Path(module_file).resolve()
+            if parser is None or not self._path_is_within(
+                path, self._import_repo_boundary(module_file),
+            ):
+                return None
+            tree = parser.parse(path.read_bytes())
+        except (OSError, ValueError):
+            return None
+        aliased: set[str] = set()
+        for statement in tree.root_node.named_children:
+            if statement.type == "decorated_definition":
+                statement = statement.child_by_field_name("definition")
+            if statement is None:
+                continue
+            if statement.type == "if_statement":
+                # A lazily exporting package imports its names only for type
+                # checkers; that block is still where it says they come from.
+                condition = statement.child_by_field_name("condition")
+                block = statement.child_by_field_name("consequence")
+                if (
+                    condition is None
+                    or block is None
+                    or condition.text.decode("utf-8", errors="replace").rsplit(".", 1)[-1]
+                    != "TYPE_CHECKING"
+                ):
+                    continue
+                origins: dict[str, str] = {}
+                names: dict[str, str] = {}
+                for imported in block.named_children:
+                    if imported.type == "import_from_statement":
+                        self._python_from_import_bindings(
+                            imported, module_file, {}, set(), origins, names,
+                        )
+                if name in origins:
+                    return self._python_class_behind_name(
+                        origins[name], names[name], depth + 1,
+                    )
+            elif statement.type == "class_definition":
+                declared = statement.child_by_field_name("name")
+                if declared is not None and declared.text.decode(
+                    "utf-8", errors="replace",
+                ) == name:
+                    return normalize_file_path(path), name
+            else:
+                # Some grammar builds wrap a statement, some do not.
+                if statement.type == "expression_statement" and statement.named_children:
+                    statement = statement.named_children[0]
+                if statement.type != "assignment":
+                    continue
+                left = statement.child_by_field_name("left")
+                right = statement.child_by_field_name("right")
+                if (
+                    left is not None
+                    and right is not None
+                    and left.text.decode("utf-8", errors="replace") == name
+                ):
+                    # Anything but a plain name is a value of unknown class.
+                    if right.type != "identifier":
+                        return None
+                    aliased.add(right.text.decode("utf-8", errors="replace"))
+        if len(aliased) != 1 or name in aliased:
+            return None
+        return self._python_class_behind_name(module_file, aliased.pop(), depth + 1)
 
     def _collect_python_class_fields(
         self,
@@ -10804,6 +10935,10 @@ class CodeParser:
             )
             extra = dict(edge.extra)
             extra["receiver_binding"] = kind
+            chain = evidence.get((edge.line, _PY_CHAIN_KEY + edge.target))
+            # A receiver the file already places needs no walk through the graph.
+            if not receiver and chain is not None and kind == "unknown":
+                extra["receiver_chain_file"], extra["receiver_chain"] = chain
             if kind == "module":
                 # `pkg.func()` where `pkg` only re-exports `func` is a call
                 # into the file that defines it; the resolver looks for the

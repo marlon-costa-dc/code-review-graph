@@ -128,6 +128,10 @@ test-parser-process-locks:
 test-parser-reuse:
 	uv run --locked --extra dev pytest tests/test_parser.py tests/test_nested_method_identities.py -q --tb=short
 
+.PHONY: test-receivers
+test-receivers:
+	uv run --locked --extra dev pytest tests/test_facade_receiver_calls.py tests/test_typed_receiver_calls.py tests/test_untyped_receiver_method_calls.py -q --tb=short
+
 .PHONY: test-vscode
 test-vscode:
 	npm --prefix code-review-graph-vscode run compile

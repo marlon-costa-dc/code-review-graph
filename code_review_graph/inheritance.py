@@ -308,6 +308,14 @@ class InheritanceIndex:
             ]
         return result
 
+    def member_class(self, class_name: str, name: str) -> Optional[str]:
+        """The class *name* nested in *class_name*, or in the nearest ancestor."""
+        for owner in self.linearization(class_name) or (class_name,):
+            candidate = f"{owner}.{name}"
+            if candidate in self._classes:
+                return candidate
+        return None
+
     def inherited_method(self, class_name: str, method: str) -> Optional[str]:
         """The ancestor method a call to *method* on *class_name* runs, if sure.
 
