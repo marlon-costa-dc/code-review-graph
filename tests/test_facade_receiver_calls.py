@@ -126,6 +126,18 @@ _CASES = {
         "def infra():\n    u.Infra.run()\n",
         {"core.py::Infra.run": set()},
     ),
+    "nearest_class_rebinds_by_expression": (
+        {
+            "core.py": f"class Parent:\n    class Infra:\n{_RUN}",
+            "app.py": (
+                "from core import Parent\n\n\nclass Other:\n    pass\n\n\n"
+                "class Utilities(Parent):\n    Infra = Other if Other else None\n\n\n"
+                "u = Utilities\n"
+            ),
+        },
+        "def infra():\n    u.Infra.run()\n",
+        {"core.py::Infra.run": set()},
+    ),
     "local_name_hides_the_import": (
         {"app.py": f"class Utilities:\n    class A:\n{_RUN}\n\nu = Utilities\n"},
         (
