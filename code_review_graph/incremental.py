@@ -11,6 +11,7 @@ import fnmatch
 import hashlib
 import json
 import logging
+import multiprocessing
 import os
 import re
 import signal
@@ -170,7 +171,25 @@ def _make_executor(max_workers: int):
     """Construct the parallel-parse executor selected by [_select_executor_kind]."""
     if _select_executor_kind() == "thread":
         return concurrent.futures.ThreadPoolExecutor(max_workers=max_workers)
-    return concurrent.futures.ProcessPoolExecutor(max_workers=max_workers)
+    return concurrent.futures.ProcessPoolExecutor(
+        max_workers=max_workers, initializer=_end_with_the_parent
+    )
+
+
+def _end_with_the_parent() -> None:
+    """Make this pool worker end when the process that feeds it is killed.
+
+    Nobody else stops it: a worker waits for its next job forever.
+    """
+    parent = multiprocessing.parent_process()
+
+    def watch_parent() -> None:
+        if parent is not None:
+            parent.join()
+            os._exit(1)
+
+    threading.Thread(target=watch_parent, name="parent-watch", daemon=True).start()
+
 
 logger = logging.getLogger(__name__)
 
