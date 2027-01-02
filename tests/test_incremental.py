@@ -3364,6 +3364,10 @@ class TestIncrementalDirectHelpers:
             config=DaemonConfig(repos=[]),
             config_path=tmp_path / "watch.toml",
         )
+        # A mocked child has no process handle for a Windows job to take.
+        if daemon._windows_job is not None:
+            daemon._windows_job.close()
+            daemon._windows_job = None
         with patch("subprocess.Popen") as mock_popen:
             mock_popen.return_value.wait.return_value = 0
             daemon._initial_build(WatchRepo(path=str(tmp_path), alias="demo"))

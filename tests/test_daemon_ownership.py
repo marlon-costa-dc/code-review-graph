@@ -167,7 +167,7 @@ def test_a_stop_signal_finds_the_child_that_is_starting(host, monkeypatch, graph
         time.sleep(0.2)
         return children[-1]
 
-    signals = (signal.SIGTERM, signal.SIGHUP)
+    signals = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
     before = [signal.getsignal(signum) for signum in signals]
     daemon._setup_signal_handlers()
     monkeypatch.setattr(daemon_module.subprocess, "Popen", signalled)
