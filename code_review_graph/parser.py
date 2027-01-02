@@ -133,6 +133,8 @@ _PY_EXPR_RECEIVER_KEY = "\x00expr:"
 #: Evidence key of ``root.Inner.method()``: the class behind ``root`` and the
 #: attributes walked from it, for the graph to follow through nesting and MRO.
 _PY_CHAIN_KEY = "\x00chain:"
+#: Evidence key (line 0) of an imported name: the module that defines it.
+_PY_ORIGIN_KEY = "\x00origin:"
 _PY_CLASS_IDENTITY_PREFIX = "\x00python-class\x00"
 
 _PY_TUPLE_ANNOTATION_NAMES = frozenset({"Tuple", "tuple"})
@@ -9553,7 +9555,10 @@ class CodeParser:
                 else ("unknown", "")
             )
 
-        evidence: dict[tuple[int, str], tuple[str, str]] = {}
+        evidence: dict[tuple[int, str], tuple[str, str]] = {
+            (0, _PY_ORIGIN_KEY + name): (origin, symbol_names[name])
+            for name, origin in symbol_origins.items()
+        }
         expression_evidence: dict[tuple[int, str], list[tuple[str, str]]] = {}
         property_read_edges: list[EdgeInfo] = []
         chain_evidence: dict[tuple[int, str], set[tuple[str, str]]] = {}
@@ -10969,9 +10974,18 @@ class CodeParser:
         edges: list[EdgeInfo],
         evidence: dict[tuple[int, str], tuple[str, str]],
     ) -> list[EdgeInfo]:
-        """Stamp each bare Python member call with what its receiver is."""
+        """Stamp each bare Python member call with what its receiver is.
+
+        An imported base also keeps the module that defines it: a package that
+        only re-exports the class is not where the graph declares it.
+        """
         annotated: list[EdgeInfo] = []
         for edge in edges:
+            if edge.kind == "INHERITS":
+                origin = evidence.get((0, _PY_ORIGIN_KEY + edge.target))
+                behind = self._python_class_behind_name(*origin) if origin else None
+                if behind is not None:
+                    edge.extra = {**edge.extra, "base_origin": "::".join(behind)}
             receiver = edge.extra.get("receiver")
             if (
                 edge.kind != "CALLS"

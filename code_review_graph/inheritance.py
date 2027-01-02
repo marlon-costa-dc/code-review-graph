@@ -387,7 +387,12 @@ class InheritanceIndex:
             text = _strip_type(raw)
             if "." in text and "::" not in text:
                 return self._python_dotted_base(child, child_file, text)
-        return self.resolve_type(raw, child_file, language)
+        resolved = self.resolve_type(raw, child_file, language)
+        # Imported through a package that re-exports it: the parser followed it.
+        origin = extra.get("base_origin")
+        if resolved is None and origin in self._classes:
+            return origin
+        return resolved
 
     def _python_dotted_base(
         self, child: str, child_file: str, text: str,

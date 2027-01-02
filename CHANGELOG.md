@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+A full graph rebuild is required to pick up the new inheritance edge metadata.
+
+### Fixed
+
+- A Python base class imported through a package that only re-exports it (a lazy
+  `__init__.py`) is linked to the class that declares it, so calls through a
+  facade that inherits such mixins resolve.
+
 ## [2.4.0-dc.17] - 2027-01-01
 
 A full graph rebuild is required after upgrading: Python class nodes carry new

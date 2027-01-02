@@ -199,6 +199,69 @@ def test_chain_from_a_name_that_is_not_an_indexed_class_stays_bare(tmp_path):
         assert [e.kind for e in store.get_edges_by_target("get")] == ["CALLS"]
 
 
+#: A workspace of two src-layout projects whose packages export lazily.
+def _lazy_init(imports: dict[str, str]) -> str:
+    """A package ``__init__`` that exports lazily and types under the guard."""
+    guarded = "".join(f"    from {module} import {name}\n" for name, module in imports.items())
+    return (
+        "from typing import TYPE_CHECKING\n\n"
+        "from base_pkg.lazy import install_lazy_exports\n\n"
+        f"if TYPE_CHECKING:\n{guarded}\n"
+        f"install_lazy_exports(__name__, globals(), {sorted(imports)!r})\n"
+    )
+
+
+_MONOREPO = {
+    "base/pyproject.toml": '[project]\nname = "base-pkg"\n',
+    "base/src/base_pkg/__init__.py": "",
+    "base/src/base_pkg/lazy.py": "def install_lazy_exports(*args):\n    pass\n",
+    "base/src/base_pkg/utilities.py": (
+        "class BaseUtilities:\n    class Cli:\n        pass\n\n\nu = BaseUtilities\n"
+    ),
+    "app/pyproject.toml": '[project]\nname = "app-pkg"\n',
+    "app/src/app_pkg/__init__.py": _lazy_init({"u": "app_pkg.utilities"}),
+    "app/src/app_pkg/utilities.py": (
+        "from base_pkg.utilities import BaseUtilities\n\n"
+        "from app_pkg._utilities import Codegen, Release\n\n\n"
+        "class Utilities(BaseUtilities):\n"
+        "    class Infra(Codegen, Release):\n"
+        "        pass\n\n\n"
+        "u = Utilities\n"
+    ),
+    "app/src/app_pkg/_utilities/__init__.py": _lazy_init({
+        "Codegen": "app_pkg._utilities.codegen",
+        "Release": "app_pkg._utilities.release",
+    }),
+    "app/src/app_pkg/_utilities/codegen.py": "class Codegen:\n    pass\n",
+    "app/src/app_pkg/_utilities/release.py": (
+        "class Release:\n    @classmethod\n    def plan(cls):\n        return 1\n"
+    ),
+    "app/src/app_pkg/release/__init__.py": "",
+    "app/src/app_pkg/release/plan.py": (
+        "from app_pkg import u\n\n\n"
+        "class Plan:\n"
+        "    @staticmethod\n"
+        "    def run():\n"
+        "        return u.Infra.plan()\n"
+    ),
+}
+
+
+def test_chain_resolves_through_lazy_packages_of_a_monorepo(tmp_path):
+    _write(tmp_path, _MONOREPO)
+    (tmp_path / ".git").mkdir()
+    with GraphStore(tmp_path / "graph.db") as store:
+        full_build(tmp_path, store)
+        release = (tmp_path / "app/src/app_pkg/_utilities/release.py").resolve()
+        callers = {
+            edge.source_qualified.rpartition("::")[2]
+            for edge in store.get_edges_by_target(f"{release.as_posix()}::Release.plan")
+            if edge.kind == "CALLS"
+        }
+
+    assert callers == {"Plan.run"}
+
+
 def test_broken_chain_returns_the_call_to_its_bare_name(built):
     store, root = built
     (root / "pkg/facade.py").write_text(
