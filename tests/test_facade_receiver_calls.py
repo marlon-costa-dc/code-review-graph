@@ -247,8 +247,21 @@ _MONOREPO = {
 }
 
 
-def test_chain_resolves_through_lazy_packages_of_a_monorepo(tmp_path):
-    _write(tmp_path, _MONOREPO)
+@pytest.mark.parametrize(
+    "local_import",
+    ["", "\n\ndef other():\n    from app_pkg.other import Release\n    return Release\n"],
+    ids=["plain", "function_import_of_the_same_name"],
+)
+def test_chain_resolves_through_lazy_packages_of_a_monorepo(tmp_path, local_import):
+    utilities = _MONOREPO["app/src/app_pkg/utilities.py"] + local_import
+    _write(
+        tmp_path,
+        {
+            **_MONOREPO,
+            "app/src/app_pkg/utilities.py": utilities,
+            "app/src/app_pkg/other.py": "class Release:\n    pass\n",
+        },
+    )
     (tmp_path / ".git").mkdir()
     with GraphStore(tmp_path / "graph.db") as store:
         full_build(tmp_path, store)

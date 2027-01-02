@@ -4049,6 +4049,10 @@ class CodeParser:
         # (module file, symbol) -> file that really defines the symbol; see
         # :meth:`_python_reexport_origin`.
         self._python_reexport_cache: dict[str, str] = {}
+        # (module file, name) -> the class an imported base stands for.
+        self._python_base_class_cache: dict[
+            tuple[str, str], Optional[tuple[str, str]]
+        ] = {}
         # Python module file -> file of the module it installs in its place
         # via ``sys.modules[__name__] = ...`` (None when it is not a shim);
         # see :meth:`_python_module_alias_target`.
@@ -4128,6 +4132,7 @@ class CodeParser:
         self._go_module_cache.clear()
         self._ruby_load_roots_cache.clear()
         self._python_reexport_cache.clear()
+        self._python_base_class_cache.clear()
         self._export_symbol_cache.clear()
         self._dart_pubspec_cache.clear()
         self._rust_project_cache.clear()
@@ -9555,9 +9560,18 @@ class CodeParser:
                 else ("unknown", "")
             )
 
+        # A class base is bound by the module's own imports; one made inside a
+        # function never reaches it.
+        base_origins: dict[str, str] = {}
+        base_names: dict[str, str] = {}
+        for statement in root.named_children:
+            if statement.type == "import_from_statement":
+                self._python_from_import_bindings(
+                    statement, file_path, {}, set(), base_origins, base_names,
+                )
         evidence: dict[tuple[int, str], tuple[str, str]] = {
-            (0, _PY_ORIGIN_KEY + name): (origin, symbol_names[name])
-            for name, origin in symbol_origins.items()
+            (0, _PY_ORIGIN_KEY + name): (origin, base_names[name])
+            for name, origin in base_origins.items()
         }
         expression_evidence: dict[tuple[int, str], list[tuple[str, str]]] = {}
         property_read_edges: list[EdgeInfo] = []
@@ -10983,7 +10997,11 @@ class CodeParser:
         for edge in edges:
             if edge.kind == "INHERITS":
                 origin = evidence.get((0, _PY_ORIGIN_KEY + edge.target))
-                behind = self._python_class_behind_name(*origin) if origin else None
+                if origin and origin not in self._python_base_class_cache:
+                    self._python_base_class_cache[origin] = (
+                        self._python_class_behind_name(*origin)
+                    )
+                behind = self._python_base_class_cache.get(origin) if origin else None
                 if behind is not None:
                     edge.extra = {**edge.extra, "base_origin": "::".join(behind)}
             receiver = edge.extra.get("receiver")
@@ -22190,6 +22208,7 @@ class CodeParser:
         # Drop resolutions cached before the exclusions were applied.
         self._module_file_cache.clear()
         self._python_reexport_cache.clear()
+        self._python_base_class_cache.clear()
         self._python_module_alias_cache.clear()
 
     def _resolve_module_to_file(

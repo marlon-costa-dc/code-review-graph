@@ -388,9 +388,12 @@ class InheritanceIndex:
             if "." in text and "::" not in text:
                 return self._python_dotted_base(child, child_file, text)
         resolved = self.resolve_type(raw, child_file, language)
-        # Imported through a package that re-exports it: the parser followed it.
+        # The module's own import, followed to the declaring class, beats a
+        # same-named class in any other file; one declared here still wins.
         origin = extra.get("base_origin")
-        if resolved is None and origin in self._classes:
+        if origin in self._classes and not (
+            resolved or ""
+        ).startswith(f"{child_file}::"):
             return origin
         return resolved
 
