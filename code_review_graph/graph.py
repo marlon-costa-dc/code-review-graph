@@ -18,7 +18,7 @@ import time
 from collections.abc import Generator, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
-from pathlib import Path, PurePosixPath, PureWindowsPath
+from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 from typing import TYPE_CHECKING, Any, Optional
 
 from .shared_sqlite import (
@@ -3374,6 +3374,31 @@ class GraphStore:
             return None
         return inheritance.method_of(caller_class, bare_name)
 
+    def receiver_names_another_method(self, edge_extra: dict, node: GraphNode) -> bool:
+        """Is this call provably a method of another class by the same name?
+
+        Only where the rule above would refuse *node* for the class the file
+        names, and that name belongs to one class which declares the method
+        itself. A class that declares none may still inherit *node*, and a
+        shared class name does not say which one is meant: both stay unproven.
+        """
+        if "receiver_binding" in edge_extra:
+            return False
+        owner = _claimed_owner(edge_extra)
+        if owner is None:
+            receiver_type = edge_extra.get("receiver_type")
+            if edge_extra.get("receiver_resolution") != "typed_receiver_unresolved":
+                return False
+            if not isinstance(receiver_type, str):
+                return False
+            owner = receiver_type
+        if _same_owner(node.parent_name, owner):
+            return False
+        return (
+            self.count_nodes_by_qualified_tail(owner) == 1
+            and self.count_nodes_by_qualified_tail(f"{owner}.{node.name}") > 0
+        )
+
     @classmethod
     def _receiver_evidence_admits_candidate(
         cls,
@@ -3462,6 +3487,7 @@ class GraphStore:
         # The inherited walk first: it needs the name the parser wrote, and it
         # takes up edges an earlier pass settled.
         self._resolve_inherited_endpoints()
+        self._resolve_receiver_chains()
         self._settle_unbound_endpoints()
         placeholders = ", ".join("?" for _ in TARGET_RESOLUTION_KINDS)
         call_tier = _certainty_tier_sql(f"target_resolution = '{RESOLUTION_UNRESOLVED}'")
@@ -3625,6 +3651,68 @@ class GraphStore:
                 )
                 for start in range(0, len(restores), _UPDATE_BATCH):
                     conn.executemany(revert_sql, restores[start:start + _UPDATE_BATCH])
+            conn.commit()
+        except BaseException:
+            conn.rollback()
+            raise
+        return changed
+
+    def _resolve_receiver_chains(self) -> int:
+        """Place ``root.Inner.method()`` on the method the chain reaches.
+
+        The parser names the class behind ``root``; only the graph knows which
+        nested class each attribute is and which ancestor declares the method.
+        Every pass decides again from the written method name, so an update that
+        breaks the chain returns the edge to its bare name. Any step the graph
+        cannot prove leaves it bare.
+        """
+        conn = self._conn
+        work: list[tuple[str, sqlite3.Row, dict]] = []
+        for kind, column in (
+            ("CALLS", "target_qualified"), ("TESTED_BY", "source_qualified"),
+        ):
+            # Only a fixed column name reaches the SQL text.
+            for row in conn.execute(
+                f"SELECT e.id, e.{column} AS endpoint, e.extra FROM edges e "  # noqa: S608
+                "WHERE e.kind = ? AND e.extra LIKE ?",
+                (kind, '%"receiver_chain"%'),
+            ).fetchall():
+                work.append((column, row, _load_edge_extra(row["extra"])))
+        if not work:
+            return 0
+        import_targets, _, raw_imports = self._import_evidence()
+        inheritance = InheritanceIndex(conn, import_targets, raw_imports)
+
+        updates: dict[str, list[tuple[str, int]]] = {}
+        for column, row, extra in work:
+            chain = extra.get("receiver_chain")
+            chain_file = extra.get("receiver_chain_file")
+            if not isinstance(chain, str) or not isinstance(chain_file, str):
+                continue
+            written = row["endpoint"].rpartition("::")[2].rpartition(".")[2]
+            root, *segments = chain.split(".")
+            owner: Optional[str] = f"{chain_file}::{root}"
+            for segment in segments:
+                if owner is None:
+                    break
+                owner = inheritance.member_class(owner, segment)
+            target: Optional[str] = None
+            if owner is not None and inheritance.is_class(owner):
+                target = inheritance.method_of(
+                    owner, written,
+                ) or inheritance.inherited_method(owner, written)
+            if row["endpoint"] != (target or written):
+                updates.setdefault(column, []).append((target or written, row["id"]))
+
+        changed = sum(len(rows) for rows in updates.values())
+        if not changed:
+            return 0
+        self._begin_immediate()
+        try:
+            for column, rows in updates.items():
+                update_sql = f"UPDATE edges SET {column} = ? WHERE id = ?"  # noqa: S608
+                for start in range(0, len(rows), _UPDATE_BATCH):
+                    conn.executemany(update_sql, rows[start:start + _UPDATE_BATCH])
             conn.commit()
         except BaseException:
             conn.rollback()
@@ -4490,6 +4578,15 @@ class GraphStore:
                 endpoint_label,
             )
         return resolved
+
+    def has_file_under(self, directory: PurePath) -> bool:
+        """Is any file below *directory* represented? Stops at the first row."""
+        base = normalize_file_path(directory)
+        # "0" sorts right after "/", so the range holds exactly "base/...".
+        return self._conn.execute(
+            "SELECT 1 FROM nodes WHERE file_path >= ? AND file_path < ? LIMIT 1",
+            (f"{base}/", f"{base}0"),
+        ).fetchone() is not None
 
     def get_all_files(self) -> list[str]:
         # A partially failed file update can leave Function/Class nodes or
@@ -5425,8 +5522,8 @@ class GraphStore:
         Args:
             kinds: List of node kind strings (e.g. ``["Function", "Test"]``).
             file_pattern: If provided, only nodes whose ``file_path``
-                contains *file_pattern* (SQL LIKE ``%pattern%``) are
-                returned.
+                contains *file_pattern* literally (``instr``, not SQL LIKE,
+                so ``_`` and ``%`` are not wildcards) are returned.
         """
         if not kinds:
             return []
@@ -5434,8 +5531,8 @@ class GraphStore:
         conditions = [f"kind IN ({placeholders})"]
         params: list[str] = list(kinds)
         if file_pattern:
-            conditions.append("file_path LIKE ?")
-            params.append(f"%{file_pattern}%")
+            conditions.append("instr(file_path, ?) > 0")
+            params.append(file_pattern)
         where = " AND ".join(conditions)
         rows = self._conn.execute(  # nosec B608
             f"SELECT * FROM nodes WHERE {where}", params,

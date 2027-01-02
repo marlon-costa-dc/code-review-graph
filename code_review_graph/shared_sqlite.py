@@ -18,7 +18,7 @@ from .errors import GraphStoreError
 from .migrations import RETIRED_TABLES
 
 SHARED_DB_ENV = "CRG_SHARED_DB"
-_SHARED_VERSION = 4
+_SHARED_VERSION = 5
 _PROGRESS_INTERVAL = 10_000
 
 
@@ -209,6 +209,12 @@ def _migrate_namespaces(conn: CheckoutConnection, tables: set[str], version: int
                 conn.bind(root)
             if not root.is_absolute() or conn._prefix != namespace:
                 reason = "unverified checkout root"
+            elif not root.is_dir():
+                conn.execute(
+                    "INSERT OR REPLACE INTO crg_shared_migration_issues VALUES (?, ?)",
+                    (namespace, "unresolved legacy origin"),
+                )
+                continue
             elif metadata.get("build_state") == "in-progress":
                 reason = "incomplete checkout graph"
             else:
@@ -257,7 +263,7 @@ def verify_shared_file(
         ).fetchone()
         if marker is not None:
             versions = [row[0] for row in conn.execute("SELECT version FROM _crg_shared")]
-            if versions not in ([1], [2], [3], [_SHARED_VERSION]):
+            if versions not in ([1], [2], [3], [4], [_SHARED_VERSION]):
                 raise GraphStoreError(f"Unsupported CRG shared schema in {path}")
             version = versions[0]
             if version < _SHARED_VERSION and initialize:
@@ -266,7 +272,10 @@ def verify_shared_file(
                     for row in conn.execute("SELECT name FROM sqlite_schema WHERE type='table'")
                 }
                 shared_generations.initialize(conn)
-                _migrate_namespaces(conn, tables, version)
+                if version < 4:
+                    _migrate_namespaces(conn, tables, version)
+                from . import shared_namespaces
+                shared_namespaces.initialize(conn)
                 conn.execute("UPDATE _crg_shared SET version=?", (_SHARED_VERSION,))
         elif not initialize or conn.execute(
             "SELECT 1 FROM sqlite_schema WHERE type='table' LIMIT 1"
@@ -275,6 +284,8 @@ def verify_shared_file(
         else:
             version = _SHARED_VERSION
             shared_generations.initialize(conn)
+            from . import shared_namespaces
+            shared_namespaces.initialize(conn)
             conn.execute("CREATE TABLE _crg_shared (version INTEGER PRIMARY KEY)")
             conn.execute("INSERT INTO _crg_shared VALUES (?)", (_SHARED_VERSION,))
         if validate or (initialize and version < _SHARED_VERSION):

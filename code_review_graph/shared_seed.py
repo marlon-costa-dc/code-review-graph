@@ -35,7 +35,7 @@ from .shared_sqlite import CheckoutConnection
 
 _SEED_METADATA = (
     _CPP_IDENTITY_METADATA_KEY, _CSHARP_IDENTITY_METADATA_KEY, _NESTED_SCOPE_METADATA_KEY,
-    "last_updated", "last_build_type", "postprocess_level",
+    "last_updated", "last_build_type", "postprocess_level", "community_detector",
 )
 logger = logging.getLogger(__name__)
 
@@ -54,7 +54,10 @@ def _legacy_origin_blocks_cold_build(store: GraphStore, root: Path) -> bool:
     ).fetchone():
         return False
     issues = store._conn.execute(
-        "SELECT namespace FROM crg_shared_migration_issues WHERE reason='unresolved legacy origin'"
+        "SELECT issue.namespace FROM crg_shared_migration_issues AS issue "
+        "JOIN sqlite_schema AS existing "
+        "ON existing.type='table' AND existing.name=issue.namespace || 'metadata' "
+        "WHERE issue.reason='unresolved legacy origin'"
     ).fetchall()
     for (namespace,) in issues:
         facts = dict(sqlite3.Connection.execute(

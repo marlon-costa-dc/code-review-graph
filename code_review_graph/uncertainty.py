@@ -288,6 +288,28 @@ def _confirmed_note(target: str, current: bool) -> str:
     )
 
 
+def unconfirmed_note(
+    count: int, empty: bool, split: dict[str, int] | None = None,
+) -> str:
+    """Say same-name sites exist that the evidence rules could not attribute.
+
+    An answer that also holds guessed rows says both, in the one sentence the
+    budget allows.
+    """
+    if split and split.get("unresolved"):
+        total = split["unresolved"] + split.get("direct", 0)
+        return _bounded(
+            f"{split['unresolved']} of {total} rows match by name only; "
+            f"{count} more site(s) in unconfirmed_sites are unproven"
+        )
+    return _interpolated(
+        "",
+        str(count),
+        " same-name site(s) in unconfirmed_sites have an unproven receiver or "
+        "target; " + ("0 is not proof of absence" if empty else "may be short"),
+    )
+
+
 def _live_git_head(root: Path) -> str | None:
     """Read the checked-out commit.
 
@@ -461,12 +483,14 @@ def empty_query_confidence(
     pattern: str,
     target: str,
     node: Any | None = None,
+    unconfirmed: int = 0,
+    calls_instead: int = 0,
 ) -> str | None:
     """Return the marker for an empty ``query_graph`` result, or ``None``.
 
     The priority order is deliberate: an unresolved target makes the zero
-    meaningless, a stale graph makes it untrustworthy, and a known language
-    gap makes it incomplete. Only when none of those hold is the zero worth
+    meaningless, a stale graph makes it untrustworthy, unattributed same-name
+    sites or a known language gap make it incomplete. Only when none of those hold is the zero worth
     believing, and saying so is what stops an agent grepping anyway.
     """
     try:
@@ -485,6 +509,15 @@ def empty_query_confidence(
         stale, current = _staleness(store, root, getattr(node, "file_path", None))
         if stale:
             return _bounded(stale)
+
+        if calls_instead:
+            return _bounded(
+                f"no reference edge, but {calls_instead} call(s) reach it: "
+                "use callers_of; this 0 does not mean unused"
+            )
+
+        if unconfirmed:
+            return _bounded(unconfirmed_note(unconfirmed, empty=True))
 
         gap = gap_note(getattr(node, "language", None), pattern)
         if gap:

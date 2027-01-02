@@ -48,6 +48,15 @@ def case(name: str, body: str = "") -> str:
     return f'<testcase classname="tests.test_x" name="{name}">{body}</testcase>'
 
 
+@pytest.mark.parametrize("entry_point", ["Makefile", ".github/workflows/ci.yml"])
+def test_the_upgrade_gate_entry_points_refuse_a_run_that_skipped_everything(entry_point):
+    """A bare ``pytest -m upgrade`` exits 0 with every case skipped."""
+    text = (REPO_ROOT / entry_point).read_text(encoding="utf-8")
+
+    assert "promotion_gate.py run --check upgrade-path" in text
+    assert "pytest -m upgrade" not in text
+
+
 def verdict(check: str, status: str, variant: str = "", **extra: object) -> dict:
     payload = {
         "check": check,

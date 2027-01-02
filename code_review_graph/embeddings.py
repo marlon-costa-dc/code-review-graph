@@ -1301,7 +1301,8 @@ class EmbeddingStore:
     def _vector_rows(self, provider_name: str) -> sqlite3.Cursor:
         return self._conn.execute(
             "SELECT e.qualified_name, p.vector FROM embeddings e "
-            "JOIN crg_vector_payloads p ON p.id=e.payload_id WHERE e.provider=?",
+            "JOIN crg_vector_payloads p ON p.id=e.payload_id WHERE e.provider=? "
+            "ORDER BY e.qualified_name",
             (provider_name,),
         )
 

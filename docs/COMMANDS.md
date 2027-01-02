@@ -413,6 +413,10 @@ from source logs the same counts. Later refreshes keep reporting `seeded_from`
 until a full build replaces the graph. Outside shared mode, `--seed-from`
 continues to select a vstore bundle.
 
+Watcher admission uses legacy ancestry only while its checkout metadata
+table exists. Retired namespaces keep their migration diagnostics without
+blocking a new checkout.
+
 Use `code-review-graph query file_summary path.py --generation-ref refs/heads/main`
 to read the last published structural view of that ref for the selected
 checkout. The MCP `query_graph_tool` accepts the same `generation_ref`. This
@@ -456,6 +460,20 @@ each reported retention budget. Set `CRG_RETENTION_DAYS`,
 `CRG_RETENTION_PERCENT`, and `CRG_RETENTION_MAX_MIB` to adjust the limits.
 Setting any limit to zero retains no unbound artifacts. Compact explicitly
 to reclaim unused SQLite pages on disk.
+
+In shared storage, `prune` also applies the checkout namespace retention.
+`CRG_NAMESPACE_RETENTION_DAYS` defaults to 7 and controls how long a checkout
+outside the active watch manifest keeps its materialized `crg_<hash>_*` tables.
+The active manifest is `$CRG_HOME/watch-manifest.json`; when it is absent the
+namespace purge is refused. `--apply` removes expired namespaces in batches
+(`CRG_NAMESPACE_PURGE_BATCH`, default 50), releases their shared bindings and
+queues orphan generations for collection. `--compact` remains explicit, runs
+outside the watcher, and refuses to start when free space cannot hold the live
+database copy.
+
+Embedding sharing is keyed only by `text_hash`. A stored vector with a
+different provider for the same `text_hash` is rejected instead of being mixed
+silently; reset the vector payloads before changing the embedding provider.
 
 `prune` also drops a registry entry whose repository is gone or whose
 registered `data_dir` no longer exists; with `CRG_SHARED_DB` set, checkouts
@@ -703,7 +721,11 @@ call is written outside the row's own `file_path`), and rows whose target was
 matched by bare name alone carry `target_resolution: "unresolved"`. The response
 adds `distinct_nodes` and a `resolution_split` of the whole answer. When some of
 the rows are only name matches and `resolution` is `"all"`, a short `confidence`
-sentence says how many. Call sites
+sentence says how many. Same-name sites that `callers_of` or `references_to`
+could not attribute are listed apart, as `unconfirmed_sites` (`count` and
+`sites`); they are not results, and a zero that has them is not proof of absence.
+A `references_to` zero on a symbol that is only called says to use `callers_of`.
+Call sites
 are ordered so every distinct node appears before any node's second call site,
 so truncation never costs a caller. Within that order, calls bound to a node come
 before bare-name guesses.

@@ -40,15 +40,6 @@ test-communities:
 test-release:
 	uv run --locked --extra dev pytest tests/test_release_provenance.py tests/test_documentation.py -q --tb=short
 
-# Reviewed dead-code corpus. Needs the real checkouts (CRG_CORPUS_ROOT or one
-# CRG_CORPUS_<REPO> per repository); CI runs the synthetic tests instead.
-.PHONY: eval-dead-code eval-dead-code-record
-eval-dead-code:
-	uv run --locked --extra dev python -m tests.dead_code_corpus
-
-eval-dead-code-record:
-	uv run --locked --extra dev python -m tests.dead_code_corpus --record
-
 .PHONY: test-notebooks
 test-notebooks:
 	uv run --locked --extra dev pytest tests/test_notebook.py -q --tb=short
@@ -137,12 +128,26 @@ test-parser-process-locks:
 test-parser-reuse:
 	uv run --locked --extra dev pytest tests/test_parser.py tests/test_nested_method_identities.py -q --tb=short
 
+.PHONY: test-receivers
+test-receivers:
+	uv run --locked --extra dev pytest tests/test_facade_receiver_calls.py tests/test_typed_receiver_calls.py tests/test_untyped_receiver_method_calls.py tests/test_inherited_calls.py tests/test_inheritance_c3.py -q --tb=short
+
+.PHONY: test-promotion-gate
+test-promotion-gate:
+	uv run --locked --extra dev pytest tests/test_promotion_gate.py -q --tb=short
+
 .PHONY: test-vscode
 test-vscode:
 	npm --prefix code-review-graph-vscode run compile
 	npm --prefix code-review-graph-vscode run lint
 	uv run --locked --extra dev env CRG_TEST_CLI="$(CURDIR)/.venv/bin/code-review-graph" npm --prefix code-review-graph-vscode test
 
+# Suites the ordinary run skips. `corpus` (clones pinned repositories) and
+# `browser` (needs the browser-test extra) stay out.
+.PHONY: test-opt-in
+test-opt-in:
+	CRG_CONCURRENCY_TESTS=1 CRG_SURFACE_TESTS=1 uv run --locked --extra dev pytest tests -m "surface or cli_surface or concurrency or determinism or packaging or platform_lifecycle or action_e2e or exports" -q -rsxX --junitxml=build/junit-opt-in.xml
+
 .PHONY: test-upgrade-path
 test-upgrade-path:
-	CRG_UPGRADE_TEST=1 uv run --locked --extra dev pytest -m upgrade -q -rsxX
+	CRG_UPGRADE_TEST=1 uv run --locked --extra dev python scripts/promotion_gate.py run --check upgrade-path --out build/upgrade-path.json -- -m upgrade -q -rsxX

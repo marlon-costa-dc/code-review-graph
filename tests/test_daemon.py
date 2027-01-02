@@ -7,6 +7,7 @@ import os
 import signal
 import subprocess
 import sys
+import textwrap
 import threading
 import time
 from dataclasses import replace
@@ -609,6 +610,51 @@ class TestWatchDaemon:
 
         assert exc_info.value.code == 0
         stop.assert_called_once_with()
+
+    @pytest.mark.parametrize(
+        "first_stop",
+        [
+            "signal.raise_signal(signal.SIGTERM)",
+            # Ctrl-C arrives while the daemon sleeps in run_forever().
+            "time.sleep = lambda _: signal.raise_signal(signal.SIGINT); daemon.run_forever()",
+        ],
+        ids=["sigterm", "sigint"],
+    )
+    def test_a_second_sigterm_during_shutdown_does_not_deadlock(self, tmp_path, first_stop):
+        """systemd signals the whole cgroup, so stop() is interrupted by a second one."""
+        script = textwrap.dedent("""\
+            import signal
+            import time
+
+            from code_review_graph.daemon import DaemonConfig, WatchDaemon
+
+            class Watcher:
+                pid = 4242
+                alive = True
+
+                def poll(self):
+                    return None if self.alive else 0
+
+                def terminate(self):
+                    self.alive = False
+                    signal.raise_signal(signal.SIGTERM)
+
+            daemon = WatchDaemon(config=DaemonConfig(repos=[]))
+            daemon._setup_signal_handlers()
+            daemon._children["watched"] = Watcher()
+        """) + first_stop
+
+        # The bound only turns the deadlock into a failure instead of a hung suite.
+        result = subprocess.run(
+            [sys.executable, "-c", script],
+            env={**os.environ, "CRG_HOME": str(tmp_path)},
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+
+        assert result.returncode == 0, result.stderr
 
     @patch("code_review_graph.daemon.subprocess.Popen")
     @patch("code_review_graph.registry.Registry")

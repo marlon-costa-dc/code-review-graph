@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import logging
 import os
+import shutil
 import subprocess
 import sys
 import threading
@@ -588,81 +589,235 @@ def test_only_an_outside_folder_that_can_be_read_is_a_root(tmp_path: Path) -> No
     if os.geteuid() != 0:
         outside.add(str(sealed))
     handler = MagicMock(outside_roots=outside)
-    assert _watch_roots(tmp_path, handler) == [str(tmp_path), str(readable)]
+    assert list(_watch_roots(tmp_path, handler)) == [str(tmp_path), str(readable)]
 
 
-@pytest.mark.parametrize("watcher_class", ["_Watcher", "_RootWatcher"])
-@pytest.mark.parametrize("change", ["unreadable", "moved away", "moved, a link left"])
-def test_watch_reads_an_outside_folder_that_is_back(
-    repo: Path, outside: Path, tmp_path: Path, monkeypatch, change: str, watcher_class: str,
-) -> None:
-    """Nobody saw what changed in it meanwhile."""
-    from code_review_graph import incremental, watch_registry
-    from code_review_graph.daemon import read_watch_health
+class _Watching:
+    """``watch()`` of *repo* in a thread of its own, with followed links."""
 
-    if change == "unreadable" and os.geteuid() == 0:
-        pytest.skip("root reads every directory")
-    monkeypatch.setenv("CRG_HOME", str(tmp_path / "crg-home"))
-    monkeypatch.setattr(incremental, "_WATCH_TICK_SECONDS", 0.05)
-    monkeypatch.setattr(incremental, "_DEBOUNCE_SECONDS", 0.05)
-    monkeypatch.setattr(watch_registry, "_Watcher", getattr(watch_registry, watcher_class))
-    aside = outside.with_name("aside")
-    db = tmp_path / "graph.db"
-    stop = threading.Event()
-    failures = []
+    def __init__(self, repo: Path, db: Path) -> None:
+        self.repo, self.db = repo, db
+        self.stop = threading.Event()
+        self.failures: list[BaseException] = []
+        self.thread = threading.Thread(target=self._run, daemon=True)
 
-    def run() -> None:
+    def _run(self) -> None:
+        from code_review_graph import incremental
+
         try:
-            with GraphStore(db) as store:
-                incremental.watch(repo, store, stop_event=stop, follow_symlinks=True)
+            with GraphStore(self.db) as store:
+                incremental.watch(
+                    self.repo, store, stop_event=self.stop, follow_symlinks=True,
+                )
         except BaseException as failure:
-            failures.append(failure)
+            self.failures.append(failure)
 
-    def until(reached) -> None:
+    def __enter__(self) -> _Watching:
+        from code_review_graph.daemon import read_watch_health
+
+        self.thread.start()
+        self.until(lambda: (read_watch_health(self.repo) or {}).get("phase") == "watching")
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.stop.set()
+        self.thread.join(20)
+
+    def until(self, reached) -> None:
         deadline = time.monotonic() + 20
         while not reached():
-            assert not failures
+            assert not self.failures
             assert time.monotonic() < deadline
             time.sleep(0.02)
 
-    def names(path: str = "app/outside/secret.py") -> set[str]:
-        with GraphStore(db, read_only=True) as store:
-            return {node.name for node in store.get_nodes_by_file(str(repo / path))}
+    def names(self, path: str = "app/outside/secret.py") -> set[str]:
+        with GraphStore(self.db, read_only=True) as store:
+            return {node.name for node in store.get_nodes_by_file(str(self.repo / path))}
 
-    def roots() -> list[str]:
-        return watch_registry.watched_roots(str(repo))
+    def roots(self) -> list[str]:
+        from code_review_graph import watch_registry
 
+        return watch_registry.watched_roots(str(self.repo))
+
+    def sees_edits_in(self, outside: Path) -> None:
+        self.until(lambda: self.roots() == sorted([str(self.repo), str(outside.resolve())]))
+        self.until(lambda: "secret" in self.names())
+        # The first can be read with the folder, the second only by its watcher.
+        for name in ("later", "again"):
+            (outside / "secret.py").write_text(f"def {name}():\n    pass\n")
+            self.until(lambda name=name: name in self.names())
+
+
+@pytest.fixture()
+def quick_watch(tmp_path: Path, monkeypatch) -> None:
+    from code_review_graph import incremental
+
+    monkeypatch.setenv("CRG_HOME", str(tmp_path / "crg-home"))
+    monkeypatch.setattr(incremental, "_WATCH_TICK_SECONDS", 0.05)
+    monkeypatch.setattr(incremental, "_DEBOUNCE_SECONDS", 0.05)
+
+
+@pytest.fixture(params=["_Watcher", "_RootWatcher"])
+def either_watcher(request, monkeypatch) -> None:
+    from code_review_graph import watch_registry
+
+    monkeypatch.setattr(watch_registry, "_Watcher", getattr(watch_registry, request.param))
+
+
+@pytest.mark.usefixtures("quick_watch", "either_watcher")
+@pytest.mark.parametrize("change", ["unreadable", "moved away", "moved, a link left", "replaced"])
+def test_watch_reads_an_outside_folder_that_is_back(
+    repo: Path, outside: Path, tmp_path: Path, change: str,
+) -> None:
+    """Nobody saw what changed in it meanwhile."""
+    if change == "unreadable" and os.geteuid() == 0:
+        pytest.skip("root reads every directory")
+    aside = outside.with_name("aside")
     if change == "unreadable":
         outside.chmod(0)
-    watcher = threading.Thread(target=run)
-    watcher.start()
     try:
-        until(lambda: (read_watch_health(repo) or {}).get("phase") == "watching")
-        if change == "unreadable":
-            assert "secret" not in names()
-            outside.chmod(0o755)
-        else:
-            outside.rename(aside)
-            until(lambda: roots() == [str(repo)])
-            until(lambda: not names())
-            # In a batch of its own, so the links were read again without it.
-            (repo / "app/main.py").write_text("def nearby(): pass\n")
-            until(lambda: "nearby" in names("app/main.py"))
-            (aside / "secret.py").write_text("def secret():\n    pass\n\ndef meanwhile(): pass\n")
-            if change == "moved away":
+        with _Watching(repo, tmp_path / "graph.db") as watch:
+            if change == "unreadable":
+                assert "secret" not in watch.names()
+                outside.chmod(0o755)
+            elif change == "replaced":
+                shutil.copytree(outside, aside)
+                (aside / "secret.py").write_text(
+                    "def secret():\n    pass\n\ndef meanwhile(): pass\n"
+                )
+                outside.rename(tmp_path / "old")
                 aside.rename(outside)
+                watch.until(lambda: "meanwhile" in watch.names())
             else:
-                outside.symlink_to(aside, target_is_directory=True)
-            until(lambda: "meanwhile" in names())
-        until(lambda: roots() == sorted([str(repo), str(outside.resolve())]))
-        until(lambda: "secret" in names())
-        (outside / "secret.py").write_text("def later():\n    pass\n")
-        until(lambda: "later" in names())
+                outside.rename(aside)
+                watch.until(lambda: watch.roots() == [str(repo)])
+                watch.until(lambda: not watch.names())
+                # In a batch of its own, so the links were read again without it.
+                (repo / "app/main.py").write_text("def nearby(): pass\n")
+                watch.until(lambda: "nearby" in watch.names("app/main.py"))
+                (aside / "secret.py").write_text(
+                    "def secret():\n    pass\n\ndef meanwhile(): pass\n"
+                )
+                if change == "moved away":
+                    aside.rename(outside)
+                else:
+                    outside.symlink_to(aside, target_is_directory=True)
+                watch.until(lambda: "meanwhile" in watch.names())
+            watch.sees_edits_in(outside)
     finally:
-        stop.set()
-        watcher.join(20)
         outside.chmod(0o755)
-    assert not failures
+    assert not watch.failures
+
+
+@pytest.mark.usefixtures("quick_watch", "either_watcher")
+@pytest.mark.parametrize("change", ["repo again", "outside again", "outside moved back"])
+def test_watch_notices_a_folder_that_is_there_again_with_its_inode_number(
+    repo: Path, outside: Path, tmp_path: Path, monkeypatch, change: str,
+) -> None:
+    """ext4 gives a new folder the first free number, often the one just freed."""
+    from code_review_graph import incremental
+
+    for link in ("up", "home"):
+        # Where watchfiles follows links, it names the repository by these alone.
+        (repo / "app" / link).unlink()
+    folder = repo if change == "repo again" else outside
+    copy, changing, looking = tmp_path / "copy", threading.Lock(), threading.Event()
+    shutil.copytree(folder, copy, symlinks=True)
+    with _Watching(repo, tmp_path / "graph.db") as watch:
+        watch.until(lambda: len(watch.roots()) == 2)
+        same = incremental._watch_roots(repo, MagicMock(outside_roots={str(outside)}))
+
+        def look(*_: object) -> dict:
+            looking.set()
+            with changing:
+                return same
+
+        monkeypatch.setattr(incremental, "_watch_roots", look)
+        with changing:
+            watch.until(looking.is_set)
+            if change == "outside moved back":
+                outside.rename(tmp_path / "aside")
+                (tmp_path / "aside").rename(outside)
+            else:
+                shutil.rmtree(folder)
+                shutil.copytree(copy, folder, symlinks=True)
+        if folder == outside:
+            watch.sees_edits_in(outside)
+        else:
+            watch.thread.join(20)
+    assert [str(failure) for failure in watch.failures] == (
+        [f"{repo} was deleted or replaced"] if folder == repo else []
+    )
+
+
+@pytest.mark.usefixtures("quick_watch", "either_watcher")
+def test_watch_goes_on_when_a_folder_is_deleted_after_the_look_at_it(
+    repo: Path, outside: Path, tmp_path: Path, monkeypatch,
+) -> None:
+    from code_review_graph import watch_registry
+
+    alive, delete = watch_registry.alive, threading.Event()
+    shutil.copytree(outside, tmp_path / "copy")
+
+    def delete_first(owner: str) -> bool:
+        if delete.is_set():
+            delete.clear()
+            shutil.rmtree(outside)
+            deadline = time.monotonic() + 5
+            while alive(owner) and time.monotonic() < deadline:
+                time.sleep(0.01)
+        return alive(owner)
+
+    monkeypatch.setattr(watch_registry, "alive", delete_first)
+    with _Watching(repo, tmp_path / "graph.db") as watch:
+        watch.until(lambda: len(watch.roots()) == 2)
+        delete.set()
+        watch.until(lambda: watch.roots() == [str(repo)])
+        watch.until(lambda: not watch.names())
+        (tmp_path / "copy").rename(outside)
+        (repo / "app/main.py").write_text("def nearby(): pass\n")
+        watch.sees_edits_in(outside)
+    assert not watch.failures
+
+
+@pytest.mark.usefixtures("quick_watch", "either_watcher")
+def test_watch_keeps_a_folder_that_was_away_while_the_links_were_read(
+    repo: Path, outside: Path, tmp_path: Path, monkeypatch,
+) -> None:
+    from code_review_graph import incremental
+
+    read_links, look = incremental._followed_tree, incremental._watch_roots
+    looking, leave, back = threading.Event(), threading.Event(), threading.Event()
+    watch = _Watching(repo, tmp_path / "graph.db")
+
+    def tell(*args):
+        looking.set()
+        return look(*args)
+
+    def read_without_it(*args):
+        if not leave.is_set():
+            return read_links(*args)
+        leave.clear()
+        outside.rename(tmp_path / "aside")
+        watch.until(lambda: watch.roots() == [str(repo)])
+        try:
+            return read_links(*args)
+        finally:
+            (tmp_path / "aside").rename(outside)
+            back.set()
+
+    monkeypatch.setattr(incremental, "_followed_tree", read_without_it)
+    monkeypatch.setattr(incremental, "_watch_roots", tell)
+    with watch:
+        watch.until(lambda: len(watch.roots()) == 2)
+        # In its first pass the loop waits for the lock that the batch holds.
+        looking.clear()
+        watch.until(looking.is_set)
+        leave.set()
+        (outside / "other.py").write_text("def other(): pass\n")
+        watch.until(back.is_set)
+        watch.sees_edits_in(outside)
+    assert not watch.failures
 
 
 def test_watch_that_cannot_register_a_root_leaves_no_watcher(
@@ -674,7 +829,8 @@ def test_watch_that_cannot_register_a_root_leaves_no_watcher(
         pytest.skip("needs native directory watches")
     monkeypatch.setenv("CRG_HOME", str(tmp_path / "crg-home"))
     monkeypatch.setattr(
-        incremental, "_watch_roots", lambda root, handler: [str(root), str(tmp_path / "gone")],
+        incremental, "_watch_roots",
+        lambda root, handler: dict.fromkeys([str(root), str(tmp_path / "gone")]),
     )
     with GraphStore(tmp_path / "graph.db") as store:
         with pytest.raises(RuntimeError, match="cannot watch"):
@@ -696,17 +852,55 @@ def test_watch_goes_on_when_a_folder_leaves_before_it_is_watched(
     looks = iter([alone, [*alone, str(tmp_path / "first"), str(tmp_path / "gone")], alone])
     stop = threading.Event()
 
-    def look(_root: Path, _handler: object) -> list[str]:
+    def look(_root: Path, _handler: object) -> dict[str, None]:
         roots = next(looks, None)
         if roots is None:
             assert watch_registry.watched_roots(str(repo)) == alone
             stop.set()
-        return roots or alone
+        return dict.fromkeys(roots or alone)
 
     monkeypatch.setattr(incremental, "_watch_roots", look)
     with GraphStore(tmp_path / "graph.db") as store:
         incremental.watch(repo, store, stop_event=stop)
     assert stop.is_set()
+
+
+@pytest.mark.usefixtures("quick_watch")
+def test_watch_goes_on_when_a_replaced_folder_leaves_before_it_is_watched(
+    repo: Path, outside: Path, tmp_path: Path, monkeypatch,
+) -> None:
+    from code_review_graph import incremental, watch_registry
+
+    if watch_registry._Watcher is watch_registry._RootWatcher:
+        pytest.skip("needs native directory watches")
+    register, look = watch_registry.register, incremental._watch_roots
+    replaced, one_step = threading.Event(), threading.Lock()
+
+    def look_between_steps(*args):
+        with one_step:
+            return look(*args)
+
+    def leave_first(owner, dispatch, roots):
+        register(owner, dispatch, roots)
+        if replaced.is_set():
+            replaced.clear()
+            outside.rename(tmp_path / "gone")
+
+    shutil.copytree(outside, tmp_path / "new")
+    monkeypatch.setattr(incremental, "_watch_roots", look_between_steps)
+    monkeypatch.setattr(watch_registry, "register", leave_first)
+    with _Watching(repo, tmp_path / "graph.db") as watch:
+        watch.until(lambda: len(watch.roots()) == 2)
+        with one_step:
+            outside.rename(tmp_path / "old")
+            (tmp_path / "new").rename(outside)
+            replaced.set()
+        watch.until(lambda: not replaced.is_set())
+        watch.until(lambda: not watch.names())
+        (tmp_path / "gone").rename(outside)
+        (repo / "app/main.py").write_text("def nearby(): pass\n")
+        watch.sees_edits_in(outside)
+    assert not watch.failures
 
 
 def test_one_watched_root_per_outside_folder(tmp_path: Path) -> None:

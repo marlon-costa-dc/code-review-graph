@@ -206,6 +206,222 @@ def test_builtin_skip_branch_is_left_alone(repo):
 
 
 # ---------------------------------------------------------------------------
+# The rejected bare edge: counted and located, never promoted
+# ---------------------------------------------------------------------------
+
+
+def _add_unproven_call(repo: Path, line: int) -> None:
+    """A ``facade.Ns.login()`` call: bare target, receiver the parser cannot type."""
+    main = (repo / "main.py").as_posix()
+    with _store(repo) as store:
+        store.upsert_edge(
+            EdgeInfo(
+                kind="CALLS",
+                source=f"{main}::process",
+                target="login",
+                file_path=main,
+                line=line,
+                extra={"receiver": "facade.Ns", "receiver_binding": "unknown"},
+            )
+        )
+        store.commit()
+
+
+@pytest.fixture()
+def facade_repo(repo):
+    """``login`` is only ever called through a receiver nothing can type."""
+    main = (repo / "main.py").as_posix()
+    auth = (repo / "auth.py").as_posix()
+    with _store(repo) as store:
+        store._conn.execute(
+            "DELETE FROM edges WHERE target_qualified = ?", (f"{auth}::login",),
+        )
+        store.commit()
+    _add_unproven_call(repo, 5)
+    return repo, f"{main}:5"
+
+
+@pytest.mark.parametrize("pattern", ["callers_of", "references_to"])
+@pytest.mark.parametrize("detail_level", ["standard", "minimal"])
+def test_rejected_edge_is_reported_and_never_a_real_absence(
+    facade_repo, pattern, detail_level,
+):
+    root, site = facade_repo
+    result = query_graph(
+        pattern=pattern,
+        target=f"{(root / 'auth.py').as_posix()}::login",
+        repo_root=str(root),
+        detail_level=detail_level,
+    )
+
+    assert result["result_count"] == 0
+    assert result["results"] == []
+    assert result["unconfirmed_sites"] == {"count": 1, "sites": [site]}
+    assert "real absence" not in result["confidence"]
+    assert "unproven receiver" in result["confidence"]
+    assert len(result["confidence"]) <= MAX_CONFIDENCE_CHARS
+
+
+@pytest.mark.parametrize("detail_level", ["standard", "minimal"])
+def test_zero_references_to_a_called_function_points_at_the_calls(repo, detail_level):
+    result = query_graph(
+        pattern="references_to",
+        target=f"{(repo / 'auth.py').as_posix()}::login",
+        repo_root=str(repo),
+        detail_level=detail_level,
+    )
+
+    assert result["result_count"] == 0
+    assert "1 call(s)" in result["confidence"]
+    assert "callers_of" in result["confidence"]
+    assert "real absence" not in result["confidence"]
+
+
+@pytest.mark.parametrize("extra", [{"receiver": "x"}, {}])
+def test_cpp_call_no_overload_can_claim_is_unconfirmed(repo, extra):
+    """A receiver, or an overload set, keeps a C++ target bare: say where."""
+    first = (repo / "a.cpp").as_posix()
+    second = (repo / "b.cpp").as_posix()
+    with _store(repo) as store:
+        for name, path in (("run", first), ("run", second), ("main", first)):
+            store.upsert_node(
+                NodeInfo(
+                    kind="Function", name=name, file_path=path,
+                    line_start=1, line_end=1, language="cpp",
+                )
+            )
+        store.upsert_edge(
+            EdgeInfo(
+                kind="CALLS", source=f"{first}::main", target="run",
+                file_path=first, line=7, extra=extra,
+            )
+        )
+        store.commit()
+
+    result = query_graph(
+        pattern="callers_of", target=f"{second}::run", repo_root=str(repo),
+    )
+
+    assert result["result_count"] == 0
+    assert result["unconfirmed_sites"] == {"count": 1, "sites": [f"{first}:7"]}
+    assert "real absence" not in result["confidence"]
+
+
+@pytest.mark.parametrize("homonym", [False, True])
+def test_call_on_a_class_with_its_own_method_is_not_unconfirmed(repo, homonym):
+    """One ``Other`` with its own ``login`` rules the call out; two cannot."""
+    main = (repo / "main.py").as_posix()
+    with _store(repo) as store:
+        for path in [main, (repo / "other.py").as_posix()][: 1 + homonym]:
+            store.upsert_node(
+                NodeInfo(
+                    kind="Class", name="Other", file_path=path,
+                    line_start=1, line_end=2, language="python",
+                )
+            )
+        store.upsert_node(
+            NodeInfo(
+                kind="Function", name="login", parent_name="Other",
+                file_path=main, line_start=1, line_end=1, language="python",
+            )
+        )
+        store.upsert_edge(
+            EdgeInfo(
+                kind="CALLS", source=f"{main}::process", target="login",
+                file_path=main, line=4,
+                extra={
+                    "receiver_resolution": "typed_receiver_unresolved",
+                    "receiver_type": "Other",
+                },
+            )
+        )
+        store.commit()
+
+    result = query_graph(
+        pattern="callers_of",
+        target=f"{(repo / 'auth.py').as_posix()}::login",
+        repo_root=str(repo),
+    )
+
+    assert ("unconfirmed_sites" in result) is homonym
+
+
+def test_references_to_does_not_count_a_call_to_a_shared_name(repo):
+    main = (repo / "main.py").as_posix()
+    with _store(repo) as store:
+        store.upsert_node(
+            NodeInfo(
+                kind="Function", name="login", file_path=(repo / "other.py").as_posix(),
+                line_start=1, line_end=2, language="python",
+            )
+        )
+        store.upsert_edge(
+            EdgeInfo(
+                kind="CALLS", source=f"{main}::process", target="login",
+                file_path=main, line=6,
+            )
+        )
+        store.commit()
+
+    result = query_graph(
+        pattern="references_to",
+        target=f"{(repo / 'auth.py').as_posix()}::login",
+        repo_root=str(repo),
+    )
+
+    assert "1 call(s)" in result["confidence"]
+    assert result["unconfirmed_sites"] == {"count": 1, "sites": [f"{main}:6"]}
+
+
+def test_guessed_rows_and_unconfirmed_sites_are_both_said(repo):
+    main = (repo / "main.py").as_posix()
+    with _store(repo) as store:
+        store.upsert_edge(
+            EdgeInfo(
+                kind="CALLS", source=f"{main}::process", target="login",
+                file_path=main, line=3,
+            )
+        )
+        store.upsert_edge(
+            EdgeInfo(
+                kind="CALLS", source=f"{main}::other", target="login",
+                file_path=main, line=9,
+            )
+        )
+        store.upsert_node(
+            NodeInfo(
+                kind="Function", name="other", file_path=main,
+                line_start=9, line_end=9, language="python",
+            )
+        )
+        store.commit()
+    _add_unproven_call(repo, 4)
+
+    result = query_graph(
+        pattern="callers_of",
+        target=f"{(repo / 'auth.py').as_posix()}::login",
+        repo_root=str(repo),
+    )
+
+    assert "match by name only" in result["confidence"]
+    assert "unconfirmed_sites" in result["confidence"]
+    assert len(result["confidence"]) <= MAX_CONFIDENCE_CHARS
+
+
+def test_rejected_edge_qualifies_a_nonempty_answer(repo):
+    _add_unproven_call(repo, 4)
+    result = query_graph(
+        pattern="callers_of",
+        target=f"{(repo / 'auth.py').as_posix()}::login",
+        repo_root=str(repo),
+    )
+
+    assert result["result_count"] == 1
+    assert result["unconfirmed_sites"]["count"] == 1
+    assert "may be short" in result["confidence"]
+
+
+# ---------------------------------------------------------------------------
 # Language gap table: per language and per pattern
 # ---------------------------------------------------------------------------
 

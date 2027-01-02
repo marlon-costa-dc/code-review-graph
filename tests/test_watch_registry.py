@@ -94,6 +94,25 @@ def test_changes_reach_the_owner_of_the_longest_prefix(tmp_path: Path) -> None:
 
 
 @either_way
+def test_owners_of_one_root_each_get_its_changes(tmp_path: Path) -> None:
+    first_events, first_dispatch = _collector()
+    second_events, second_dispatch = _collector()
+    watch_registry.register("first", first_dispatch, [str(tmp_path)])
+    watch_registry.register("second", second_dispatch, [str(tmp_path)])
+    try:
+        time.sleep(0.3)
+        (tmp_path / "a.py").touch()
+        assert _wait_for(first_events, "a.py") is not None
+        assert _wait_for(second_events, "a.py") is not None
+        watch_registry.unregister("second")
+        (tmp_path / "b.py").touch()
+        assert _wait_for(first_events, "b.py") is not None
+    finally:
+        watch_registry.unregister("first")
+        watch_registry.unregister("second")
+
+
+@either_way
 def test_no_thread_outlives_its_owner(tmp_path: Path) -> None:
     (tmp_path / "a").mkdir()
     (tmp_path / "b").mkdir()
@@ -119,6 +138,21 @@ def test_deleted_directory_reaches_the_owner(tmp_path: Path) -> None:
         (root / "pkg").rmdir()
         event = _wait_for(events, "pkg")
         assert event is not None and event.event_type == "deleted"
+    finally:
+        watch_registry.unregister("repo")
+
+
+@either_way
+def test_a_deleted_root_ends_its_watcher(tmp_path: Path) -> None:
+    """The folder created there again can have the same inode number."""
+    root = tmp_path / "repo"
+    root.mkdir()
+    watch_registry.register("repo", _collector()[1], [str(root)])
+    try:
+        time.sleep(0.3)
+        root.rmdir()
+        root.mkdir()
+        _wait_until_dead("repo")
     finally:
         watch_registry.unregister("repo")
 

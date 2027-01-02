@@ -54,10 +54,27 @@ from .constants import (
     release_os_memory,
 )
 from .custom_languages import CustomLanguage, load_custom_languages
-from .liveness_rules import annotation_declares_values
 from .npm_alias_resolver import NpmAliasResolver
 from .tsconfig_resolver import TsconfigResolver
 from .workspace_resolver import WorkspaceResolver
+
+_LITERAL_GENERICS = (
+    "Literal[",
+    "typing.Literal[",
+    "typing_extensions.Literal[",
+)
+
+
+def _annotation_declares_values(text: str) -> bool:
+    """Return whether an annotation is a ``Literal`` (its strings are values)."""
+    return text.lstrip().startswith(_LITERAL_GENERICS)
+
+
+# One cache per parse context: tree root -> every function/class name defined
+# in that tree (including local and variable-assigned functions).
+_LOCAL_FUNCTION_NAMES: ContextVar[Optional[dict[Any, frozenset[str]]]] = (
+    ContextVar("_LOCAL_FUNCTION_NAMES", default=None)
+)
 
 
 class CellInfo(NamedTuple):
@@ -113,6 +130,11 @@ _PYTHON_MODULE_CLASS_IDENTITY_CACHE_LOCK = threading.RLock()
 # in the receiver-evidence map. ``\x00`` cannot occur in a Python identifier,
 # so the two key spaces cannot collide.
 _PY_EXPR_RECEIVER_KEY = "\x00expr:"
+#: Evidence key of ``root.Inner.method()``: the class behind ``root`` and the
+#: attributes walked from it, for the graph to follow through nesting and MRO.
+_PY_CHAIN_KEY = "\x00chain:"
+#: Evidence key (line 0) of an imported name: the module that defines it.
+_PY_ORIGIN_KEY = "\x00origin:"
 _PY_CLASS_IDENTITY_PREFIX = "\x00python-class\x00"
 
 _PY_TUPLE_ANNOTATION_NAMES = frozenset({"Tuple", "tuple"})
@@ -648,6 +670,27 @@ def _python_syntax_facts(source: bytes) -> PythonSyntaxFacts:
 # Only the consequence (true branch) is dead; ``else`` / ``#else`` / ``#elif``
 # branches stay live.
 # ---------------------------------------------------------------------------
+
+
+def _python_class_rebinds(class_node) -> list[str]:
+    """Names a class body binds to a value that may itself be a class."""
+    body = class_node.child_by_field_name("body")
+    names: set[str] = set()
+    for statement in body.named_children if body is not None else ():
+        if statement.type == "expression_statement" and statement.named_children:
+            statement = statement.named_children[0]
+        if statement.type != "assignment":
+            continue
+        left = statement.child_by_field_name("left")
+        right = statement.child_by_field_name("right")
+        if (
+            left is not None
+            and left.type == "identifier"
+            and right is not None
+            and right.type not in _PY_LITERAL_VALUE_TYPES
+        ):
+            names.add(left.text.decode("utf-8", errors="replace"))
+    return sorted(names)
 
 
 def _node_is_in_child(node, child_node) -> bool:
@@ -1395,10 +1438,65 @@ _CPP_HEADER_TEXT_EVIDENCE_RE = re.compile(
     rb"\b(?:class|namespace|template|concept|using|public|private|protected"
     rb"|constexpr|noexcept|consteval|constinit|Q_SIGNALS)\b"
     rb"|::|->"
-    rb"|\benum\b[^;{}]{0,1024}\bstruct\b"
-    rb"|\b(?:struct|union)\b[^;{}]{0,1024}:"
     rb"|\]\s*(?:\[\[|[^\s;,)=\[\].+\-*/%&|^!?:>])",
 )
+
+# The two bounded-clause shapes are checked without a backtracking regex so a
+# hostile repeated keyword stays linear (see test_cpp_header_prefilter).
+_CPP_ENUM_WORD_RE = re.compile(rb"\benum\b")
+_CPP_BASE_WORD_RE = re.compile(rb"\b(?:struct|union)\b")
+_CPP_CLAUSE_END_RE = re.compile(rb"[;{}]")
+_CPP_CLAUSE_WINDOW = 1024
+
+
+def _cpp_word_byte(byte: int) -> bool:
+    return (
+        byte == 95
+        or 48 <= byte <= 57
+        or 65 <= byte <= 90
+        or 97 <= byte <= 122
+    )
+
+
+def _cpp_bound_word_at(code: bytes, start: int, word: bytes) -> bool:
+    end = start + len(word)
+    before_ok = start == 0 or not _cpp_word_byte(code[start - 1])
+    after_ok = end >= len(code) or not _cpp_word_byte(code[end])
+    return before_ok and after_ok
+
+
+def _cpp_find_word(code: bytes, word: bytes, start: int, max_start: int) -> int:
+    """Earliest word-bounded *word* starting in ``[start, max_start]``."""
+    pos = start
+    search_end = min(len(code), max_start + len(word))
+    while True:
+        found = code.find(word, pos, search_end)
+        if found == -1 or found > max_start:
+            return -1
+        if _cpp_bound_word_at(code, found, word):
+            return found
+        pos = found + 1
+
+
+def _cpp_windowed_evidence(code: bytes) -> bool:
+    """Match ``enum ... struct`` and ``struct|union ... :`` in linear time."""
+    stops = [match.start() for match in _CPP_CLAUSE_END_RE.finditer(code)]
+
+    def first_stop(start: int) -> int:
+        index = bisect_left(stops, start)
+        return stops[index] if index < len(stops) else len(code)
+
+    for match in _CPP_ENUM_WORD_RE.finditer(code):
+        start = match.end()
+        max_start = min(first_stop(start), start + _CPP_CLAUSE_WINDOW)
+        if _cpp_find_word(code, b"struct", start, max_start) != -1:
+            return True
+    for match in _CPP_BASE_WORD_RE.finditer(code):
+        start = match.end()
+        max_colon = min(first_stop(start), start + _CPP_CLAUSE_WINDOW)
+        if code.find(b":", start, max_colon + 1) != -1:
+            return True
+    return False
 
 _CPP_QT_STRUCTURAL_MACRO_REPLACEMENTS = {
     b"QT_BEGIN_NAMESPACE": b" " * len(b"QT_BEGIN_NAMESPACE"),
@@ -1594,25 +1692,26 @@ _TS_TYPE_DECLARATIONS = frozenset({
 
 _FUNCTION_TYPES: dict[str, list[str]] = {
     "python": ["function_definition"],
+    # JS/TS/TSX: omit ``arrow_function`` here — arrow functions are anonymous
+    # until a declaration (variable, field or member assignment) names them.
+    # Naming one from its first child turns ``items.map(m => ...)`` into a
+    # top-level function called ``m``.
     "javascript": [
         "function_declaration",
         "generator_function_declaration",
         "method_definition",
-        "arrow_function",
     ],
     "typescript": [
         "function_declaration",
         "generator_function_declaration",
         "method_definition",
         "abstract_method_signature",
-        "arrow_function",
     ],
     "tsx": [
         "function_declaration",
         "generator_function_declaration",
         "method_definition",
         "abstract_method_signature",
-        "arrow_function",
     ],
     "go": ["function_declaration", "method_declaration"],
     "rust": ["function_item", "function_signature_item"],
@@ -2772,6 +2871,8 @@ _DOC_COMMENT_NODE_TYPES = frozenset({
     "block_comment",
     "line_comment",
     "doc_comment",
+    # tree-sitter-c-sharp 0.25: one node holds the whole ``///`` block.
+    "documentation_comment",
 })
 _DOC_COMMENT_SKIP_TYPES = frozenset({"attribute_item", "decorator"})
 _DOC_COMMENT_WRAPPER_TYPES = frozenset({
@@ -3948,6 +4049,10 @@ class CodeParser:
         # (module file, symbol) -> file that really defines the symbol; see
         # :meth:`_python_reexport_origin`.
         self._python_reexport_cache: dict[str, str] = {}
+        # (module file, name) -> the class an imported base stands for.
+        self._python_base_class_cache: dict[
+            tuple[str, str], Optional[tuple[str, str]]
+        ] = {}
         # Python module file -> file of the module it installs in its place
         # via ``sys.modules[__name__] = ...`` (None when it is not a shim);
         # see :meth:`_python_module_alias_target`.
@@ -3958,11 +4063,6 @@ class CodeParser:
         # files never existed on disk. See ``forget.forget_files``.
         self._excluded_files: set[str] = set()
         self._export_symbol_cache: dict[str, Optional[str]] = {}
-        # File path -> every function/class name defined below file scope.
-        # A closure handed to a library has no call-shaped caller, so value
-        # reference emission needs the names `_collect_file_scope` leaves out
-        # (it owns module exports, where a nested name is not an export).
-        self._nested_definition_names: dict[str, frozenset[str]] = {}
         self._tsconfig_resolver = TsconfigResolver()
         self._workspace_resolver = WorkspaceResolver(
             repo_root=self._repo_root, file_exists=self._file_exists_exact,
@@ -4032,8 +4132,8 @@ class CodeParser:
         self._go_module_cache.clear()
         self._ruby_load_roots_cache.clear()
         self._python_reexport_cache.clear()
+        self._python_base_class_cache.clear()
         self._export_symbol_cache.clear()
-        self._nested_definition_names.clear()
         self._dart_pubspec_cache.clear()
         self._rust_project_cache.clear()
         self._tsconfig_resolver = TsconfigResolver()
@@ -4201,7 +4301,11 @@ class CodeParser:
         *source* so the stored file hash always describes the bytes that were
         actually parsed (issue #746).
         """
-        nodes, edges = self._extract_bytes(path, source)
+        token = _LOCAL_FUNCTION_NAMES.set({})
+        try:
+            nodes, edges = self._extract_bytes(path, source)
+        finally:
+            _LOCAL_FUNCTION_NAMES.reset(token)
         # Every node from a test file is test code, whatever its kind: the
         # test classes, the fixtures and the private helpers as much as the
         # test functions.  Marking them here rather than at each of the ~40
@@ -4530,7 +4634,10 @@ class CodeParser:
     def _has_cpp_header_text_evidence(source: bytes) -> bool:
         """Cheaply decide whether a C header merits a speculative C++ parse."""
         code = _CPP_HEADER_NON_CODE_RE.sub(b" ", source)
-        return _CPP_HEADER_TEXT_EVIDENCE_RE.search(code) is not None
+        return (
+            _CPP_HEADER_TEXT_EVIDENCE_RE.search(code) is not None
+            or _cpp_windowed_evidence(code)
+        )
 
     @staticmethod
     def _mask_cpp_qt_macros(source: bytes) -> bytes:
@@ -9453,9 +9560,67 @@ class CodeParser:
                 else ("unknown", "")
             )
 
-        evidence: dict[tuple[int, str], tuple[str, str]] = {}
+        # A class base is bound by the module's own imports; one made inside a
+        # function never reaches it.
+        base_origins: dict[str, str] = {}
+        base_names: dict[str, str] = {}
+        for statement in root.named_children:
+            if statement.type == "import_from_statement":
+                self._python_from_import_bindings(
+                    statement, file_path, {}, set(), base_origins, base_names,
+                )
+        evidence: dict[tuple[int, str], tuple[str, str]] = {
+            (0, _PY_ORIGIN_KEY + name): (origin, base_names[name])
+            for name, origin in base_origins.items()
+        }
         expression_evidence: dict[tuple[int, str], list[tuple[str, str]]] = {}
         property_read_edges: list[EdgeInfo] = []
+        chain_evidence: dict[tuple[int, str], set[tuple[str, str]]] = {}
+        # Reading the class behind a name parses a file; ask once per name.
+        behind_names: dict[str, Optional[tuple[str, str]]] = {}
+
+        def record_chain(node, env: dict[str, tuple[str, str]]) -> None:
+            callee = node.child_by_field_name("function")
+            if callee is None or callee.type != "attribute":
+                return
+            method = callee.child_by_field_name("attribute")
+            owner = callee.child_by_field_name("object")
+            segments: list[str] = []
+            while owner is not None and owner.type == "attribute":
+                attribute = owner.child_by_field_name("attribute")
+                segments.insert(0, attribute.text.decode("utf-8", errors="replace"))
+                owner = owner.child_by_field_name("object")
+            # ``Name.method()`` already has a named receiver; only a longer
+            # chain reaches the graph as an expression.
+            if not segments or method is None or owner is None or owner.type != "identifier":
+                return
+            root_name = owner.text.decode("utf-8", errors="replace")
+            # Only a name that still means the class it was imported or declared
+            # as: a parameter or a local rebinding of it is something else.
+            if env.get(root_name) != ("class", root_name):
+                return
+            if root_name not in behind_names:
+                if root_name in symbol_origins:
+                    behind_names[root_name] = self._python_class_behind_name(
+                        symbol_origins[root_name], symbol_names[root_name],
+                    )
+                else:
+                    behind_names[root_name] = (
+                        (normalize_file_path(file_path), root_name)
+                        if root_name in class_names
+                        else None
+                    )
+            behind = behind_names[root_name]
+            if behind is None:
+                return
+            key = (
+                node.start_point[0] + 1,
+                _PY_CHAIN_KEY + method.text.decode("utf-8", errors="replace"),
+            )
+            chain_evidence.setdefault(key, set()).add(
+                (behind[0], ".".join([behind[1], *segments])),
+            )
+
         facts = _python_syntax_facts(source)
         unreachable_positions = facts.dead_calls
         function_scopes = facts.scopes
@@ -9568,6 +9733,40 @@ class CodeParser:
             if depth > self._MAX_AST_DEPTH:
                 return
             node_type = node.type
+            # ``for``, ``lambda``, comprehensions and ``:=`` rebind a name too:
+            # whatever it meant before, it no longer is that.
+            rebound: list = []
+            if node_type == "for_statement":
+                rebound = [node.child_by_field_name("left")]
+            elif node_type == "named_expression":
+                rebound = [node.child_by_field_name("name")]
+            elif node_type == "lambda":
+                env = dict(env)
+                parameters = node.child_by_field_name("parameters")
+                for parameter in parameters.named_children if parameters else ():
+                    name = (
+                        parameter if parameter.type == "identifier"
+                        else next(
+                            (c for c in parameter.children if c.type == "identifier"),
+                            None,
+                        )
+                    )
+                    rebound.append(name)
+            elif node_type in (
+                "list_comprehension", "set_comprehension",
+                "dictionary_comprehension", "generator_expression",
+            ):
+                env = dict(env)
+                rebound = [
+                    clause.child_by_field_name("left")
+                    for clause in node.named_children
+                    if clause.type == "for_in_clause"
+                ]
+            for target in rebound:
+                if target is None:
+                    continue
+                for name, _path in self._python_binding_targets(target):
+                    env[name] = ("unknown", "")
             if node_type == "class_definition":
                 fields = self._collect_python_class_fields(node, context)
                 name_node = node.child_by_field_name("name")
@@ -9715,6 +9914,7 @@ class CodeParser:
                             extra={"python_property_read": True},
                         ))
             if node_type == "call":
+                record_chain(node, env)
                 receiver, method = self._get_member_call_receiver_method(
                     node, "python",
                 )
@@ -9762,7 +9962,88 @@ class CodeParser:
             # Two expression receivers on one line sharing a method name are
             # indistinguishable downstream, so they must agree to count.
             evidence[key] = self._merge_python_evidence(found)
+        for key, chains in chain_evidence.items():
+            if len(chains) == 1:
+                evidence[key] = next(iter(chains))
         return evidence, property_read_edges
+
+    def _python_class_behind_name(
+        self, module_file: str, name: str, depth: int = 0,
+    ) -> Optional[tuple[str, str]]:
+        """The class *name* stands for in *module_file*, through module aliases.
+
+        ``u = Utilities`` binds no node, so a call through ``u`` has to be read
+        as a call through ``Utilities``. Returns the defining file and class
+        name, or None when the name is not visibly one class.
+        """
+        if depth > 4 or not module_file.endswith(".py"):
+            return None
+        module_file = self._python_reexport_origin(module_file, name)
+        parser = self._get_parser("python")
+        try:
+            path = Path(module_file).resolve()
+            if parser is None or not self._path_is_within(
+                path, self._import_repo_boundary(module_file),
+            ):
+                return None
+            tree = parser.parse(path.read_bytes())
+        except (OSError, ValueError):
+            return None
+        aliased: set[str] = set()
+        for statement in tree.root_node.named_children:
+            if statement.type == "decorated_definition":
+                statement = statement.child_by_field_name("definition")
+            if statement is None:
+                continue
+            if statement.type == "if_statement":
+                # A lazily exporting package imports its names only for type
+                # checkers; that block is still where it says they come from.
+                condition = statement.child_by_field_name("condition")
+                block = statement.child_by_field_name("consequence")
+                if (
+                    condition is None
+                    or block is None
+                    or condition.text.decode("utf-8", errors="replace").rsplit(".", 1)[-1]
+                    != "TYPE_CHECKING"
+                ):
+                    continue
+                origins: dict[str, str] = {}
+                names: dict[str, str] = {}
+                for imported in block.named_children:
+                    if imported.type == "import_from_statement":
+                        self._python_from_import_bindings(
+                            imported, module_file, {}, set(), origins, names,
+                        )
+                if name in origins:
+                    return self._python_class_behind_name(
+                        origins[name], names[name], depth + 1,
+                    )
+            elif statement.type == "class_definition":
+                declared = statement.child_by_field_name("name")
+                if declared is not None and declared.text.decode(
+                    "utf-8", errors="replace",
+                ) == name:
+                    return normalize_file_path(path), name
+            else:
+                # Some grammar builds wrap a statement, some do not.
+                if statement.type == "expression_statement" and statement.named_children:
+                    statement = statement.named_children[0]
+                if statement.type != "assignment":
+                    continue
+                left = statement.child_by_field_name("left")
+                right = statement.child_by_field_name("right")
+                if (
+                    left is not None
+                    and right is not None
+                    and left.text.decode("utf-8", errors="replace") == name
+                ):
+                    # Anything but a plain name is a value of unknown class.
+                    if right.type != "identifier":
+                        return None
+                    aliased.add(right.text.decode("utf-8", errors="replace"))
+        if len(aliased) != 1 or name in aliased:
+            return None
+        return self._python_class_behind_name(module_file, aliased.pop(), depth + 1)
 
     def _collect_python_class_fields(
         self,
@@ -10707,9 +10988,22 @@ class CodeParser:
         edges: list[EdgeInfo],
         evidence: dict[tuple[int, str], tuple[str, str]],
     ) -> list[EdgeInfo]:
-        """Stamp each bare Python member call with what its receiver is."""
+        """Stamp each bare Python member call with what its receiver is.
+
+        An imported base also keeps the module that defines it: a package that
+        only re-exports the class is not where the graph declares it.
+        """
         annotated: list[EdgeInfo] = []
         for edge in edges:
+            if edge.kind == "INHERITS":
+                origin = evidence.get((0, _PY_ORIGIN_KEY + edge.target))
+                if origin and origin not in self._python_base_class_cache:
+                    self._python_base_class_cache[origin] = (
+                        self._python_class_behind_name(*origin)
+                    )
+                behind = self._python_base_class_cache.get(origin) if origin else None
+                if behind is not None:
+                    edge.extra = {**edge.extra, "base_origin": "::".join(behind)}
             receiver = edge.extra.get("receiver")
             if (
                 edge.kind != "CALLS"
@@ -10730,6 +11024,10 @@ class CodeParser:
             )
             extra = dict(edge.extra)
             extra["receiver_binding"] = kind
+            chain = evidence.get((edge.line, _PY_CHAIN_KEY + edge.target))
+            # A receiver the file already places needs no walk through the graph.
+            if not receiver and chain is not None and kind == "unknown":
+                extra["receiver_chain_file"], extra["receiver_chain"] = chain
             if kind == "module":
                 # `pkg.func()` where `pkg` only re-exports `func` is a call
                 # into the file that defines it; the resolver looks for the
@@ -16665,8 +16963,14 @@ class CodeParser:
         # ordinary comment.  This attaches only the nearest documentation
         # block and avoids hoovering unrelated implementation notes into it.
         payloads: list[str] = []
-        for comment in siblings:
-            text = comment.text.decode("utf-8", errors="replace")
+        lines = (
+            line.strip()
+            for comment in siblings
+            for line in reversed(
+                comment.text.decode("utf-8", errors="replace").strip().splitlines()
+            )
+        )
+        for text in lines:
             payload = self._line_doc_payload(text, language)
             if payload is None:
                 break
@@ -16854,6 +17158,10 @@ class CodeParser:
         docstring = self._get_docstring_summary(child, language)
         if docstring:
             extra["docstring"] = docstring
+        if language == "python":
+            rebinds = _python_class_rebinds(child)
+            if rebinds:
+                extra["python_class_rebinds"] = rebinds
 
         node = NodeInfo(
             kind="Class",
@@ -16887,10 +17195,13 @@ class CodeParser:
 
         # Inheritance edges
         bases = self._get_bases(child, language, source)
+        implemented_bases = self._get_implemented_bases(child, language)
         for base in bases:
             inheritance_extra = {}
             if language == "java" and import_map is not None:
                 inheritance_extra["java_type"] = self._spring_java_type(base, import_map)
+            if base in implemented_bases:
+                inheritance_extra["heritage"] = "implements"
             edges.append(EdgeInfo(
                 kind="INHERITS",
                 source=self._qualify(
@@ -17932,6 +18243,28 @@ class CodeParser:
             else:
                 return _csharp_name(receiver_node), method
             return None, method
+
+        # tree-sitter-c-sharp 0.25 nests the call inside the access:
+        # ``obj?.Method()`` is access(obj, invocation(binding, args)).
+        if callee.type == "member_binding_expression":
+            name_node = callee.child_by_field_name("name")
+            if name_node is None:
+                return None, None
+            access = node.parent
+            receiver_node = None
+            if access is not None and access.type == "conditional_access_expression":
+                receiver_node = access.child_by_field_name("condition")
+            # ``this.field?.Save()``: the class field is the receiver.
+            if (
+                receiver_node is not None
+                and receiver_node.type == "member_access_expression"
+            ):
+                root = receiver_node.child_by_field_name("expression")
+                if root is not None and root.type in ("this", "this_expression"):
+                    receiver_node = receiver_node.child_by_field_name("name")
+            if receiver_node is not None and receiver_node.type == "identifier":
+                return _csharp_name(receiver_node), _csharp_name(name_node)
+            return None, _csharp_name(name_node)
 
         if callee.type == "conditional_access_expression":
             bindings = [
@@ -19136,8 +19469,8 @@ class CodeParser:
     # AST node types that represent object literal key-value pairs.
     _PAIR_TYPES = frozenset({"pair"})
 
-    # AST node types for array/list containers.
-    _ARRAY_TYPES = frozenset({"array", "list"})
+    # AST node types for array/list/tuple containers.
+    _ARRAY_TYPES = frozenset({"array", "list", "tuple"})
 
     # AST node types for call argument containers. JS/TS uses ``arguments``;
     # Python uses ``argument_list``. Both share the same identifier-child shape
@@ -19219,6 +19552,7 @@ class CodeParser:
             language, file_path, caller, edges,
             import_map or {}, defined_names or set(),
             line=child.start_point[0] + 1,
+            value_node=child,
         )
 
     def _extract_value_references(
@@ -19268,6 +19602,7 @@ class CodeParser:
                     name, language, file_path, caller, edges,
                     imap, dnames,
                     line=child.start_point[0] + 1,
+                    value_node=child,
                 )
             return
 
@@ -19292,19 +19627,60 @@ class CodeParser:
             self._emit_reference_if_known(
                 name, language, file_path, caller, edges, imap, dnames,
                 line=child.start_point[0] + 1,
+                value_node=child,
             )
             return
 
         # --- JS/TS/Python: assignment with member/subscript LHS ---
         if node_type in ("assignment_expression", "augmented_assignment", "assignment"):
+            if language == "python" and node_type == "assignment":
+                self._python_assignment_registry_references(
+                    child, file_path, caller, edges, imap, dnames,
+                )
             self._ref_from_assignment(
                 child, source, language, file_path, caller, edges, imap, dnames,
             )
             return
 
-        # --- JS/TS/Python: array / list elements ---
+        # --- JS/TS/Python: array / list / tuple elements ---
         if node_type in self._ARRAY_TYPES:
             self._ref_from_array(child, source, language, file_path, caller, edges, imap, dnames)
+            return
+
+        # --- Function values used as defaults or returned ---
+        if node_type in (
+            "default_parameter", "typed_default_parameter",
+            "default_argument", "assignment_pattern",
+        ):
+            value_node = child.child_by_field_name("value")
+            if value_node is None:
+                value_node = child.child_by_field_name("right")
+            if value_node is None:
+                named = [
+                    part for part in child.children
+                    if part.type not in ("=", ":", "comment")
+                ]
+                value_node = named[-1] if named else None
+            for name in self._value_reference_names(value_node, language):
+                self._emit_reference_if_known(
+                    name, language, file_path, caller, edges, imap, dnames,
+                    line=value_node.start_point[0] + 1,
+                    value_node=value_node,
+                )
+            return
+
+        if node_type == "return_statement":
+            values = [
+                part for part in child.children
+                if part.type not in ("return", "comment", ";")
+            ]
+            value_node = values[-1] if values else None
+            for name in self._value_reference_names(value_node, language):
+                self._emit_reference_if_known(
+                    name, language, file_path, caller, edges, imap, dnames,
+                    line=value_node.start_point[0] + 1,
+                    value_node=value_node,
+                )
             return
 
         # --- Callback arguments (identifier args inside call_expression) ---
@@ -19312,6 +19688,51 @@ class CodeParser:
             self._ref_from_arguments(
                 child, source, language, file_path, caller, edges, imap, dnames,
             )
+
+    def _local_function_names(self, root, language: str) -> frozenset[str]:
+        """Every function/class name in one tree, local ones included."""
+        cache = _LOCAL_FUNCTION_NAMES.get()
+        if cache is None:
+            cache = {}
+            _LOCAL_FUNCTION_NAMES.set(cache)
+        if root in cache:
+            return cache[root]
+        wanted = set(self._function_types.get(language, []))
+        wanted.update(self._class_types.get(language, []))
+        names: set[str] = set()
+        pending = [root]
+        while pending:
+            node = pending.pop()
+            if node.type in wanted:
+                name_node = node.child_by_field_name("name")
+                if name_node is not None:
+                    names.add(name_node.text.decode("utf-8", errors="replace"))
+            if (
+                language in ("javascript", "typescript", "tsx")
+                and node.type == "variable_declarator"
+            ):
+                name_node = node.child_by_field_name("name")
+                if name_node is not None and name_node.type == "identifier":
+                    for part in node.children:
+                        if part.type in self._JS_FUNC_VALUE_TYPES or (
+                            part.type == "call_expression"
+                            and self._js_wrapped_function(part) is not None
+                        ):
+                            names.add(
+                                name_node.text.decode("utf-8", errors="replace")
+                            )
+                            break
+            pending.extend(node.children)
+        result = frozenset(names)
+        cache[root] = result
+        return result
+
+    @staticmethod
+    def _tree_root(node):
+        current = node
+        while current is not None and current.parent is not None:
+            current = current.parent
+        return current
 
     def _emit_reference_if_known(
         self,
@@ -19323,6 +19744,7 @@ class CodeParser:
         import_map: dict[str, str],
         defined_names: set[str],
         line: int = 0,
+        value_node=None,
     ) -> None:
         """Emit a ``REFERENCES`` edge if *name* is a known function/import."""
         if not name or name in self._VALUE_REF_SKIP_NAMES:
@@ -19332,12 +19754,8 @@ class CodeParser:
             return
         # Must be a known local definition or import to be worth tracking.
         if name not in defined_names and name not in import_map:
-            # A closure or nested class is not a module export, so it never
-            # reaches `defined_names`. It is still a definition this file owns:
-            # hand it to the same-file resolver as a bare target, which binds it
-            # only when exactly one definition carries that leaf name.
-            scoped = self._nested_definition_names.get(file_path, frozenset())
-            if name not in scoped:
+            root = self._tree_root(value_node) if value_node is not None else None
+            if root is None or name not in self._local_function_names(root, language):
                 return
             edges.append(EdgeInfo(
                 kind="REFERENCES",
@@ -19382,12 +19800,12 @@ class CodeParser:
                 break
         if value_node is None:
             return
-        if value_node.type == "identifier":
-            name = value_node.text.decode("utf-8", errors="replace")
+        for name in self._value_reference_names(value_node, language):
             self._emit_reference_if_known(
                 name, language, file_path, caller, edges,
                 import_map, defined_names,
                 line=value_node.start_point[0] + 1,
+                value_node=value_node,
             )
 
     def _ref_from_assignment(
@@ -19418,14 +19836,15 @@ class CodeParser:
             if ch.type not in ("=", ":", ",", "comment", "type_annotation"):
                 rhs = ch
                 break
-        if rhs is None or rhs.type != "identifier":
+        if rhs is None:
             return
-        name = rhs.text.decode("utf-8", errors="replace")
-        self._emit_reference_if_known(
-            name, language, file_path, caller, edges,
-            import_map, defined_names,
-            line=rhs.start_point[0] + 1,
-        )
+        for name in self._value_reference_names(rhs, language):
+            self._emit_reference_if_known(
+                name, language, file_path, caller, edges,
+                import_map, defined_names,
+                line=rhs.start_point[0] + 1,
+                value_node=rhs,
+            )
 
     def _ref_from_array(
         self,
@@ -19438,14 +19857,14 @@ class CodeParser:
         import_map: dict[str, str],
         defined_names: set[str],
     ) -> None:
-        """Extract REFERENCES from array/list elements that are identifiers."""
+        """Extract REFERENCES from array/list/tuple elements that are function values."""
         for ch in array_node.children:
-            if ch.type == "identifier":
-                name = ch.text.decode("utf-8", errors="replace")
+            for name in self._value_reference_names(ch, language):
                 self._emit_reference_if_known(
                     name, language, file_path, caller, edges,
                     import_map, defined_names,
                     line=ch.start_point[0] + 1,
+                    value_node=ch,
                 )
 
     def _python_annotation_names(self, node) -> list[str]:
@@ -19467,7 +19886,7 @@ class CodeParser:
         ):
             root = root.parent
         leading = root.text.decode("utf-8", errors="replace")
-        literal_values = annotation_declares_values(leading)
+        literal_values = _annotation_declares_values(leading)
         pending = [node]
         while pending:
             current = pending.pop()
@@ -19584,25 +20003,90 @@ class CodeParser:
                     extra={"export_surface": "registry"},
                 ))
 
-    def _python_value_reference_names(self, node) -> list[str]:
-        """Names a Python argument hands to the callee as a value.
+    @staticmethod
+    def _python_literal(node) -> Any:
+        try:
+            return ast.literal_eval(node.text.decode("utf-8", errors="replace"))
+        except (SyntaxError, ValueError):
+            return None
 
-        Only forms that *are* the callable are followed: a bare name, a
-        ``self.method`` reference, a parenthesized form, and the two branches of
-        a conditional. Arbitrary expressions are left alone so a name that
-        merely appears inside them is not credited as a reference.
+    def _python_assignment_registry_references(
+        self,
+        assign_node,
+        file_path: str,
+        caller: str,
+        edges: list[EdgeInfo],
+        import_map: dict[str, str],
+        defined_names: set[str],
+    ) -> None:
+        """Credit names published through ``__all__`` or a lazy export map.
+
+        ``tools/__init__.py`` publishes tools through
+        ``_LAZY_EXPORTS = {"name": (".module", "name")}`` and ``__all__``;
+        neither is a Python name occurrence, so the targets used to look dead.
+        """
+        left = assign_node.child_by_field_name("left")
+        right = assign_node.child_by_field_name("right")
+        if left is None or right is None or left.type != "identifier":
+            return
+        line = right.start_point[0] + 1
+        if left.text == b"__all__":
+            value = self._python_literal(right)
+            if isinstance(value, (list, tuple)):
+                for name in value:
+                    if isinstance(name, str):
+                        self._emit_reference_if_known(
+                            name, "python", file_path, caller, edges,
+                            import_map, defined_names, line=line,
+                            value_node=right,
+                        )
+            return
+        if right.type != "dictionary":
+            return
+        for pair in right.children:
+            if pair.type != "pair":
+                continue
+            parts = [part for part in pair.children if part.type not in (":", ",")]
+            if len(parts) != 2:
+                continue
+            value = self._python_literal(parts[1])
+            if isinstance(value, str):
+                self._emit_reference_if_known(
+                    value, "python", file_path, caller, edges,
+                    import_map, defined_names, line=line,
+                    value_node=right,
+                )
+            elif (
+                isinstance(value, (tuple, list)) and len(value) == 2
+                and all(isinstance(part, str) for part in value)
+            ):
+                module, symbol = value
+                origin = self._python_import_origin(module, file_path)
+                if origin is None:
+                    continue
+                edges.append(EdgeInfo(
+                    kind="REFERENCES",
+                    source=caller,
+                    target=f"{origin}::{symbol}",
+                    file_path=file_path,
+                    line=line,
+                    extra={"export_surface": "registry"},
+                ))
+
+    def _python_value_reference_names(self, node) -> list[str]:
+        """Names a Python value expression hands to its consumer.
+
+        Follows forms that *are* the callable: a bare name, ``self.method`` or
+        any object attribute (``sources.resolve_js_module``), parenthesized
+        forms, conditional branches and boolean operands. Calls are not
+        followed here: they already produce CALLS edges.
         """
         node_type = node.type
         if node_type == "identifier":
             return [node.text.decode("utf-8", errors="replace")]
         if node_type == "attribute":
-            owner = node.child_by_field_name("object")
             attribute = node.child_by_field_name("attribute")
-            if (
-                owner is not None
-                and attribute is not None
-                and owner.text in (b"self", b"cls")
-            ):
+            if attribute is not None:
                 return [attribute.text.decode("utf-8", errors="replace")]
             return []
         if node_type == "parenthesized_expression":
@@ -19627,6 +20111,51 @@ class CodeParser:
                 for branch in branches
                 for name in self._python_value_reference_names(branch)
             ]
+        if node_type == "boolean_operator":
+            return [
+                name
+                for child in node.children
+                for name in self._python_value_reference_names(child)
+            ]
+        return []
+
+    def _js_value_reference_names(self, node) -> list[str]:
+        """Names a JS/TS value expression hands to its consumer."""
+        if node is None:
+            return []
+        node_type = node.type
+        if node_type == "identifier":
+            return [node.text.decode("utf-8", errors="replace")]
+        if node_type == "member_expression":
+            prop = node.child_by_field_name("property")
+            if prop is not None:
+                return [prop.text.decode("utf-8", errors="replace")]
+            return []
+        if node_type in (
+            "parenthesized_expression",
+            "as_expression",
+            "type_assertion",
+            "non_null_expression",
+            "satisfies_expression",
+            "await_expression",
+        ):
+            return [
+                name
+                for child in node.children
+                for name in self._js_value_reference_names(child)
+            ]
+        return []
+
+    def _value_reference_names(self, node, language: str) -> list[str]:
+        """Names a value expression hands to its consumer in *language*."""
+        if node is None:
+            return []
+        if language == "python":
+            return self._python_value_reference_names(node)
+        if language in ("javascript", "typescript", "tsx"):
+            return self._js_value_reference_names(node)
+        if node.type == "identifier":
+            return [node.text.decode("utf-8", errors="replace")]
         return []
 
     def _ref_from_arguments(
@@ -19658,21 +20187,21 @@ class CodeParser:
                             import_map, defined_names,
                         )
                     continue
-                for name in self._python_value_reference_names(reference_node):
+                for name in self._value_reference_names(reference_node, language):
                     self._emit_reference_if_known(
                         name, language, file_path, caller, edges,
                         import_map, defined_names,
                         line=reference_node.start_point[0] + 1,
+                        value_node=reference_node,
                     )
                 continue
-            if reference_node.type != "identifier":
-                continue
-            name = reference_node.text.decode("utf-8", errors="replace")
-            self._emit_reference_if_known(
-                name, language, file_path, caller, edges,
-                import_map, defined_names,
-                line=reference_node.start_point[0] + 1,
-            )
+            for name in self._value_reference_names(reference_node, language):
+                self._emit_reference_if_known(
+                    name, language, file_path, caller, edges,
+                    import_map, defined_names,
+                    line=reference_node.start_point[0] + 1,
+                    value_node=reference_node,
+                )
 
     def _extract_solidity_constructs(
         self,
@@ -20470,39 +20999,7 @@ class CodeParser:
                 root, source, import_map,
             )
 
-        if file_path:
-            self._nested_definition_names[file_path] = (
-                self._collect_scoped_definition_names(root, language)
-            )
-
         return import_map, defined_names
-
-    def _collect_scoped_definition_names(
-        self,
-        root,
-        language: str,
-    ) -> frozenset[str]:
-        """Every function/class name defined in *root*, file scope included.
-
-        A closure or nested class has no entry in ``defined_names`` because
-        that set owns module exports. Value references need the full inventory
-        to recognise a definition handed to a library, so it is collected once
-        per file and read only by ``_emit_reference_if_known``.
-        """
-        wanted = set(self._function_types.get(language, []))
-        wanted.update(self._class_types.get(language, []))
-        if not wanted:
-            return frozenset()
-        names: set[str] = set()
-        pending = [root]
-        while pending:
-            node = pending.pop()
-            if node.type in wanted:
-                name_node = node.child_by_field_name("name")
-                if name_node is not None:
-                    names.add(name_node.text.decode("utf-8", errors="replace"))
-            pending.extend(node.children)
-        return frozenset(names)
 
     def _collect_julia_scoped_import_names(
         self,
@@ -21711,6 +22208,7 @@ class CodeParser:
         # Drop resolutions cached before the exclusions were applied.
         self._module_file_cache.clear()
         self._python_reexport_cache.clear()
+        self._python_base_class_cache.clear()
         self._python_module_alias_cache.clear()
 
     def _resolve_module_to_file(
@@ -23382,6 +23880,14 @@ class CodeParser:
 
     def _get_name(self, node, language: str, kind: str) -> Optional[str]:
         """Extract the name from a class/function definition node."""
+        if (
+            language in ("javascript", "typescript", "tsx")
+            and node.type == "arrow_function"
+        ):
+            # Arrow functions are anonymous unless a declaration names them.
+            # Reading the first identifier would name a callback after its
+            # parameter (``items.map(m => ...)`` -> function ``m``).
+            return None
         if language == "powershell":
             for child in node.children:
                 if child.type in ("function_name", "simple_name"):
@@ -24206,6 +24712,49 @@ class CodeParser:
                     return node.children[i + 1].text.decode("utf-8", errors="replace")
         return None
 
+    def _get_implemented_bases(self, node, language: str) -> set[str]:
+        """Names declared in an explicit ``implements`` clause."""
+        implemented: set[str] = set()
+        if language in ("javascript", "typescript", "tsx"):
+            for child in node.children:
+                clauses = (
+                    child.children if child.type == "class_heritage" else (child,)
+                )
+                for clause in clauses:
+                    if clause.type != "implements_clause":
+                        continue
+                    for sub in clause.children:
+                        if sub.type in (
+                            "identifier", "type_identifier", "nested_identifier",
+                            "nested_type_identifier",
+                        ):
+                            implemented.add(
+                                sub.text.decode("utf-8", errors="replace")
+                            )
+                        elif sub.type == "generic_type":
+                            for ident in sub.children:
+                                if ident.type in (
+                                    "type_identifier", "nested_type_identifier",
+                                    "identifier",
+                                ):
+                                    implemented.add(
+                                        ident.text.decode("utf-8", errors="replace")
+                                    )
+                                    break
+        elif language == "java":
+            for child in node.children:
+                if child.type != "super_interfaces":
+                    continue
+                for sub in child.children:
+                    if sub.type != "type_list":
+                        continue
+                    for ident in sub.children:
+                        if ident.type in ("type_identifier", "generic_type"):
+                            implemented.add(
+                                ident.text.decode("utf-8", errors="replace")
+                            )
+        return implemented
+
     def _get_bases(self, node, language: str, source: bytes) -> list[str]:
         """Extract base classes / implemented interfaces."""
         bases = []
@@ -24305,7 +24854,10 @@ class CodeParser:
                 if clause.type not in _TS_HERITAGE_CLAUSES:
                     continue
                 for sub in clause.children:
-                    if sub.type in ("identifier", "type_identifier", "nested_identifier"):
+                    if sub.type in (
+                        "identifier", "type_identifier", "nested_identifier",
+                        "nested_type_identifier",
+                    ):
                         bases.append(sub.text.decode("utf-8", errors="replace"))
                     elif sub.type == "generic_type":
                         # `extends Base<T>` — the base is the generic's head.
@@ -24990,6 +25542,24 @@ class CodeParser:
 
         first = node.children[0]
 
+        if (
+            language in ("javascript", "typescript", "tsx")
+            and node.type == "new_expression"
+        ):
+            # ``new Foo()`` starts with the keyword token, so the generic
+            # ``first.type == identifier`` path below never saw the class.
+            constructor = node.child_by_field_name("constructor")
+            if constructor is None and len(node.children) > 1:
+                constructor = node.children[1]
+            if constructor is not None:
+                if constructor.type == "identifier":
+                    return constructor.text.decode("utf-8", errors="replace")
+                if constructor.type == "member_expression":
+                    prop = constructor.child_by_field_name("property")
+                    if prop is not None:
+                        return prop.text.decode("utf-8", errors="replace")
+            return None
+
         if language == "rust" and node.type == "call_expression":
             callee = node.child_by_field_name("function")
             segments = self._rust_path_segments(callee)
@@ -25154,7 +25724,7 @@ class CodeParser:
             "attribute", "member_expression",
             "field_expression", "selector_expression",
             "navigation_expression", "member_access_expression",
-            "conditional_access_expression",
+            "conditional_access_expression", "member_binding_expression",
         )
         if first.type in member_types:
             # Get the rightmost identifier (the method name)

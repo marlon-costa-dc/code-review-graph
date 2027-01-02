@@ -94,6 +94,72 @@ def test_prune_apply_rewrites_registry_and_watch(
     assert [repo.path for repo in config.repos] == [str(live)]
 
 
+def test_prune_apply_keeps_the_settings_of_what_survives(
+    live_and_dead: tuple[Path, Path], home: Path
+) -> None:
+    live, dead = live_and_dead
+    shutil.rmtree(dead)
+    config_path = home / "watch.toml"
+    config_path.write_text(
+        f'[daemon]\nsession_name = "crg-watch"\nlog_dir = "{home}/own-logs"\n'
+        f"consolidate = true\nmemory_budget_mib = 512\n"
+        f'\n[[repos]]\npath = "{live}"\nalias = "kept-alias"\n'
+        f"discover_worktrees = true\nactivity_ttl_seconds = 90\n\n"
+        f'[[repos]]\npath = "{dead}"\nalias = "dead"\n',
+        encoding="utf-8",
+    )
+
+    prune(registry=Registry(home / "registry.json"), config_path=config_path, apply=True)
+
+    config = load_config(config_path)
+    assert config.consolidate is True
+    assert config.memory_budget_mib == 512
+    assert config.log_dir == home / "own-logs"
+    assert [repo.alias for repo in config.repos] == ["kept-alias"]
+    assert config.repos[0].discover_worktrees is True
+    assert config.repos[0].activity_ttl_seconds == 90
+
+
+def test_prune_apply_keeps_a_live_entry_that_shares_a_dead_ones_alias(
+    live_and_dead: tuple[Path, Path], home: Path
+) -> None:
+    live, dead = live_and_dead
+    shutil.rmtree(dead)
+    config_path = home / "watch.toml"
+    config_path.write_text(
+        f'[[repos]]\npath = "{dead}"\nalias = "shared"\n\n'
+        f'[[repos]]\npath = "{live}"\nalias = "shared"\n',
+        encoding="utf-8",
+    )
+
+    report = prune(registry=Registry(home / "registry.json"), config_path=config_path, apply=True)
+
+    assert report.removed_watch == [str(dead)]
+    assert [repo.path for repo in load_config(config_path).repos] == [str(live)]
+
+
+def test_prune_apply_removes_nothing_when_the_watch_config_is_refused(
+    live_and_dead: tuple[Path, Path], home: Path
+) -> None:
+    live, dead = live_and_dead
+    registry = Registry(home / "registry.json")
+    registry.register(str(dead))
+    shutil.rmtree(dead)
+    config_path = home / "watch.toml"
+    written = (
+        f'[[repos]]\npath = "{live}"\nalias = "one"\n\n'
+        f'[[repos]]\npath = "{live}"\nalias = "two"\n\n'
+        f'[[repos]]\npath = "{dead}"\nalias = "dead"\n'
+    )
+    config_path.write_text(written, encoding="utf-8")
+
+    with pytest.raises(ValueError, match="configured twice"):
+        prune(registry=registry, config_path=config_path, apply=True)
+
+    assert registry.find_by_path(str(dead)) is not None
+    assert config_path.read_text(encoding="utf-8") == written
+
+
 def test_prune_detects_orphan_external_data_dirs(
     live_and_dead: tuple[Path, Path], home: Path, tmp_path: Path
 ) -> None:

@@ -115,6 +115,19 @@ def test_text_check_stays_fast_on_hostile_input(source):
     assert time.monotonic() - started < 2.0
 
 
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (b"enum;struct x;", False),
+        (b"enum xstructx;", False),
+        (b"enum struct Colour { Red };", True),
+        (b"struct Child : Parent {};", True),
+    ],
+)
+def test_windowed_evidence_obeys_clause_and_word_boundaries(source, expected):
+    assert CodeParser._has_cpp_header_text_evidence(source) is expected
+
+
 def test_qt_mask_skips_sources_without_structural_macros():
     source = b"int ordinary_function(int value) { return value + 1; }\n"
 

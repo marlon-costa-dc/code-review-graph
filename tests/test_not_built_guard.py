@@ -10,7 +10,9 @@ from __future__ import annotations
 import builtins
 import json
 import sqlite3
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
+
+import pytest
 
 from code_review_graph.graph import GraphStore
 from code_review_graph.parser import NodeInfo
@@ -333,6 +335,89 @@ def _make_managed_shared_graph(tmp_path, monkeypatch):
         store.set_metadata("git_head_sha", "indexed-head")
         store.set_metadata(BUILD_STATE_KEY, BUILD_COMPLETE)
     return root
+
+
+@pytest.mark.parametrize("indexed", [True, False])
+def test_unadmitted_checkout_names_the_admitted_root_that_holds_it(
+    tmp_path, monkeypatch, indexed,
+):
+    from code_review_graph.daemon import watch_health_path
+    from code_review_graph.incremental import _WatchSupervisor
+
+    root = _make_managed_shared_graph(tmp_path, monkeypatch)
+    nested = root / "member"
+    nested.mkdir()
+    _make_unbuilt_repo(nested)
+    if indexed:
+        with GraphStore(tmp_path / "shared.db", checkout=root) as store:
+            path = str(nested / "a.py")
+            store.upsert_node(
+                NodeInfo(
+                    kind="File", name=path, file_path=path,
+                    line_start=1, line_end=1, language="python",
+                )
+            )
+            store.commit()
+    _WatchSupervisor(root, watch_health_path(root)).report_health(
+        observer_alive=True, phase="watching", detail="",
+    )
+
+    result = query_graph(pattern="callers_of", target="anything", repo_root=str(nested))
+
+    assert result["phase"] == "awaiting-admission"
+    assert result["repo"] == str(nested)
+    assert result.get("covering_root") == (str(root) if indexed else None)
+    assert (f"repo_root={root}" in result["message"]) is indexed
+
+
+@pytest.mark.parametrize("parent_state", ["old-schema", "failed-watcher"])
+def test_unusable_ancestor_is_not_offered_and_does_not_break_the_answer(
+    tmp_path, monkeypatch, parent_state,
+):
+    from code_review_graph.daemon import watch_health_path
+    from code_review_graph.incremental import _WatchSupervisor
+
+    root = _make_managed_shared_graph(tmp_path, monkeypatch)
+    nested = root / "member"
+    nested.mkdir()
+    _make_unbuilt_repo(nested)
+    with GraphStore(tmp_path / "shared.db", checkout=root) as store:
+        path = str(nested / "a.py")
+        store.upsert_node(
+            NodeInfo(
+                kind="File", name=path, file_path=path,
+                line_start=1, line_end=1, language="python",
+            )
+        )
+        if parent_state == "old-schema":
+            store.set_metadata("schema_version", "1")
+        store.commit()
+    _WatchSupervisor(root, watch_health_path(root)).report_health(
+        observer_alive=parent_state != "failed-watcher",
+        phase="failed" if parent_state == "failed-watcher" else "watching",
+        detail="", force=True,
+    )
+
+    result = query_graph(pattern="callers_of", target="anything", repo_root=str(nested))
+
+    assert result["status"] == "pending"
+    assert result["phase"] == "awaiting-admission"
+    assert "covering_root" not in result
+
+
+def test_directory_membership_uses_graph_separators(tmp_path):
+    """Stored paths always use ``/``, whatever the platform of the query."""
+    with GraphStore(tmp_path / "graph.db") as store:
+        store.upsert_node(
+            NodeInfo(
+                kind="File", name="C:/r/member/a.py", file_path="C:/r/member/a.py",
+                line_start=1, line_end=1, language="python",
+            )
+        )
+        store.commit()
+
+        assert store.has_file_under(PureWindowsPath("C:/r/member"))
+        assert not store.has_file_under(PureWindowsPath("C:/r/memb"))
 
 
 def test_managed_stale_graph_waits_without_health_evidence(tmp_path, monkeypatch):

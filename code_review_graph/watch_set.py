@@ -162,7 +162,10 @@ def wait_ready(repo: Path, timeout: int) -> dict[str, str]:
         if not path.is_file():
             return None
         try:
-            with GraphStore(path, checkout=root, read_only=True) as store:
+            with (
+                GraphStore(path, checkout=root, read_only=True, view_seed=False) as store,
+                store.read_snapshot(strict=True),
+            ):
                 branch, head = _git_branch_info(root)
                 if (
                     head and store.get_metadata(BUILD_STATE_KEY) == BUILD_COMPLETE

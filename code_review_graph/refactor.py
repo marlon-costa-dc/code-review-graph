@@ -23,7 +23,6 @@ from collections import deque
 from pathlib import Path, PurePosixPath
 from typing import Any, Optional, Union
 
-from . import liveness_rules
 from .constants import (
     CLAIMED_ENDPOINT_KEY,
     INHERITED_ENDPOINT_KEY,
@@ -40,12 +39,54 @@ logger = logging.getLogger(__name__)
 # Base class names that indicate a framework-managed class (ORM models,
 # Pydantic schemas, settings).  Classes inheriting from these are invoked
 # via metaclass/framework magic and should not be flagged as dead code.
-_FRAMEWORK_BASE_CLASSES = liveness_rules.FRAMEWORK_BASE_CLASSES
+_FRAMEWORK_BASE_CLASSES = frozenset({
+    "Base", "DeclarativeBase", "Model", "BaseModel", "BaseSettings",
+    "db.Model", "TableBase",
+    # AWS CDK constructs -- instantiated by CDK app wiring, not explicit CALLS.
+    "Stack", "NestedStack", "Construct", "Resource",
+    # Ansible plugin bases: the runner loads and instantiates the subclass.
+    "ActionBase", "CallbackBase", "LookupBase", "ConnectionBase",
+    "BecomeBase", "CacheBase", "StrategyBase", "VarsBase", "InventoryBase",
+})
+
+# Languages whose documents an orchestrator, a provider or a query engine runs.
+# They have no call site to be missing.
+NON_CODE_SUBJECT_LANGUAGES = frozenset({
+    "ansible", "yaml", "json", "toml", "hcl", "sql", "markdown", "md",
+    "dockerfile", "ini", "xml", "csv",
+})
+
+_PLUGIN_ENTRY_DIRECTORIES = ("/plugins/",)
+_PLUGIN_ENTRY_CLASS_NAMES = frozenset({
+    "ActionModule", "CallbackModule", "FilterModule", "LookupModule",
+    "InventoryModule", "VarsModule", "StrategyModule", "CacheModule",
+    "BecomeModule", "ShellModule", "TerminalModule", "HttpApi", "Connection",
+})
+
+
+def _is_plugin_entry_class(name: str, file_path: str) -> bool:
+    """Return whether *name* is a class a loader instantiates in this location."""
+    return name in _PLUGIN_ENTRY_CLASS_NAMES and any(
+        directory in f"/{file_path.replace(chr(92), '/')}"
+        for directory in _PLUGIN_ENTRY_DIRECTORIES
+    )
+
+
+_PYTEST_HOOK_PREFIX = "pytest_"
+
+
+def _is_pytest_hook(name: str) -> bool:
+    """Return whether *name* is a pytest hook implementation."""
+    return name.startswith(_PYTEST_HOOK_PREFIX)
 
 # Class name suffixes that indicate CDK/IaC constructs.
 # These are instantiated by framework wiring, not direct CALLS edges.
 # Used as fallback when INHERITS edges to external base classes are absent.
 _CDK_CLASS_SUFFIXES = ("Stack", "Construct", "Pipeline", "Resources", "Layer")
+
+# Python's ``ast.NodeVisitor.visit`` dispatches to ``visit_<NodeType>`` by name;
+# the method has no call site in the source.
+_VISITOR_BASE_CLASSES = frozenset({"NodeVisitor", "NodeTransformer"})
 
 # Patterns for mock/stub variables in test files that should not be flagged dead.
 _MOCK_NAME_RE = re.compile(
@@ -1948,11 +1989,6 @@ def _csharp_member_scopes(conn: Any) -> dict[str, set[str]]:
     return scopes
 
 
-# The subject taxonomy lives in one catalog; this alias keeps the old import
-# path working for callers and tests.
-NON_CODE_SUBJECT_LANGUAGES = liveness_rules.NON_CODE_SUBJECT_LANGUAGES
-
-
 def find_dead_code(
     store: GraphStore,
     kind: Optional[str] = None,
@@ -2034,6 +2070,7 @@ def find_dead_code(
     max_class_name_length = max(map(len, class_names), default=0)
     class_bases: dict[str, list[str]] = {}
     base_targets: dict[str, set[str]] = {}
+    implemented_bases: dict[str, set[str]] = {}
     importer_files: dict[str, set[str]] = {}
     csharp_member_scopes: dict[str, set[str]] | None = None
     conn = store._conn
@@ -2044,22 +2081,26 @@ def find_dead_code(
         f"WHEN instr(e.extra, '\"{INHERITED_ENDPOINT_KEY}\"') AND json_valid(e.extra) "
         f"THEN json_extract(e.extra, '$.{INHERITED_ENDPOINT_KEY}') END, "
         f"CASE WHEN instr(e.extra, '\"{INHERITED_THROUGH_KEY}\"') AND json_valid(e.extra) "
-        f"THEN json_extract(e.extra, '$.{INHERITED_THROUGH_KEY}') END "
+        f"THEN json_extract(e.extra, '$.{INHERITED_THROUGH_KEY}') END, "
+        f"CASE WHEN instr(e.extra, '\"heritage\"') AND json_valid(e.extra) "
+        f"THEN json_extract(e.extra, '$.heritage') END "
         "FROM edges e LEFT JOIN nodes n ON n.qualified_name = e.source_qualified "
         "WHERE e.kind IN ('CALLS', 'TESTED_BY', 'IMPORTS_FROM', 'INHERITS', 'REFERENCES')"
     ):
-        edge_kind, source, target, file_path, language, claimed, through = row
+        edge_kind, source, target, file_path, language, claimed, through, heritage = row
         # The class hierarchy and import graph describe the code, not its use,
         # so a story still counts here. Only liveness evidence skips stories.
         if edge_kind == "INHERITS":
             class_bases.setdefault(source, []).append(target.rsplit("::", 1)[-1])
             base_targets.setdefault(source, set()).add(target)
+            if heritage == "implements":
+                implemented_bases.setdefault(source, set()).add(target)
         elif edge_kind == "IMPORTS_FROM":
             importer_files.setdefault(file_path, set()).add(target)
         if _STORYBOOK_FILE_RE.search(file_path):
             continue
         incoming_kinds.setdefault(target, set()).add(edge_kind)
-        if edge_kind in ("CALLS", "INHERITS"):
+        if edge_kind in ("CALLS", "INHERITS", "REFERENCES"):
             bare_files_by_language.setdefault((edge_kind, target, language), set()).add(file_path)
             bare_files_all.setdefault((edge_kind, target), set()).add(file_path)
         if edge_kind == "CALLS":
@@ -2164,7 +2205,7 @@ def find_dead_code(
             continue
 
         # A pytest hook implementation is found by name by the plugin manager.
-        if node.kind in ("Function", "Test") and liveness_rules.is_pytest_hook(node.name):
+        if node.kind in ("Function", "Test") and _is_pytest_hook(node.name):
             continue
 
         # Skip test nodes and anything defined in test files.
@@ -2240,7 +2281,7 @@ def find_dead_code(
                 continue
             # A plugin loader instantiates these by name from a plugin folder;
             # no import or call site ever reaches them.
-            if liveness_rules.is_plugin_entry_class(node.name, node.file_path):
+            if _is_plugin_entry_class(node.name, node.file_path):
                 continue
             # Fallback: CDK class name suffixes (no INHERITS edge for external bases)
             if any(node.name.endswith(s) for s in _CDK_CLASS_SUFFIXES):
@@ -2250,7 +2291,7 @@ def find_dead_code(
         if (
             node.kind == "Function"
             and node.parent_name
-            and liveness_rules.is_plugin_entry_class(node.parent_name, node.file_path)
+            and _is_plugin_entry_class(node.parent_name, node.file_path)
         ):
             continue
         # Also skip methods whose parent class name matches CDK suffixes
@@ -2309,6 +2350,35 @@ def find_dead_code(
             if base_name is not None:
                 continue
 
+        # Visitor dispatch: ast.NodeVisitor calls ``visit_<NodeType>`` by name
+        # and ``generic_visit`` is invoked through it as well.
+        if node.kind in ("Function", "Test") and node.parent_name:
+            parent_qn = node.qualified_name.rsplit(".", 1)[0]
+            if node.name.startswith("visit_") or node.name == "generic_visit":
+                pending = [parent_qn]
+                seen: set[str] = set()
+                is_visitor = False
+                while pending and not is_visitor:
+                    current = pending.pop()
+                    if current in seen:
+                        continue
+                    seen.add(current)
+                    for target in base_targets.get(current, ()):
+                        leaf = target.rsplit("::", 1)[-1].rsplit(".", 1)[-1]
+                        if leaf in _VISITOR_BASE_CLASSES:
+                            is_visitor = True
+                            break
+                        pending.extend(
+                            key for key in base_targets
+                            if key.rsplit("::", 1)[-1].rsplit(".", 1)[-1] == leaf
+                        )
+                if is_visitor:
+                    continue
+            # A method of a class that implements an interface is the
+            # interface's contract, called by the runtime/framework.
+            if implemented_bases.get(parent_qn):
+                continue
+
         incoming = set(incoming_kinds.get(node.qualified_name, ()))
         # Also check class-qualified edges (e.g. "ClassName::method") which
         # lack the file-path prefix used in node.qualified_name.
@@ -2349,6 +2419,13 @@ def find_dead_code(
         has_test_refs = outgoing_tb
         has_importers = "IMPORTS_FROM" in incoming
         has_references = "REFERENCES" in incoming
+        if not has_references:
+            bare_ref_files = _bare_files(node.name, node.language or "", "REFERENCES")
+            if any(
+                _is_plausible_caller(file, node.file_path, node.name)
+                for file in bare_ref_files
+            ):
+                has_references = True
         has_subclasses = "INHERITS" in incoming
 
         # For classes with no direct references, check if any member has callers.

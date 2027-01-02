@@ -2,8 +2,53 @@
 
 ## [Unreleased]
 
+A full graph rebuild is required to pick up the new inheritance edge metadata.
+
 ### Fixed
 
+- A Python base class imported through a package that only re-exports it (a lazy
+  `__init__.py`) is linked to the class that declares it, so calls through a
+  facade that inherits such mixins resolve.
+
+## [2.4.0-dc.17] - 2027-01-01
+
+A full graph rebuild is required after upgrading: Python class nodes carry new
+metadata that an incremental update does not add to unchanged files.
+
+### Added
+
+- Calls through a facade alias (`alias.Inner.method()`) resolve to the nested
+  class method through re-exports, module alias assignments, nested classes and
+  the MRO, only when there is a single candidate.
+- A query on a checkout without its own graph names the admitted root that
+  contains it.
+
+### Fixed
+
+- A full build no longer aborts on a call through a local or nested class name.
+- With tree-sitter-c-sharp 0.25, `x?.Method()` calls, `this.field?.Method()`
+  receivers and `///` summaries are read again.
+- Dart `///` documentation blocks are attached to their definitions.
+- An unusable `CRG_MAX_CHANGED_FUNCS` or `CRG_MAX_CHANGED_YAML_PATHS` logs a
+  warning and leaves the analysis unbounded instead of ending in a traceback.
+- `traverse_graph_tool` sanitises and caps `qualified_name` like the other tools.
+- `callers_of` and `references_to` count and locate same-name edges that cannot
+  be attributed, as unconfirmed sites, and no longer report such a zero as a real
+  absence.
+- `make test-upgrade-path` runs its cases again and fails when all are skipped.
+- `refactor dead_code` and `refactor suggest` no longer report live code as
+  unused: Python function values inside tuples, assignments, default parameters,
+  returns and attribute arguments; `ast.NodeVisitor` dispatch; methods that
+  implement an external interface; JS/TS `new` constructors and anonymous arrow
+  callbacks; `activate`/`deactivate` VS Code entry points; lazy export maps and
+  `__all__`; and unresolved bare `REFERENCES`. `get_nodes_by_kind(file_pattern)`
+  matches the pattern literally instead of treating `_` and `%` as SQL LIKE
+  wildcards.
+- The watch daemon ignores a repeated stop signal (SIGTERM or SIGINT) while
+  shutting down instead of deadlocking, and `prune --apply` drops dead watch
+  entries before aliases are resolved, validates the watch config before
+  changing the registry, and keeps a live entry that shares a dead entry's
+  alias.
 - A repository that cannot be read no longer stops `crg-daemon status` and
   `crg-daemon start`, nor the watchers of the others. It stays configured,
   `status` says that it cannot be read, and it is watched once it can be. A
@@ -46,6 +91,11 @@
   graph when it is moved away or becomes unreadable, and reads and watches it
   again when it is back. One that was away or unreadable once could stay
   unwatched for good.
+- `watch` notices a folder that is deleted and created again, or replaced, at
+  the same path. For the repository it ends with an error, and
+  `watch --manifest` starts it again. A followed folder outside it is read and
+  watched again. Before, `watch` stayed with the old folder, received no edits
+  and looked healthy.
 - `watch` returns the memory of a build or refresh to the system when that
   work ends, as `build` and `update` do. Before, one large checkout could
   leave the watcher holding hundreds of megabytes for as long as it ran.

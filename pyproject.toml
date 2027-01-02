@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "code-review-graph"
-version = "2.4.0+dc.16"
+version = "2.4.0+dc.17"
 description = "Local-first knowledge graph for token-efficient code review through MCP and CLI"
 readme = {file = "README.md", content-type = "text/markdown"}
 license = "MIT"
@@ -103,6 +103,9 @@ dev = [
     "ruff>=0.3.0,<1",
     "pyrefly>=1.4,<2",
     "tomli>=2.0; python_version < '3.11'",
+    # The export suite (`pytest -m exports`) validates GraphML and renders SVG.
+    "matplotlib>=3.7.0",
+    "xmlschema>=3.0",
 ]
 # Real-browser tests for the generated visualization page
 # (tests/test_visualization_browser.py, `pytest -m browser`). Deliberately
