@@ -1437,6 +1437,11 @@ class WatchDaemon:
         self._said: dict[str, str] = {}
         self._lock: threading.Lock = threading.Lock()
         self._reconcile_lock = threading.Lock()
+        # Repositories that wait for their first build, the one being built, and
+        # the lock of the only thread that builds them.
+        self._pending: dict[str, WatchRepo] = {}
+        self._building: WatchRepo | None = None
+        self._build_lock = threading.Lock()
         self._restarts: dict[str, dict[str, float]] = {}
         self._windows_job: _WindowsJob | None = (
             _WindowsJob() if sys.platform == "win32" else None
@@ -1527,6 +1532,42 @@ class WatchDaemon:
         with self._reconcile_lock:
             if not self._health_stop.is_set():
                 self._reconcile(new_config)
+        self._build_pending()
+
+    def _build_pending(self) -> None:
+        """Build and then watch each repository that waits for its first graph.
+
+        One thread builds at a time, outside the reconcile lock, so another
+        reconciliation still watches what comes back during a build.
+        """
+        while (
+            self._pending
+            and not self._health_stop.is_set()
+            and self._build_lock.acquire(blocking=False)
+        ):
+            try:
+                while not self._health_stop.is_set():
+                    with self._reconcile_lock:
+                        alias = next(iter(self._pending), None)
+                        if alias is None:
+                            break
+                        repo = self._building = self._pending.pop(alias)
+                    self._initial_build(repo)
+                    with self._reconcile_lock:
+                        # A change of mode or of configuration can supersede it.
+                        if self._building is not repo:
+                            continue
+                        self._building = None
+                        targets = _watch_targets(
+                            self._config.repos,
+                            self._checkout_activity,
+                            self._current_repos,
+                            self._said,
+                        )
+                        if targets.get(repo.alias) == repo:
+                            self._watch({**self._current_repos, repo.alias: repo})
+            finally:
+                self._build_lock.release()
 
     def _reconcile(self, new_config: DaemonConfig | None) -> None:
         """Reconcile running watchers with the (possibly updated) config.
@@ -1550,13 +1591,15 @@ class WatchDaemon:
         )
         for repo in unbuilt:
             del desired[repo.alias]
+        # A first build can take an hour, so ``_build_pending`` runs it after all
+        # the others are watched. The one that runs is neither watched nor queued.
+        self._pending = {repo.alias: repo for repo in unbuilt}
+        if self._building is not None:
+            alias = self._building.alias
+            for waiting in (desired, self._pending):
+                if waiting.get(alias) == self._building:
+                    del waiting[alias]
         self._watch(desired)
-        # A first build can take an hour, so it comes after all the others are
-        # watched, and outside the lock that the health check needs.
-        for repo in unbuilt:
-            self._initial_build(repo)
-            desired[repo.alias] = repo
-            self._watch(desired)
 
     def _watch(self, desired: dict[str, WatchRepo]) -> None:
         """Make the running watchers those of *desired*, and no others."""
@@ -1786,9 +1829,18 @@ class WatchDaemon:
                     or repository_is_readable(repo.path) != (repo.alias in self._current_repos)
                     for repo in self._config.repos
                 ):
-                    self.reconcile()
+                    # On its own thread: a first build must not delay the next look.
+                    threading.Thread(
+                        target=self._reconcile_logged, daemon=True, name="reconcile"
+                    ).start()
             except Exception:
                 logger.exception("Periodic reconciliation failed")
+
+    def _reconcile_logged(self) -> None:
+        try:
+            self.reconcile()
+        except Exception:
+            logger.exception("Periodic reconciliation failed")
 
     def _record_death(self, alias: str) -> None:
         """Forget earlier failures when the watcher that just died ran long enough.
@@ -2166,6 +2218,7 @@ class WatchDaemon:
                 clear_watch_health(repo.path)
         self._children, self._current_repos = {}, {}
         self._manifest_child = self._first_build = self._unseeded_build = None
+        self._building = None
         self._unseeded.clear()
         self._restarts.clear()
 

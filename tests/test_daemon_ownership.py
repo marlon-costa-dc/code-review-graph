@@ -201,6 +201,28 @@ def test_a_first_build_does_not_keep_the_others_unwatched(host, operation, conso
         daemon.stop()
 
 
+def test_a_repository_that_comes_back_is_watched_during_a_first_build(host, monkeypatch):
+    monkeypatch.setattr(daemon_module, "_HEALTH_CHECK_INTERVAL", 0.05)
+    slow, back = host.repo("a-slow", graph=False), host.repo("back")
+    away = host.root / "away"
+    os.rename(back.path, away)
+    daemon = host.daemon(host.config(slow, back))
+    thread = threading.Thread(target=daemon.start, daemon=True)
+    thread.start()
+    try:
+        _until(lambda: host.running("build", "--repo", slow.path), "the first build")
+        os.rename(away, back.path)
+        _until(lambda: host.watchers(back), "the repository that came back")
+        assert host.watchers(slow) == 0
+        (host.root / "built").touch()
+        _until(lambda: host.watchers(slow), "the repository that was built")
+        thread.join(timeout=20)
+        assert not thread.is_alive()
+        assert host.watchers(back) == host.watchers(slow) == 1
+    finally:
+        daemon.stop()
+
+
 @pytest.mark.parametrize("consolidate", [True, False])
 @pytest.mark.parametrize("moment", ["admission", "first build"])
 def test_a_change_of_mode_never_gives_a_checkout_two_watchers(
