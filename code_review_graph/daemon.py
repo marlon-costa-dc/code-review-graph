@@ -1442,6 +1442,7 @@ class WatchDaemon:
         self._pending: dict[str, WatchRepo] = {}
         self._building: WatchRepo | None = None
         self._build_lock = threading.Lock()
+        self._builder: threading.Thread | None = None
         self._restarts: dict[str, dict[str, float]] = {}
         self._windows_job: _WindowsJob | None = (
             _WindowsJob() if sys.platform == "win32" else None
@@ -1546,18 +1547,26 @@ class WatchDaemon:
             and self._build_lock.acquire(blocking=False)
         ):
             try:
+                self._builder = threading.current_thread()
                 while not self._health_stop.is_set():
                     with self._reconcile_lock:
                         alias = next(iter(self._pending), None)
                         if alias is None:
                             break
                         repo = self._building = self._pending.pop(alias)
-                    self._initial_build(repo)
+                    superseded = False
+                    try:
+                        self._initial_build(repo)
+                    finally:
+                        # Also when it cannot start, so the next pass retries.
+                        with self._reconcile_lock:
+                            # A change of mode or of configuration can supersede it.
+                            superseded = self._building is not repo
+                            if not superseded:
+                                self._building = None
+                    if superseded:
+                        continue
                     with self._reconcile_lock:
-                        # A change of mode or of configuration can supersede it.
-                        if self._building is not repo:
-                            continue
-                        self._building = None
                         targets = _watch_targets(
                             self._config.repos,
                             self._checkout_activity,
@@ -1567,6 +1576,7 @@ class WatchDaemon:
                         if targets.get(repo.alias) == repo:
                             self._watch({**self._current_repos, repo.alias: repo})
             finally:
+                self._builder = None
                 self._build_lock.release()
 
     def _reconcile(self, new_config: DaemonConfig | None) -> None:
@@ -1822,17 +1832,22 @@ class WatchDaemon:
         Apart from the health check, because a repository that comes back without
         a graph is built here: a watcher that dies meanwhile must not wait for it.
         """
+        latest: threading.Thread | None = None
         while not self._health_stop.wait(_HEALTH_CHECK_INTERVAL):
             try:
+                # A pass that is stuck holds the next one back; one that builds
+                # does not, so each pass has its own thread.
+                if latest is not None and latest.is_alive() and latest is not self._builder:
+                    continue
                 if any(
                     repo.discover_worktrees
                     or repository_is_readable(repo.path) != (repo.alias in self._current_repos)
                     for repo in self._config.repos
                 ):
-                    # On its own thread: a first build must not delay the next look.
-                    threading.Thread(
+                    latest = threading.Thread(
                         target=self._reconcile_logged, daemon=True, name="reconcile"
-                    ).start()
+                    )
+                    latest.start()
             except Exception:
                 logger.exception("Periodic reconciliation failed")
 

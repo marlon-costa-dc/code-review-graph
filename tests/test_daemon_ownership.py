@@ -223,6 +223,22 @@ def test_a_repository_that_comes_back_is_watched_during_a_first_build(host, monk
         daemon.stop()
 
 
+def test_a_first_build_that_cannot_start_is_tried_again(host, monkeypatch):
+    fresh = host.repo("fresh", graph=False)
+    daemon = host.daemon(host.config(fresh))
+    spawn = daemon._spawn_build
+    monkeypatch.setattr(daemon, "_spawn_build", MagicMock(side_effect=OSError("no process")))
+    try:
+        with pytest.raises(OSError, match="no process"):
+            daemon.reconcile()
+        monkeypatch.setattr(daemon, "_spawn_build", spawn)
+        (host.root / "built").touch()
+        daemon.reconcile()
+        _until(lambda: host.watchers(fresh) == 1, "the watcher after the retry")
+    finally:
+        daemon.stop()
+
+
 @pytest.mark.parametrize("consolidate", [True, False])
 @pytest.mark.parametrize("moment", ["admission", "first build"])
 def test_a_change_of_mode_never_gives_a_checkout_two_watchers(
