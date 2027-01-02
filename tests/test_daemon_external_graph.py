@@ -131,10 +131,13 @@ def test_consolidated_daemon_leaves_first_builds_to_a_shared_database_child(
         with GraphStore(Path(target.path) / ".code-review-graph" / "graph.db"):
             pass
 
+    def started():
+        daemon._manifest_child = MagicMock(pid=1, **{"poll.return_value": None})
+
     try:
         with (
             patch.object(daemon, "_initial_build", side_effect=built) as build,
-            patch.object(daemon, "_start_manifest_watcher") as watch,
+            patch.object(daemon, "_start_manifest_watcher", side_effect=started) as watch,
             patch.object(daemon, "start_config_watcher"),
             patch.object(daemon, "start_health_checker"),
         ):

@@ -85,6 +85,10 @@ def test_daemon_reconciles_linked_worktree_membership(tmp_path: Path) -> None:
     def tick() -> None:
         with patch.object(daemon._health_stop, "wait", side_effect=[False, True]):
             daemon._reconcile_loop()
+        # The pass runs on its own thread, so that a first build cannot hold the loop.
+        for thread in threading.enumerate():
+            if thread.name == "reconcile":
+                thread.join(timeout=20)
 
     with (
         patch.object(daemon, "_initial_build"),
